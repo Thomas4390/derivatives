@@ -1,0 +1,52 @@
+name: Sync Streamlit payload
+
+# Streamlit Community Cloud deploys this repository rather than dorion_francois: it never clones submodules, and it refuses any repository on which the connected account lacks admin rights. This workflow is the machine-independent backstop to dv_thomas/bin/sync_streamlit_mirror.sh — it keeps streamlit_app/, backend/ and .streamlit/ identical to dorion_francois@gui. Everything else in this repository (root requirements.txt, books/, docs/, tests/) is left untouched.
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-streamlit-payload
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mirror payload from dorion_francois@gui
+        env:
+          SOURCE_TOKEN: ${{ secrets.DORION_FRANCOIS_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SOURCE_TOKEN:-}" ]; then
+            echo "::warning::secret DORION_FRANCOIS_TOKEN absent — sync ignorée"
+            exit 0
+          fi
+
+          git clone --quiet --depth 1 --branch gui \
+            "https://x-access-token:${SOURCE_TOKEN}@github.com/christiandorion/dorion_francois.git" \
+            "$RUNNER_TEMP/source"
+          source_sha=$(git -C "$RUNNER_TEMP/source" rev-parse --short HEAD)
+
+          for path in streamlit_app backend .streamlit; do
+            rsync -a --delete "$RUNNER_TEMP/source/$path/" "$path/"
+          done
+          rm -rf "$RUNNER_TEMP/source"
+
+          if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+            echo "miroir déjà à jour sur dorion_francois@gui ($source_sha)"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- streamlit_app backend .streamlit
+          git commit --quiet -m "sync: streamlit payload from dorion_francois@gui ($source_sha)"
+          git push --quiet
