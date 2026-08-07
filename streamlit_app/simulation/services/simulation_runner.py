@@ -213,7 +213,6 @@ def _registry_price_alive(
     sigma: float,
     is_call: bool,
     meta: dict,
-    q: float = 0.0,
 ) -> float:
     """Registry closed-form value of a Haug barrier at the remaining maturity ``tau``.
 
@@ -231,7 +230,7 @@ def _registry_price_alive(
             rate=rate,
             sigma=sigma,
             is_call=is_call,
-            dividend_yield=q,
+            dividend_yield=0.0,
             cap=float(meta.get("cap", 0.0)),
             params=meta.get("params"),
         )
@@ -305,19 +304,12 @@ def compute_mtm_pnl_at_step(
     sigma: float,
     time_to_expiry: float,
     multiplier: float = 100.0,
-    sigmas: np.ndarray | None = None,
-    q: float = 0.0,
 ) -> np.ndarray:
     """Compute mark-to-market P&L at an intermediate time step.
 
     For vanilla legs, uses vectorised Black-Scholes repricing (intrinsic at
     expiry).  For path-dependent exotics, inspects the path history up to
     ``step_idx`` so that, e.g., a knocked-out barrier has value 0.
-
-    Pass ``sigmas`` (see :func:`utils.leg_vols.per_leg_implied_vols`) whenever the
-    premiums were struck by a non-Black-Scholes engine: repricing the whole book
-    at a single flat ``sigma`` offsets the curve by the model error, so a freshly
-    opened position shows a non-zero P&L at inception.
 
     Parameters
     ----------
@@ -332,16 +324,11 @@ def compute_mtm_pnl_at_step(
     rate : float
         Risk-free rate (annualised).
     sigma : float
-        Volatility (annualised) — the fallback when ``sigmas`` is omitted.
+        Volatility (annualised).
     time_to_expiry : float
         Total time to expiry in years (T).
     multiplier : float
         Contract multiplier (default 100).
-    sigmas : np.ndarray, optional
-        Per-leg volatility, shape ``(n_legs,)``. When given, leg ``j`` is
-        revalued at ``sigmas[j]`` instead of the shared ``sigma``.
-    q : float
-        Continuous dividend yield, carried into every repricing formula.
 
     Returns
     -------
@@ -383,9 +370,6 @@ def compute_mtm_pnl_at_step(
         qty = float(quantities[j])
         premium = float(premiums[j])
         is_call = option_types[j] == 1.0
-        # Per-leg vol when the caller backed one out of the leg's own premium,
-        # otherwise the shared flat vol.
-        sig = float(sigmas[j]) if sigmas is not None and j < len(sigmas) else sigma
 
         # ── Vanilla ────────────────────────────────────────────────────
         if inst == "vanilla":
@@ -398,7 +382,7 @@ def compute_mtm_pnl_at_step(
             else:
                 values = np.array(
                     [
-                        bs_price(float(s), K, tau, rate, sig, is_call, q)
+                        bs_price(float(s), K, tau, rate, sigma, is_call)
                         for s in spot_at_step
                     ]
                 )
@@ -426,7 +410,7 @@ def compute_mtm_pnl_at_step(
                 elif is_ki and hit:
                     # Knock-in activated → now vanilla
                     value = (
-                        bs_price(s, K, tau, rate, sig, is_call, q)
+                        bs_price(s, K, tau, rate, sigma, is_call)
                         if tau > 1e-10
                         else (max(s - K, 0.0) if is_call else max(K - s, 0.0))
                     )
@@ -436,7 +420,7 @@ def compute_mtm_pnl_at_step(
                 else:
                     # Not yet triggered, still alive
                     value = barrier_option_price(
-                        s, K, barrier, tau, rate, q, sig, is_call, is_ki, is_up
+                        s, K, barrier, tau, rate, 0.0, sigma, is_call, is_ki, is_up
                     )
 
             elif inst == "lookback_floating":
@@ -450,7 +434,7 @@ def compute_mtm_pnl_at_step(
                     )
                 else:
                     value = lookback_floating_price(
-                        s, running_min, running_max, tau, rate, q, sig, is_call
+                        s, running_min, running_max, tau, rate, 0.0, sigma, is_call
                     )
 
             elif inst == "lookback_fixed":
@@ -464,7 +448,7 @@ def compute_mtm_pnl_at_step(
                     )
                 else:
                     value = lookback_fixed_price(
-                        s, K, running_min, running_max, tau, rate, q, sig, is_call
+                        s, K, running_min, running_max, tau, rate, 0.0, sigma, is_call
                     )
 
             elif inst == "chooser":
@@ -481,11 +465,11 @@ def compute_mtm_pnl_at_step(
                     if tau < 1e-10:
                         value = max(s - K, 0.0) if chose_call else max(K - s, 0.0)
                     else:
-                        value = bs_price(s, K, tau, rate, sig, chose_call, q)
+                        value = bs_price(s, K, tau, rate, sigma, chose_call)
                 else:
                     # Choice not yet made → use chooser formula
                     t_c_remaining = t_c_total - elapsed
-                    value = chooser_price(s, K, tau, t_c_remaining, rate, q, sig)
+                    value = chooser_price(s, K, tau, t_c_remaining, rate, 0.0, sigma)
 
             elif inst == "digital":
                 payout = float(meta.get("payout", 1.0))
@@ -495,7 +479,7 @@ def compute_mtm_pnl_at_step(
                     else:
                         value = payout if s < K else 0.0
                 else:
-                    value = digital_price(s, K, tau, rate, q, sig, is_call, payout)
+                    value = digital_price(s, K, tau, rate, 0.0, sigma, is_call, payout)
 
             elif inst == "asset_or_nothing":
                 if tau < 1e-10:
@@ -504,7 +488,7 @@ def compute_mtm_pnl_at_step(
                     else:
                         value = s if s < K else 0.0
                 else:
-                    value = asset_or_nothing_price(s, K, tau, rate, q, sig, is_call)
+                    value = asset_or_nothing_price(s, K, tau, rate, 0.0, sigma, is_call)
 
             elif inst == "power":
                 n_pow = float(meta.get("power_n", 2.0))
@@ -513,7 +497,7 @@ def compute_mtm_pnl_at_step(
                     value = max(sn - K, 0.0) if is_call else max(K - sn, 0.0)
                 else:
                     value = power_option_price(
-                        s, K, tau, rate, q, sig, is_call, n_pow
+                        s, K, tau, rate, 0.0, sigma, is_call, n_pow
                     )
 
             elif inst == "gap":
@@ -525,7 +509,7 @@ def compute_mtm_pnl_at_step(
                         value = (K - s) if s < trigger else 0.0
                 else:
                     value = gap_option_price(
-                        s, K, trigger, tau, rate, q, sig, is_call
+                        s, K, trigger, tau, rate, 0.0, sigma, is_call
                     )
 
             elif inst == "asian":
@@ -539,7 +523,7 @@ def compute_mtm_pnl_at_step(
                 if tau < 1e-10:
                     value = max(geo_avg - K, 0.0) if is_call else max(K - geo_avg, 0.0)
                 else:
-                    value = bs_price(geo_avg, K, tau, rate, sig, is_call, q)
+                    value = bs_price(geo_avg, K, tau, rate, sigma, is_call)
 
             elif inst in (
                 "double_barrier",
@@ -557,7 +541,7 @@ def compute_mtm_pnl_at_step(
                     value = 0.0
                 else:
                     value = _registry_price_alive(
-                        inst, s, K, tau, rate, sig, is_call, meta, q
+                        inst, s, K, tau, rate, sigma, is_call, meta
                     )
 
             else:

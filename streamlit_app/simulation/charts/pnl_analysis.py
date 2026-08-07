@@ -328,7 +328,6 @@ def render_pnl_by_dte(
     exotic_metadata: list[dict] | None = None,
     terminal_pnl: np.ndarray | None = None,
     terminal_breakevens: np.ndarray | None = None,
-    q: float = 0.0,
 ) -> None:
     """
     Unified P&L chart: scatter (green/red) + histogram + dynamic breakevens,
@@ -337,10 +336,6 @@ def render_pnl_by_dte(
     Merges the former *Mark-to-Market P&L by DTE* and *Payoff Diagram* into a
     single visualisation.  DTE=0 corresponds to the classical expiry payoff.
 
-    Mid-life revaluation uses a per-leg implied volatility backed out of each
-    leg's own premium, so the curve agrees with the model-consistent price the
-    position was opened at (a flat ``sigma`` would offset it by the model error).
-
     Parameters
     ----------
     terminal_pnl : np.ndarray, optional
@@ -348,12 +343,9 @@ def render_pnl_by_dte(
         important for exotic legs whose payoff is path-dependent).
     terminal_breakevens : np.ndarray, optional
         Pre-computed breakeven prices at expiry (from hybrid payoff curve).
-    q : float
-        Continuous dividend yield, carried into the revaluation.
     """
     from scipy.stats import norm as sp_norm
     from backend.portfolio.pnl import find_breakeven_points
-    from utils.leg_vols import per_leg_implied_vols
 
     strikes = position_arrays["strikes"]
     option_types = position_arrays["option_types"]
@@ -379,12 +371,6 @@ def render_pnl_by_dte(
 
     stock_qty = position_arrays.get("stock_quantity", 0.0)
     stock_entry = position_arrays.get("stock_entry_price", 0.0)
-
-    # Per-leg implied vol: makes the mid-life revaluation reproduce the premiums
-    # the legs were opened at, whatever engine priced them.
-    leg_sigmas = per_leg_implied_vols(
-        position_arrays, spot, rate, time_to_expiry, sigma, q
-    )
 
     # ── DTE checkpoints (ascending: 0 → T-1, exclude T_days) ─────────
     # DTE axis indexes the simulation grid: 1 step = 1 "day", so the maximum
@@ -428,8 +414,6 @@ def render_pnl_by_dte(
                     rate=rate,
                     sigma=sigma,
                     time_to_expiry=time_to_expiry,
-                    sigmas=leg_sigmas,
-                    q=q,
                 ),
                 2,
             )
@@ -452,7 +436,6 @@ def render_pnl_by_dte(
                 d = position_types[j]
                 qty = quantities[j]
                 prem = premiums[j]
-                sig_j = float(leg_sigmas[j]) if j < len(leg_sigmas) else sigma
 
                 if tau < 1e-10:
                     v = (
@@ -462,20 +445,18 @@ def render_pnl_by_dte(
                     )
                 else:
                     sqrt_tau = np.sqrt(tau)
-                    df_r = np.exp(-rate * tau)
-                    df_q = np.exp(-q * tau)
-                    d1 = (
-                        np.log(be_spot_grid / K) + (rate - q + 0.5 * sig_j**2) * tau
-                    ) / (sig_j * sqrt_tau)
-                    d2 = d1 - sig_j * sqrt_tau
+                    d1 = (np.log(be_spot_grid / K) + (rate + 0.5 * sigma**2) * tau) / (
+                        sigma * sqrt_tau
+                    )
+                    d2 = d1 - sigma * sqrt_tau
                     if is_call:
-                        v = be_spot_grid * df_q * sp_norm.cdf(d1) - K * df_r * sp_norm.cdf(
-                            d2
-                        )
+                        v = be_spot_grid * sp_norm.cdf(d1) - K * np.exp(
+                            -rate * tau
+                        ) * sp_norm.cdf(d2)
                     else:
-                        v = K * df_r * sp_norm.cdf(-d2) - be_spot_grid * df_q * sp_norm.cdf(
-                            -d1
-                        )
+                        v = K * np.exp(-rate * tau) * sp_norm.cdf(
+                            -d2
+                        ) - be_spot_grid * sp_norm.cdf(-d1)
 
                 be_pnl += d * (v - prem) * qty * multiplier
 
@@ -1190,7 +1171,6 @@ def render_vol_pnl_scatter_by_dte(
     max_scatter: int = 5000,
     n_checkpoints: int = 8,
     n_bins: int = 25,
-    q: float = 0.0,
 ) -> None:
     """Realized-vol → P&L scatter navigable by a Plotly Days-to-Expiry slider.
 
@@ -1202,7 +1182,6 @@ def render_vol_pnl_scatter_by_dte(
     mean ``E[P&L | realized vol]`` with its ±1σ band.
     """
     from services.simulation_runner import compute_mtm_pnl_at_step
-    from utils.leg_vols import per_leg_implied_vols
 
     n_paths = result.n_paths
     n_steps = result.n_steps
@@ -1214,10 +1193,6 @@ def render_vol_pnl_scatter_by_dte(
         idx = np.arange(n_paths)
     paths = result.price_paths[idx]
     term_sub = None if terminal_pnl is None else np.round(np.asarray(terminal_pnl)[idx], 2)
-    # Same per-leg vols as the MtM chart: the two must tell the same story.
-    leg_sigmas = per_leg_implied_vols(
-        position_arrays, float(paths[0, 0]), rate, time_to_expiry, sigma, q
-    )
 
     # DTE checkpoints (ascending, 0 → just under T) — same logic as the MtM chart.
     # 1 step = 1 "day": the DTE axis spans the simulation grid (max = n_steps).
@@ -1249,8 +1224,6 @@ def render_vol_pnl_scatter_by_dte(
                     rate=rate,
                     sigma=sigma,
                     time_to_expiry=time_to_expiry,
-                    sigmas=leg_sigmas,
-                    q=q,
                 ),
                 2,
             )
