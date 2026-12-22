@@ -25,6 +25,7 @@ from .distribution_stats import (
     compute_histogram_data,
     compute_kde,
 )
+from .leg_vols import per_leg_implied_vols
 
 __all__ = [
     # Chart helpers
@@ -48,4 +49,6 @@ __all__ = [
     "compute_empirical_cdf",
     "compute_confidence_interval",
     "compare_distributions",
+    # Leg volatilities
+    "per_leg_implied_vols",
 ]

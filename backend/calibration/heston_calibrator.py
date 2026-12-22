@@ -22,7 +22,6 @@ Created: 2026
 
 from __future__ import annotations
 
-import logging
 import time
 
 import jax
@@ -75,8 +74,9 @@ from backend.engines.aad.calibration.heston_cf import heston_cf_jax
 from backend.engines.fft_engine import FFTEngine
 from backend.models.heston import HestonModel
 from backend.utils.constants.calibration import HESTON_PARAM_NAMES
+from backend.utils.logging import configure_root, get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # --------------------------------------------------------------------------- #
@@ -634,9 +634,7 @@ def _chain_rule_jacobian(
 if __name__ == "__main__":
     import sys
 
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s"
-    )
+    configure_root(level="INFO")
 
     from backend.calibration.market_data import OptionQuote
     from backend.core.market import MarketEnvironment

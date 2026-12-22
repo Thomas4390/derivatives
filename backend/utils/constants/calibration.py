@@ -179,8 +179,31 @@ RISK_NEUTRAL_GARCH_BOUNDS: Final[dict[str, dict[str, tuple[float, float]]]] = {
 # =============================================================================
 
 VALID_CALIBRATION_OBJECTIVES: Final[frozenset[str]] = frozenset(
-    {"price_rmse", "iv_rmse", "price_weighted"}
+    {
+        # New canonical names (post-2026 Strategy refactor)
+        "price_mse",
+        "iv_mse",
+        "vega_weighted",
+        "spread_weighted",
+        "relative",
+        "huber",
+        # Legacy names — kept for backward compatibility with the old
+        # ``objective_type`` string interface. ``make_objective()``
+        # resolves them via LEGACY_OBJECTIVE_ALIASES.
+        "price_rmse",
+        "iv_rmse",
+        "price_weighted",
+    }
 )
+
+# Maps old objective_type strings to the new ObjectiveStrategy canonical
+# names. Kept here so backend code can resolve aliases without importing
+# the objectives package (avoids a circular import at module init).
+LEGACY_OBJECTIVE_ALIASES: Final[dict[str, str]] = {
+    "price_rmse": "price_mse",
+    "price_weighted": "vega_weighted",
+    "iv_rmse": "iv_mse",
+}
 
 VALID_GARCH_TYPES: Final[tuple[str, ...]] = ("garch", "ngarch", "gjr_garch")
 

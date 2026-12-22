@@ -319,15 +319,20 @@ CUSTOM_CSS = """
         font-size: 1rem;
     }
 
-    /* ========== Tabs Styling ========== */
-    .stTabs [data-baseweb="tab-list"] {
+    /* ========== Tabs Styling ==========
+       Target the ARIA roles, not the widget library: Streamlit <= 1.53 drew
+       st.tabs with BaseWeb (data-baseweb="tab-list" / "tab"), 1.67 draws them
+       with React Aria, which drops every data-baseweb attribute. role="tablist"
+       and role="tab" exist in both DOMs. */
+    .stTabs [role="tablist"] {
         gap: 0.25rem;
         background: #f1f5f9;
         padding: 0.35rem;
         border-radius: 999px;
     }
 
-    .stTabs [data-baseweb="tab"] {
+    .stTabs [role="tab"] {
+        height: auto;
         padding: 0.65rem 1.35rem;
         border-radius: 999px;
         font-weight: 500;
@@ -337,10 +342,17 @@ CUSTOM_CSS = """
         transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
     }
 
-    .stTabs [aria-selected="true"] {
+    .stTabs [role="tab"][aria-selected="true"] {
         background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%) !important;
         color: #ffffff !important;
         box-shadow: 0 2px 8px rgba(13, 148, 136, 0.25);
+    }
+
+    /* React Aria draws the active underline inside the tab: push it down
+       by the tab-list padding so it sits on the bar's bottom edge, as the
+       BaseWeb tab-highlight did. */
+    .stTabs [role="tab"] .react-aria-SelectionIndicator {
+        bottom: -0.35rem;
     }
 
     /* ========== Sidebar Styling ========== */

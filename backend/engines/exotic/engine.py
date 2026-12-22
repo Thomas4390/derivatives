@@ -11,10 +11,12 @@ Closed-form pricing engine for exotic options under GBM:
 - Asset-or-Nothing Options
 - Power Options
 - Gap Options
+- Advanced Haug-catalog exotics registered in ``EXOTIC_PRICER_REGISTRY``
 
-All pricing kernels are Numba-compiled for performance.
-Greeks are computed via central finite differences aligned with
-``GreeksBumpConfig`` defaults from ``backend.greeks.numerical``.
+All pricing kernels are Numba-compiled for performance and dispatched uniformly
+through ``EXOTIC_PRICER_REGISTRY``. Greeks are computed via central finite
+differences aligned with ``GreeksBumpConfig`` defaults from
+``backend.greeks.numerical``.
 
 Author: Thomas Vaudescal
 Created: 2026
@@ -23,11 +25,15 @@ Created: 2026
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
 
 import numpy as np
 
-from backend.core.interfaces import Instrument, Model, PricingEngine
+from backend.core.interfaces import (
+    GreeksCapable,
+    Instrument,
+    Model,
+    PricingEngine,
+)
 from backend.core.market import MarketEnvironment
 from backend.core.result_types import (
     ExerciseStyle,
@@ -35,34 +41,6 @@ from backend.core.result_types import (
     PricingCapability,
     PricingResult,
 )
-from backend.engines.exotic._registry import (
-    EXOTIC_PRICER_REGISTRY,
-    fd_greeks,
-    lookup,
-    registry_price,
-)
-from backend.engines.exotic.asian import asian_geometric_price
-from backend.engines.exotic.asset_or_nothing import asset_or_nothing_price
-from backend.engines.exotic.barrier import barrier_option_price
-from backend.engines.exotic.chooser import chooser_price
-from backend.engines.exotic.digital import digital_price
-from backend.engines.exotic.gap import gap_option_price
-from backend.engines.exotic.lookback import (
-    lookback_fixed_price,
-    lookback_floating_price,
-)
-from backend.engines.exotic.power import power_option_price
-from backend.instruments.options import (
-    AsianOption,
-    AssetOrNothingOption,
-    BarrierOption,
-    ChooserOption,
-    DigitalOption,
-    GapOption,
-    LookbackOption,
-    PowerOption,
-)
-from backend.models.gbm import GBMModel
 from backend.engines.exotic._greeks_kernels import (  # noqa: F401
     _exotic_price,
     exotic_calculate_greeks,
@@ -71,7 +49,7 @@ from backend.engines.exotic._greeks_kernels import (  # noqa: F401
     exotic_price_param_sweep,
     exotic_price_surface,
 )
-from backend.engines.exotic._option_types import (
+from backend.engines.exotic._option_types import (  # noqa: F401
     ASIAN_GEO,
     ASSET_OR_NOTHING,
     BARRIER,
@@ -82,24 +60,12 @@ from backend.engines.exotic._option_types import (
     LOOKBACK_FLOATING,
     POWER,
 )
-
-
-class _NumericalExoticEngine(Protocol):
-    """Structural type for the non-GBM exotic routes (MC / Fourier).
-
-    Both ``ExoticMonteCarloEngine`` and ``ExoticFourierEngine`` satisfy it; it
-    exposes the ``greeks`` method that ``PricingEngine`` does not declare.
-    """
-
-    def can_price(self, instrument: Instrument, model: Model) -> bool: ...
-
-    def price(
-        self, instrument: Instrument, model: Model, market: MarketEnvironment
-    ) -> PricingResult: ...
-
-    def greeks(
-        self, instrument: Instrument, model: Model, market: MarketEnvironment
-    ) -> GreeksResult: ...
+from backend.engines.exotic._registry import (
+    fd_greeks,
+    lookup,
+    registry_price,
+)
+from backend.models.gbm import GBMModel
 
 
 # =============================================================================
@@ -112,17 +78,10 @@ class ExoticAnalyticEngine(PricingEngine):
     """
     Analytical pricing engine for exotic options under GBM.
 
-    Supports:
-    - Barrier Options (all 8 types) via Reiner-Rubinstein 1991
-    - Asian Geometric Options via Kemna-Vorst 1990
-    - Digital/Binary Options (cash-or-nothing)
-    - Lookback Options (floating and fixed strike)
-    - Chooser Options via Rubinstein 1991
-    - Asset-or-Nothing Options
-    - Power Options
-    - Gap Options
-
-    All kernels are Numba-compiled for performance.
+    Dispatches all closed-form exotics (core + Haug catalog) uniformly through
+    ``EXOTIC_PRICER_REGISTRY``. Non-GBM models are routed to the model-dependent
+    numerical engines (``ExoticFourierEngine`` for terminal exotics under
+    FFT-capable models, ``ExoticMonteCarloEngine`` otherwise).
 
     Examples
     --------
@@ -145,7 +104,7 @@ class ExoticAnalyticEngine(PricingEngine):
 
     def _numerical_engine(
         self, instrument: Instrument, model: Model
-    ) -> _NumericalExoticEngine:
+    ) -> PricingEngine:
         """Pick the model-dependent route for a non-GBM exotic.
 
         Terminal exotics on a characteristic-function (FFT-capable) model take the
@@ -165,44 +124,25 @@ class ExoticAnalyticEngine(PricingEngine):
         """
         Check if this engine can price the given combination.
 
-        Under GBM the closed-form catalog is used. Under any other MC-capable
-        model (Heston, Bates, Merton, GARCH...) the request is routed to the
-        model-dependent Monte-Carlo engine. For AsianOption, only geometric
-        average is supported by the GBM closed form (the MC route also handles
-        the arithmetic average).
+        Under GBM the closed-form registry catalog is used. Under any other
+        MC/FFT-capable model (Heston, Bates, Merton, GARCH...) the request is
+        routed to the model-dependent numerical engine. For AsianOption, only
+        geometric average is supported by the GBM closed form.
         """
         if instrument.exercise_style != ExerciseStyle.EUROPEAN:
             return False
 
-        # Non-GBM models: the closed forms are GBM-only, so route to the
+        # Non-GBM models: closed forms are GBM-only, so route to the
         # model-dependent numerical engine (Fourier for terminal exotics, else MC).
         if not isinstance(model, GBMModel):
             return self._numerical_engine(instrument, model).can_price(
                 instrument, model
             )
 
-        # Registry-dispatched (Haug catalog) exotics: Open-Closed fast path.
-        if type(instrument) in EXOTIC_PRICER_REGISTRY:
-            return True
-
-        if isinstance(instrument, BarrierOption):
-            return True
-        if isinstance(instrument, DigitalOption):
-            return True
-        if isinstance(instrument, LookbackOption):
-            return True
-        if isinstance(instrument, AsianOption):
-            return instrument.average_type == "geometric"
-        if isinstance(instrument, ChooserOption):
-            return True
-        if isinstance(instrument, AssetOrNothingOption):
-            return True
-        if isinstance(instrument, PowerOption):
-            return True
-        if isinstance(instrument, GapOption):
-            return True
-
-        return False
+        spec = lookup(instrument)
+        if spec is None:
+            return False
+        return spec.can_price(instrument) if spec.can_price is not None else True
 
     def price(
         self,
@@ -211,21 +151,21 @@ class ExoticAnalyticEngine(PricingEngine):
         market: MarketEnvironment,
     ) -> PricingResult:
         """
-        Price an exotic option analytically.
+        Price an exotic option analytically (or via numerical route off-GBM).
 
         Parameters
         ----------
         instrument : Instrument
-            Exotic option (Barrier, Asian geometric, Digital, or Lookback)
-        model : GBMModel
-            GBM model with constant volatility
+            Registered exotic option
+        model : Model
+            GBMModel for closed-form pricing, or another supported model
         market : MarketEnvironment
             Current market conditions
 
         Returns
         -------
         PricingResult
-            Analytical price
+            Option price
         """
         if not self.can_price(instrument, model):
             raise ValueError(
@@ -239,127 +179,12 @@ class ExoticAnalyticEngine(PricingEngine):
                 instrument, model, market
             )
 
-        S: float = market.spot
-        r: float = market.rate
-        q: float = market.dividend_yield
-        sigma: float = model.sigma
-        T: float = instrument.maturity
-
-        # Registry-dispatched (Haug catalog) exotics: Open-Closed fast path.
         spec = lookup(instrument)
-        if spec is not None:
-            return PricingResult(
-                price=registry_price(spec, instrument, model, market),
-                engine="ExoticAnalyticEngine",
-                model=model.name,
-            )
-
-        if isinstance(instrument, BarrierOption):
-            p = barrier_option_price(
-                S=S,
-                K=instrument.strike,
-                H=instrument.barrier,
-                T=T,
-                r=r,
-                q=q,
-                sigma=sigma,
-                is_call=instrument.is_call,
-                is_knock_in=instrument.is_knock_in,
-                is_up=instrument.is_up,
-                rebate=instrument.rebate,
-            )
-        elif isinstance(instrument, AsianOption):
-            p = asian_geometric_price(
-                S=S,
-                K=instrument.strike,
-                T=T,
-                r=r,
-                q=q,
-                sigma=sigma,
-                is_call=instrument.is_call,
-            )
-        elif isinstance(instrument, DigitalOption):
-            p = digital_price(
-                S=S,
-                K=instrument.strike,
-                T=T,
-                r=r,
-                q=q,
-                sigma=sigma,
-                is_call=instrument.is_call,
-                payout=instrument.payout,
-            )
-        elif isinstance(instrument, LookbackOption):
-            if instrument.lookback_type == "fixed":
-                p = lookback_fixed_price(
-                    S=S,
-                    K=instrument.strike,
-                    M_min=S,
-                    M_max=S,
-                    T=T,
-                    r=r,
-                    q=q,
-                    sigma=sigma,
-                    is_call=instrument.is_call,
-                )
-            else:
-                p = lookback_floating_price(
-                    S=S,
-                    M_min=S,
-                    M_max=S,
-                    T=T,
-                    r=r,
-                    q=q,
-                    sigma=sigma,
-                    is_call=instrument.is_call,
-                )
-        elif isinstance(instrument, ChooserOption):
-            p = chooser_price(
-                S=S,
-                K=instrument.strike,
-                T=T,
-                t_c=instrument.choice_time,
-                r=r,
-                q=q,
-                sigma=sigma,
-            )
-        elif isinstance(instrument, AssetOrNothingOption):
-            p = asset_or_nothing_price(
-                S=S,
-                K=instrument.strike,
-                T=T,
-                r=r,
-                q=q,
-                sigma=sigma,
-                is_call=instrument.is_call,
-            )
-        elif isinstance(instrument, PowerOption):
-            p = power_option_price(
-                S=S,
-                K=instrument.strike,
-                T=T,
-                r=r,
-                q=q,
-                sigma=sigma,
-                is_call=instrument.is_call,
-                n=instrument.power,
-            )
-        elif isinstance(instrument, GapOption):
-            p = gap_option_price(
-                S=S,
-                K1=instrument.strike,
-                K2=instrument.trigger,
-                T=T,
-                r=r,
-                q=q,
-                sigma=sigma,
-                is_call=instrument.is_call,
-            )
-        else:
+        if spec is None:
             raise ValueError(f"Unsupported instrument: {type(instrument).__name__}")
 
         return PricingResult(
-            price=p,
+            price=registry_price(spec, instrument, model, market),
             engine="ExoticAnalyticEngine",
             model=model.name,
         )
@@ -374,105 +199,43 @@ class ExoticAnalyticEngine(PricingEngine):
         """First-order Greeks over a spot range in one parallel kernel sweep.
 
         Returns ``{price, delta, gamma, vega, theta, rho}`` arrays computed by
-        the ``@njit(parallel=True)`` ``exotic_greeks_surface`` kernel — the same
-        ``exotic_greeks_batch`` finite differences that ``greeks()`` runs per
-        point, so it is identical to the per-spot path but pays one Numba
-        dispatch and runs the spots across cores.
+        the ``@njit(parallel=True)`` ``exotic_greeks_surface`` kernel for specs
+        exposing ``kernel_params`` — identical to the per-spot ``greeks()``
+        path but paying one Numba dispatch across cores.
 
-        Consumed as a fast path by ``GreeksCalculator.calculate_surface`` (the
-        duck-typed analogue of the AAD ``greeks_profile``). Returns ``None`` for
-        registry-dispatched (Haug catalog) exotics — those route through
-        ``greeks()``'s ``fd_greeks`` per spot, which this kernel does not
-        reproduce — and for anything this engine cannot price; the caller then
-        falls back to the per-spot loop, keeping results consistent.
+        Returns ``None`` for specs without a Numba batch kernel (advanced Haug
+        exotics) or non-GBM / unsupported instruments; the caller then falls
+        back to the per-spot loop.
         """
         if not isinstance(model, GBMModel) or not self.can_price(instrument, model):
             return None
-        # Registry (Haug) exotics use fd_greeks in greeks(); don't shadow them.
-        if lookup(instrument) is not None:
+
+        spec = lookup(instrument)
+        if spec is None or spec.kernel_params is None:
             return None
 
-        r: float = market.rate
-        q: float = market.dividend_yield
-        sigma: float = model.sigma
-        T: float = instrument.maturity
+        kp = spec.kernel_params(instrument)
         spots = np.ascontiguousarray(np.asarray(spot_range, dtype=np.float64))
 
-        H = 0.0
-        # M_min == M_max == 0 ⇒ the kernel tracks the running extreme per spot
-        # (= S), matching greeks()'s per-spot M_min == M_max == S for lookbacks.
-        M_min = 0.0
-        M_max = 0.0
-        is_knock_in = False
-        is_up = True
-        rebate_val = 0.0
-        payout_val = 1.0
-        extra1_val = 0.0
-
-        if isinstance(instrument, BarrierOption):
-            opt_type = BARRIER
-            K = instrument.strike
-            H = instrument.barrier
-            is_call_flag = instrument.is_call
-            is_knock_in = instrument.is_knock_in
-            is_up = instrument.is_up
-            rebate_val = instrument.rebate
-        elif isinstance(instrument, AsianOption):
-            opt_type = ASIAN_GEO
-            K = instrument.strike
-            is_call_flag = instrument.is_call
-        elif isinstance(instrument, DigitalOption):
-            opt_type = DIGITAL
-            K = instrument.strike
-            is_call_flag = instrument.is_call
-            payout_val = instrument.payout
-        elif isinstance(instrument, LookbackOption):
-            if instrument.lookback_type == "fixed":
-                opt_type = LOOKBACK_FIXED
-                K = instrument.strike
-            else:
-                opt_type = LOOKBACK_FLOATING
-                K = 0.0
-            is_call_flag = instrument.is_call
-        elif isinstance(instrument, ChooserOption):
-            opt_type = CHOOSER
-            K = instrument.strike
-            is_call_flag = True  # not used by the chooser kernel
-            extra1_val = instrument.choice_time
-        elif isinstance(instrument, AssetOrNothingOption):
-            opt_type = ASSET_OR_NOTHING
-            K = instrument.strike
-            is_call_flag = instrument.is_call
-        elif isinstance(instrument, PowerOption):
-            opt_type = POWER
-            K = instrument.strike
-            is_call_flag = instrument.is_call
-            extra1_val = instrument.power
-        elif isinstance(instrument, GapOption):
-            opt_type = GAP
-            K = instrument.strike
-            is_call_flag = instrument.is_call
-            extra1_val = instrument.trigger
-        else:
-            return None
-
+        # M_min == M_max == 0 => kernel tracks running extreme per spot (= S),
+        # matching greeks()'s per-spot M_min == M_max == S for lookbacks.
         matrix = exotic_greeks_surface(
-            opt_type,
+            kp.option_type,
             spots,
-            K,
-            T,
-            r,
-            q,
-            sigma,
-            is_call_flag,
-            H,
-            M_min,
-            M_max,
-            is_knock_in,
-            is_up,
-            rebate_val,
-            payout_val,
-            extra1_val,
+            kp.strike,
+            instrument.maturity,
+            market.rate,
+            market.dividend_yield,
+            model.sigma,
+            kp.is_call,
+            kp.barrier,
+            0.0,
+            0.0,
+            kp.is_knock_in,
+            kp.is_up,
+            kp.rebate,
+            kp.payout,
+            kp.extra1,
         )
         return {
             "price": matrix[:, 0],
@@ -496,15 +259,15 @@ class ExoticAnalyticEngine(PricingEngine):
         ----------
         instrument : Instrument
             Exotic option
-        model : GBMModel
-            GBM model
+        model : Model
+            GBM model (closed-form FD) or non-GBM model (Fourier / MC route)
         market : MarketEnvironment
             Current market conditions
 
         Returns
         -------
         GreeksResult
-            First-order Greeks (delta, gamma, vega, theta, rho)
+            Price and first-order Greeks (delta, gamma, vega, theta, rho)
         """
         if not self.can_price(instrument, model):
             raise ValueError(
@@ -515,157 +278,47 @@ class ExoticAnalyticEngine(PricingEngine):
         # Non-GBM models compute Greeks through the model-dependent numerical
         # route (CRN bump-and-reprice for MC, deterministic FD for Fourier).
         if not isinstance(model, GBMModel):
-            return self._numerical_engine(instrument, model).greeks(
-                instrument, model, market
-            )
+            num_engine = self._numerical_engine(instrument, model)
+            if not isinstance(num_engine, GreeksCapable):
+                raise TypeError(
+                    f"{type(num_engine).__name__} does not implement GreeksCapable"
+                )
+            return num_engine.greeks(instrument, model, market)
 
-        S: float = market.spot
-        r: float = market.rate
-        q: float = market.dividend_yield
-        sigma: float = model.sigma
-        T: float = instrument.maturity
-
-        # Registry-dispatched (Haug catalog) exotics: Open-Closed fast path.
         spec = lookup(instrument)
-        if spec is not None:
-            _p, delta, gamma, vega, theta, rho = fd_greeks(
-                spec, instrument, model, market
-            )
-            return GreeksResult(
-                delta=delta, gamma=gamma, vega=vega, theta=theta, rho=rho
-            )
-
-        # Determine option type and extract parameters
-        opt_type: int
-        K: float
-        H: float
-        M_min: float
-        M_max: float
-        is_call_flag: bool
-        is_knock_in: bool
-        is_up: bool
-        rebate_val: float
-        payout_val: float
-        extra1_val: float = 0.0
-
-        if isinstance(instrument, BarrierOption):
-            opt_type = BARRIER
-            K = instrument.strike
-            H = instrument.barrier
-            M_min = 0.0
-            M_max = 0.0
-            is_call_flag = instrument.is_call
-            is_knock_in = instrument.is_knock_in
-            is_up = instrument.is_up
-            rebate_val = instrument.rebate
-            payout_val = 1.0
-        elif isinstance(instrument, AsianOption):
-            opt_type = ASIAN_GEO
-            K = instrument.strike
-            H = 0.0
-            M_min = 0.0
-            M_max = 0.0
-            is_call_flag = instrument.is_call
-            is_knock_in = False
-            is_up = True
-            rebate_val = 0.0
-            payout_val = 1.0
-        elif isinstance(instrument, DigitalOption):
-            opt_type = DIGITAL
-            K = instrument.strike
-            H = 0.0
-            M_min = 0.0
-            M_max = 0.0
-            is_call_flag = instrument.is_call
-            is_knock_in = False
-            is_up = True
-            rebate_val = 0.0
-            payout_val = instrument.payout
-        elif isinstance(instrument, LookbackOption):
-            if instrument.lookback_type == "fixed":
-                opt_type = LOOKBACK_FIXED
-                K = instrument.strike
-            else:
-                opt_type = LOOKBACK_FLOATING
-                K = 0.0
-            H = 0.0
-            M_min = S
-            M_max = S
-            is_call_flag = instrument.is_call
-            is_knock_in = False
-            is_up = True
-            rebate_val = 0.0
-            payout_val = 1.0
-        elif isinstance(instrument, ChooserOption):
-            opt_type = CHOOSER
-            K = instrument.strike
-            H = 0.0
-            M_min = 0.0
-            M_max = 0.0
-            is_call_flag = True  # not used by chooser kernel
-            is_knock_in = False
-            is_up = True
-            rebate_val = 0.0
-            payout_val = 1.0
-            extra1_val = instrument.choice_time
-        elif isinstance(instrument, AssetOrNothingOption):
-            opt_type = ASSET_OR_NOTHING
-            K = instrument.strike
-            H = 0.0
-            M_min = 0.0
-            M_max = 0.0
-            is_call_flag = instrument.is_call
-            is_knock_in = False
-            is_up = True
-            rebate_val = 0.0
-            payout_val = 1.0
-        elif isinstance(instrument, PowerOption):
-            opt_type = POWER
-            K = instrument.strike
-            H = 0.0
-            M_min = 0.0
-            M_max = 0.0
-            is_call_flag = instrument.is_call
-            is_knock_in = False
-            is_up = True
-            rebate_val = 0.0
-            payout_val = 1.0
-            extra1_val = instrument.power
-        elif isinstance(instrument, GapOption):
-            opt_type = GAP
-            K = instrument.strike
-            H = 0.0
-            M_min = 0.0
-            M_max = 0.0
-            is_call_flag = instrument.is_call
-            is_knock_in = False
-            is_up = True
-            rebate_val = 0.0
-            payout_val = 1.0
-            extra1_val = instrument.trigger
-        else:
+        if spec is None:
             raise ValueError(f"Unsupported instrument: {type(instrument).__name__}")
 
-        price, delta, gamma, vega, theta, rho = exotic_calculate_greeks(
-            option_type=opt_type,
-            S=S,
-            K=K,
-            T=T,
-            r=r,
-            q=q,
-            sigma=sigma,
-            is_call=is_call_flag,
-            H=H,
-            M_min=M_min,
-            M_max=M_max,
-            is_knock_in=is_knock_in,
-            is_up=is_up,
-            rebate=rebate_val,
-            payout=payout_val,
-            extra1=extra1_val,
-        )
+        if spec.kernel_params is not None:
+            kp = spec.kernel_params(instrument)
+            s0: float = market.spot
+            m_min = s0 if kp.track_spot_extremes else 0.0
+            m_max = s0 if kp.track_spot_extremes else 0.0
+            price, delta, gamma, vega, theta, rho = exotic_calculate_greeks(
+                option_type=kp.option_type,
+                S=s0,
+                K=kp.strike,
+                T=instrument.maturity,
+                r=market.rate,
+                q=market.dividend_yield,
+                sigma=model.sigma,
+                is_call=kp.is_call,
+                H=kp.barrier,
+                M_min=m_min,
+                M_max=m_max,
+                is_knock_in=kp.is_knock_in,
+                is_up=kp.is_up,
+                rebate=kp.rebate,
+                payout=kp.payout,
+                extra1=kp.extra1,
+            )
+        else:
+            price, delta, gamma, vega, theta, rho = fd_greeks(
+                spec, instrument, model, market
+            )
 
         return GreeksResult(
+            price=price,
             delta=delta,
             gamma=gamma,
             vega=vega,

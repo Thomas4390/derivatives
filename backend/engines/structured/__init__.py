@@ -13,5 +13,8 @@ Created: 2026
 
 from __future__ import annotations
 
-from backend.engines.structured.engine import StructuredProductMCEngine  # noqa: F401
+from backend.engines.structured import kernels as _kernels
+from backend.engines.structured.engine import StructuredProductMCEngine
 from backend.engines.structured.kernels import *  # noqa: F401,F403
+
+__all__ = ["StructuredProductMCEngine", *_kernels.__all__]

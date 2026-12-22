@@ -21,6 +21,13 @@ loss at each ``(p_x, p_y)`` cell. The cell evaluation dispatches per family
   overlaid solver trajectories. A ``jax.jit(jax.vmap(...))`` batch over the
   whole grid would be a further speed-up, but at ~2-5 ms per jitted call the
   plain loop already matches the FFT route.
+
+The FFT and GARCH-Q MC backends price the whole grid in one batch
+(:func:`_batch_losses`): ``price_surface_batch`` shares the Carr-Madan work
+across cells, ``price_surface_mc_batch`` draws the common random numbers once
+and, with the Rust wheel, simulates every cell in one fused call. The
+per-cell callables of :func:`_make_cell_loss` remain the reference (tests)
+and serve the NLL and custom-model MC backends.
 """
 
 from __future__ import annotations
@@ -28,9 +35,6 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import numpy as np
-
-from backend.calibration.objectives import ObjectiveStrategy
-from backend.calibration.pricing_loop import price_surface
 from config.constants import (
     GARCH_FAMILY,
     LANDSCAPE_MC_PATHS,
@@ -38,7 +42,24 @@ from config.constants import (
     RN_GARCH_SURFACE_MODELS,
 )
 from config.model_registry import get_spec
-from services.post_calibration import _engine, rebuild_model, surface_model_prices
+from services.post_calibration import (
+    _engine,
+    _risk_neutral_simulator,
+    rebuild_model,
+    surface_model_prices,
+)
+
+from backend.calibration.objectives import ObjectiveStrategy
+from backend.calibration.pricing_loop import (
+    price_surface,
+    price_surface_batch,
+    price_surface_mc_batch,
+)
+from backend.rust_accel import f64 as _f64
+from backend.rust_accel import kernels as _rust_kernels
+from backend.utils.constants.numerical import GARCH_CALIBRATION_VARIANCE_FLOOR
+
+_CELL_ERRORS = (ValueError, RuntimeError, FloatingPointError)
 
 
 @dataclass(frozen=True)
@@ -181,6 +202,91 @@ def _make_cell_loss(
     return _cell_fft
 
 
+def _safe_rebuild(model_key: str, params: dict[str, float]):
+    """``rebuild_model`` with a failing constructor mapped to ``None``."""
+    try:
+        return rebuild_model(model_key, params)
+    except _CELL_ERRORS:
+        return None
+
+
+def _safe_simulator(model):
+    """``_risk_neutral_simulator`` with a failing constructor mapped to ``None``."""
+    try:
+        return _risk_neutral_simulator(model)
+    except _CELL_ERRORS:
+        return None
+
+
+def _batch_losses(
+    model_key: str,
+    market_data,
+    objective: ObjectiveStrategy | None,
+    n_paths_mc: int | None,
+    cells: list[dict[str, float]],
+) -> np.ndarray:
+    """Loss of every parameter dict in ``cells``; NaN where a cell fails.
+
+    Same value per cell as :func:`_make_cell_loss`: FFT cells go through
+    ``price_surface_batch``, risk-neutral GARCH-Q cells through
+    ``price_surface_mc_batch`` (same ``MC_SEED`` and path budget). The NLL
+    and custom-model MC backends keep the per-cell loop.
+    """
+    backend = loss_backend(model_key)
+    if backend == "nll":
+        rs = _rust_kernels()
+        if rs is not None:
+            if not cells:
+                return np.empty(0, dtype=np.float64)
+            kind = {"garch": 0, "ngarch": 1, "gjr_garch": 2}[model_key]
+            order = _NLL_ORDER[model_key]
+            params_grid = _f64([[float(p[name]) for name in order] for p in cells])
+            returns = _f64(market_data.log_returns)
+            return np.asarray(
+                rs.garch_mle_grid(
+                    kind, params_grid, returns, GARCH_CALIBRATION_VARIANCE_FLOOR
+                ),
+                dtype=np.float64,
+            )
+    batched = backend == "fft" or (
+        backend == "mc" and model_key in RN_GARCH_SURFACE_MODELS
+    )
+    if not batched:
+        cell_loss = _make_cell_loss(model_key, market_data, objective, n_paths_mc)
+        out = np.full(len(cells), np.nan)
+        for k, params in enumerate(cells):
+            try:
+                out[k] = cell_loss(params)
+            except _CELL_ERRORS:
+                pass
+        return out
+    if objective is None:
+        raise ValueError(
+            f"model '{model_key}' needs an ObjectiveStrategy for its landscape"
+        )
+
+    models = [_safe_rebuild(model_key, params) for params in cells]
+    if backend == "fft":
+        prices = price_surface_batch(models, market_data, _engine())
+    else:
+        sims = [None if m is None else _safe_simulator(m) for m in models]
+        prices = price_surface_mc_batch(
+            sims,
+            market_data,
+            n_paths=int(n_paths_mc or LANDSCAPE_MC_PATHS),
+            mc_seed=MC_SEED,
+        )
+    out = np.full(len(cells), np.nan)
+    for k, row in enumerate(prices):
+        if np.isnan(row).all():  # model rejected or pricing raised
+            continue
+        try:
+            out[k] = float(objective.compute_loss(row, market_data))
+        except _CELL_ERRORS:
+            pass
+    return out
+
+
 def evaluate_slice_points(
     model_key: str,
     market_data,
@@ -205,18 +311,10 @@ def evaluate_slice_points(
     ``meta`` / ``objective_key`` mirror :func:`compute_loss_grid`'s cache
     contract (consumed by the cached wrapper, ignored here).
     """
-    cell_loss = _make_cell_loss(model_key, market_data, objective, n_paths_mc)
-    base = dict(base_params)
-    out = np.full(len(points), np.nan, dtype=np.float64)
-    for k, (xv, yv) in enumerate(points):
-        params = dict(base)
-        params[param_x] = float(xv)
-        params[param_y] = float(yv)
-        try:
-            out[k] = cell_loss(params)
-        except (ValueError, RuntimeError, FloatingPointError):
-            out[k] = float("nan")
-    return out
+    cells = [
+        {**base_params, param_x: float(xv), param_y: float(yv)} for xv, yv in points
+    ]
+    return _batch_losses(model_key, market_data, objective, n_paths_mc, cells)
 
 
 def compute_loss_grid(
@@ -252,19 +350,15 @@ def compute_loss_grid(
     x_values = np.linspace(float(x_range[0]), float(x_range[1]), int(resolution))
     y_values = np.linspace(float(y_range[0]), float(y_range[1]), int(resolution))
 
-    base = dict(base_params)
-    cell_loss = _make_cell_loss(model_key, market_data, objective, n_paths_mc)
-
-    loss = np.full((len(y_values), len(x_values)), np.nan, dtype=np.float64)
-    for j, yv in enumerate(y_values):
-        for i, xv in enumerate(x_values):
-            params = dict(base)
-            params[param_x] = float(xv)
-            params[param_y] = float(yv)
-            try:
-                loss[j, i] = cell_loss(params)
-            except (ValueError, RuntimeError, FloatingPointError):
-                loss[j, i] = float("nan")
+    # Row-major (y outer, x inner): reshapes straight into (n_y, n_x).
+    cells = [
+        {**base_params, param_x: float(xv), param_y: float(yv)}
+        for yv in y_values
+        for xv in x_values
+    ]
+    loss = _batch_losses(model_key, market_data, objective, n_paths_mc, cells).reshape(
+        len(y_values), len(x_values)
+    )
 
     return LandscapeResult(
         param_x=param_x,

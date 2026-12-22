@@ -27,8 +27,8 @@ Created: 2026
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import numpy as np
 
@@ -44,12 +44,15 @@ class _GARCHRiskNeutralMixin:
     """Shared behaviour for the risk-neutral GARCH-Q family.
 
     Concrete subclasses are frozen dataclasses carrying ``omega, alpha, beta,
-    (gamma), h0, steps_per_year`` plus three class attributes: ``_GARCH_TYPE``
-    (simulator variant), ``_DISPLAY`` (model name) and ``_PARAM_NAMES`` (the
-    calibratable parameters, in slot order).
+    (gamma), h0, steps_per_year`` plus class attributes: ``_GARCH_TYPE``
+    (simulator variant), ``_MODEL_ID`` (canonical registry key), ``_DISPLAY``
+    (model name) and ``_PARAM_NAMES`` (the calibratable parameters, in slot order).
     """
 
+    __slots__ = ()
+
     _GARCH_TYPE: ClassVar[str]
+    _MODEL_ID: ClassVar[str]
     _DISPLAY: ClassVar[str]
     _PARAM_NAMES: ClassVar[tuple[str, ...]]
 
@@ -73,8 +76,35 @@ class _GARCHRiskNeutralMixin:
             )
 
     @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier."""
+        return self._MODEL_ID
+
+    @property
     def name(self) -> str:
         return self._DISPLAY
+
+    @property
+    def initial_vol(self) -> float:
+        """Annualized initial volatility ``sqrt(h0 * steps_per_year)``."""
+        return float(np.sqrt(self.h0 * self.steps_per_year))
+
+    def with_bumped_vol(self, bump: float, *, parallel_theta: bool = False) -> Self:
+        """Return a copy with ``h0`` bumped in annualized vol space.
+
+        When ``parallel_theta`` is true and the process is stationary
+        (``persistence < 1``), shifts ``long_run_volatility`` by ``bump`` as well
+        and solves for the matching ``omega >= 0`` instead of scaling ``omega``
+        by ``new_h0 / h0``.
+        """
+        new_ann_vol = max(self.initial_vol + bump, 1e-6)
+        new_h0 = (new_ann_vol**2) / self.steps_per_year
+        if parallel_theta and self.is_stationary:
+            new_lr_vol = max(self.long_run_volatility + bump, 1e-6)
+            new_h_inf = (new_lr_vol**2) / self.steps_per_year
+            new_omega = max(new_h_inf * (1.0 - self.persistence), 0.0)
+            return replace(self, h0=new_h0, omega=new_omega)  # type: ignore[type-var]
+        return replace(self, h0=new_h0)  # type: ignore[type-var]
 
     @property
     def supported_engines(self) -> list[PricingCapability]:
@@ -133,7 +163,7 @@ class _GARCHRiskNeutralMixin:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GARCHRiskNeutralModel(_GARCHRiskNeutralMixin, Model):
     """Symmetric risk-neutral GARCH(1,1) (no leverage) — MC-priced surface model."""
 
@@ -144,6 +174,7 @@ class GARCHRiskNeutralModel(_GARCHRiskNeutralMixin, Model):
     steps_per_year: int = TRADING_DAYS_PER_YEAR
 
     _GARCH_TYPE: ClassVar[str] = "garch"
+    _MODEL_ID: ClassVar[str] = "garch_q"
     _DISPLAY: ClassVar[str] = "GARCH (risk-neutral)"
     _PARAM_NAMES: ClassVar[tuple[str, ...]] = ("omega", "alpha", "beta", "h0")
 
@@ -157,7 +188,7 @@ class GARCHRiskNeutralModel(_GARCHRiskNeutralMixin, Model):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NGARCHRiskNeutralModel(_GARCHRiskNeutralMixin, Model):
     """Duan (1995) risk-neutral NGARCH(1,1) option-pricing model (nonaffine)."""
 
@@ -169,6 +200,7 @@ class NGARCHRiskNeutralModel(_GARCHRiskNeutralMixin, Model):
     steps_per_year: int = TRADING_DAYS_PER_YEAR
 
     _GARCH_TYPE: ClassVar[str] = "ngarch"
+    _MODEL_ID: ClassVar[str] = "ngarch_q"
     _DISPLAY: ClassVar[str] = "Duan NGARCH (risk-neutral)"
     _PARAM_NAMES: ClassVar[tuple[str, ...]] = (
         "omega", "alpha", "beta", "gamma", "h0",
@@ -184,7 +216,7 @@ class NGARCHRiskNeutralModel(_GARCHRiskNeutralMixin, Model):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GJRGARCHRiskNeutralModel(_GARCHRiskNeutralMixin, Model):
     """Risk-neutral GJR-GARCH(1,1) — leverage via a negative-shock indicator."""
 
@@ -196,6 +228,7 @@ class GJRGARCHRiskNeutralModel(_GARCHRiskNeutralMixin, Model):
     steps_per_year: int = TRADING_DAYS_PER_YEAR
 
     _GARCH_TYPE: ClassVar[str] = "gjr_garch"
+    _MODEL_ID: ClassVar[str] = "gjr_q"
     _DISPLAY: ClassVar[str] = "GJR-GARCH (risk-neutral)"
     _PARAM_NAMES: ClassVar[tuple[str, ...]] = (
         "omega", "alpha", "beta", "gamma", "h0",

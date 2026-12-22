@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import math
 
-from numba import njit
+import numpy as np
+from numba import njit, prange
 
 from backend.utils.math.distributions import norm_cdf
 
@@ -131,3 +132,60 @@ def bs_price(
         )
 
     return max(price, 0.0)
+
+
+# No ``fastmath`` with ``parallel``: its no-NaN assumption corrupted the IV
+# twin on a NaN input (see ``_implied_volatility_batch_numba``).
+@njit(cache=True, parallel=True)
+def _bs_price_batch_numba(
+    spots: np.ndarray,
+    strikes: np.ndarray,
+    taus: np.ndarray,
+    rates: np.ndarray,
+    sigmas: np.ndarray,
+    is_call: np.ndarray,
+    dividend_yield: float,
+) -> np.ndarray:
+    """Element-wise ``bs_price`` over equal-length arrays (Numba twin)."""
+    n = spots.shape[0]
+    out = np.empty(n)
+    for i in prange(n):
+        out[i] = bs_price(
+            spots[i],
+            strikes[i],
+            taus[i],
+            rates[i],
+            sigmas[i],
+            is_call[i] != 0.0,
+            dividend_yield,
+        )
+    return out
+
+
+def bs_price_batch(
+    spots: np.ndarray | float,
+    strikes: np.ndarray | float,
+    taus: np.ndarray | float,
+    rates: np.ndarray | float,
+    sigmas: np.ndarray | float,
+    is_call: np.ndarray | bool,
+    dividend_yield: float = 0.0,
+) -> np.ndarray:
+    """Vectorised ``bs_price``: inputs broadcast to one 1-D shape.
+
+    Replaces Python loops of scalar ``bs_price`` calls. Rust (rayon) when
+    ``derivatives_rs`` is installed, otherwise a parallel Numba loop.
+    """
+    from backend.rust_accel import f64, kernels
+
+    arrays = np.broadcast_arrays(
+        *(
+            np.atleast_1d(np.asarray(a, dtype=np.float64))
+            for a in (spots, strikes, taus, rates, sigmas, is_call)
+        )
+    )
+    flat = [f64(a.ravel()) for a in arrays]
+    rs = kernels()
+    if rs is not None:
+        return rs.bs_price_batch(*flat, float(dividend_yield))
+    return _bs_price_batch_numba(*flat, float(dividend_yield))

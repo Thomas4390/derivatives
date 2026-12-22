@@ -24,7 +24,6 @@ Created: 2026
 
 from __future__ import annotations
 
-import logging
 import time
 from dataclasses import dataclass
 
@@ -80,8 +79,9 @@ from backend.engines.fft_engine import FFTEngine
 from backend.models.bates import BatesModel
 from backend.models.heston import HestonModel
 from backend.utils.constants.calibration import BATES_PARAM_NAMES
+from backend.utils.logging import configure_root, get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # --------------------------------------------------------------------------- #
@@ -879,9 +879,7 @@ class BatesCalibrator(BaseCalibrator):
 if __name__ == "__main__":
     import sys
 
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s"
-    )
+    configure_root(level="INFO")
 
     from backend.calibration.market_data import OptionMarketData, OptionQuote
     from backend.core.market import MarketEnvironment

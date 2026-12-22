@@ -11,8 +11,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from backend.core.structured_product import EvaluationContext, ProductComponent
-from backend.engines.structured_kernels import (
+from backend.core.structured_product import (
+    ComponentCategory,
+    EvaluationContext,
+    ProductComponent,
+)
+from backend.math_kernels.structured import (
     evaluate_asian_participation_paths,
     evaluate_cliquet_paths,
     evaluate_knock_out_participation_paths,
@@ -52,9 +56,9 @@ class UpsideParticipation(ProductComponent):
     cap: float | None = None
 
     def __post_init__(self) -> None:
-        if self.participation <= 0:
+        if self.participation < 0:
             raise ValueError(
-                f"participation must be positive, got {self.participation}"
+                f"participation must be non-negative, got {self.participation}"
             )
         if self.cap is not None and self.cap <= 1.0:
             raise ValueError(f"cap must be > 1.0 (above initial), got {self.cap}")
@@ -63,6 +67,10 @@ class UpsideParticipation(ProductComponent):
     def name(self) -> str:
         cap_str = f", cap={self.cap:.0%}" if self.cap else ""
         return f"UpsideParticipation({self.participation:.0%}{cap_str})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
 
     def evaluate(
         self,
@@ -121,6 +129,10 @@ class KnockOutParticipation(ProductComponent):
     def name(self) -> str:
         return f"KnockOutParticipation(barrier={self.barrier:.0%}, rebate={self.rebate:.1%})"
 
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
+
     def evaluate(
         self,
         paths: np.ndarray,
@@ -152,15 +164,15 @@ class TwinWinParticipation(ProductComponent):
     Symmetric participation: profit from both upside and downside moves.
 
     Payoff at maturity:
-    - If NOT knock-in breached: notional * |performance - 1| * participation + notional
-    - If knock-in breached: notional * min(performance, 1.0) (capital loss)
+    - If NOT knock-in breached: notional * (1 + participation * |performance - 1|)
+    - If knock-in breached: notional * performance (linear tracker, no upside cap)
 
     Parameters
     ----------
     participation : float
         Participation rate.
     ki_barrier : float
-        Knock-in barrier (e.g., 0.60). If breached, twin-win becomes capital loss.
+        Knock-in barrier (e.g., 0.60). If breached, twin-win becomes a linear tracker.
     notional : float
         Product notional.
     monitoring : str
@@ -175,6 +187,10 @@ class TwinWinParticipation(ProductComponent):
     @property
     def name(self) -> str:
         return f"TwinWinParticipation(barrier={self.ki_barrier:.0%})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
 
     def evaluate(
         self,
@@ -194,20 +210,21 @@ class TwinWinParticipation(ProductComponent):
         )
 
     def evaluate_in_context(self, ctx: EvaluationContext) -> np.ndarray:
-        """Evaluate using ctx.ki_breached if already set (e.g., by a prior KnockInPut)."""
+        """Evaluate twin-win payoff, honoring any prior ``ctx.ki_breached`` flags and ``ctx.alive``."""
         s0 = ctx.s0
         performance = ctx.terminal_performance()
         df_terminal = ctx.df_terminal
 
-        # Check knock-in breach
+        # Check knock-in breach and combine with any pre-existing breach flag
         if self.monitoring == "continuous":
             path_min = np.min(ctx.paths, axis=1)
-            breached = path_min <= (self.ki_barrier * s0)
+            local_breached = path_min <= (self.ki_barrier * s0)
         else:
             obs_prices = ctx.paths[:, ctx.obs_indices]
             obs_min = np.min(obs_prices, axis=1)
-            breached = obs_min <= (self.ki_barrier * s0)
+            local_breached = obs_min <= (self.ki_barrier * s0)
 
+        breached = ctx.ki_breached | local_breached
         ctx.ki_breached = breached
 
         abs_move = np.abs(performance - 1.0)
@@ -217,7 +234,7 @@ class TwinWinParticipation(ProductComponent):
         # Breached twin-win becomes a linear tracker (no upside cap)
         tracker_pv = performance * self.notional * df_terminal
 
-        return np.where(breached, tracker_pv, twin_win_pv)
+        return np.where(ctx.alive, np.where(breached, tracker_pv, twin_win_pv), 0.0)
 
 
 # =============================================================================
@@ -256,6 +273,10 @@ class CliquetParticipation(ProductComponent):
     @property
     def name(self) -> str:
         return f"CliquetParticipation(cap={self.local_cap:.1%}, floor={self.local_floor:.1%})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
 
     def evaluate(
         self,
@@ -316,6 +337,10 @@ class AverageParticipation(ProductComponent):
         cap_str = f", cap={self.cap:.0%}" if self.cap else ""
         return f"AverageParticipation({self.participation:.0%}, {mode}{cap_str})"
 
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
+
     def evaluate(
         self,
         paths: np.ndarray,
@@ -374,6 +399,10 @@ class LookbackParticipation(ProductComponent):
         mode = "max" if self.use_max else "min"
         cap_str = f", cap={self.cap:.0%}" if self.cap else ""
         return f"LookbackParticipation({self.participation:.0%}, {mode}{cap_str})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
 
     def evaluate(
         self,

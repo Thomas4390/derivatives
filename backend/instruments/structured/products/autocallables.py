@@ -14,15 +14,15 @@ from backend.core.structured_product import (
     ProductComponent,
     StructuredProduct,
 )
-from backend.engines.structured_kernels import (
-    evaluate_autocallable_paths,
-    evaluate_snowball_paths,
-)
 from backend.instruments.structured.components import (
     AutocallTrigger,
     ConditionalCoupon,
     KnockInPut,
     SnowballCoupon,
+)
+from backend.math_kernels.structured import (
+    evaluate_autocallable_paths,
+    evaluate_snowball_paths,
 )
 
 if TYPE_CHECKING:
@@ -70,6 +70,9 @@ class Autocallable(StructuredProduct):
     memory_coupon: bool = True
     barrier_monitoring: str = "continuous"
     observation_frequency: str = "quarterly"
+    first_call_time: float = 0.0
+    decrement_mode: str = "none"
+    decrement_rate: float = 0.0
 
     def __post_init__(self) -> None:
         if self.notional_ <= 0:
@@ -101,6 +104,7 @@ class Autocallable(StructuredProduct):
             AutocallTrigger(
                 trigger_level=self.autocall_trigger,
                 notional=self.notional_,
+                first_call_time=self.first_call_time,
             ),
             ConditionalCoupon(
                 coupon_rate=self.coupon_rate,
@@ -127,6 +131,15 @@ class Autocallable(StructuredProduct):
         df_terminal: float,
         s0_reference: float = -1.0,
     ) -> StructuredProductPricingComponents:
+        first_call_step = 0
+        if self.first_call_time > 0.0 and len(obs_indices) > 0:
+            obs_times = np.cumsum(obs_dt)
+            eligible = np.flatnonzero(obs_times >= self.first_call_time - 1e-10)
+            first_call_step = (
+                int(obs_indices[eligible[0]])
+                if eligible.size > 0
+                else int(paths.shape[1])
+            )
         pv, called, coupon_pv = evaluate_autocallable_paths(
             paths=paths,
             obs_indices=obs_indices,
@@ -141,6 +154,8 @@ class Autocallable(StructuredProduct):
             continuous_monitoring=(self.barrier_monitoring == "continuous"),
             df_terminal=df_terminal,
             s0_reference=s0_reference,
+            maturity_only=(self.barrier_monitoring == "maturity"),
+            first_call_step=first_call_step,
         )
         return {
             "pv": pv,
@@ -152,105 +167,19 @@ class Autocallable(StructuredProduct):
 
 
 @dataclass(frozen=True)
-class PhoenixAutocallable(StructuredProduct):
+class PhoenixAutocallable(Autocallable):
     """
     Phoenix Autocallable.
 
-    Conditional coupons (monthly/quarterly) + autocall trigger (typically annual)
-    + knock-in put for capital protection. Similar to Autocallable but typically
-    with more frequent coupon observations and different trigger/barrier structure.
-
-    Uses the generic evaluator via EvaluationContext (no custom kernel needed).
+    Conditional coupons (monthly/quarterly) + autocall trigger + knock-in put
+    for capital protection. Specializes :class:`Autocallable` with Phoenix
+    defaults (higher coupon rate, lower barriers, monthly observation frequency).
     """
 
-    notional_: float
-    maturity_: float
     coupon_rate: float = 0.08
-    autocall_trigger: float = 1.0
     coupon_barrier: float = 0.65
     ki_barrier: float = 0.55
-    memory_coupon: bool = True
-    barrier_monitoring: str = "continuous"
     observation_frequency: str = "monthly"
-
-    def __post_init__(self) -> None:
-        if self.notional_ <= 0:
-            raise ValueError(f"notional must be positive, got {self.notional_}")
-        if self.maturity_ <= 0:
-            raise ValueError(f"maturity must be positive, got {self.maturity_}")
-
-    @property
-    def notional(self) -> float:
-        return self.notional_
-
-    @property
-    def maturity(self) -> float:
-        return self.maturity_
-
-    @property
-    def product_type(self) -> str:
-        return "yield_enhancement"
-
-    @property
-    def observation_schedule(self) -> ObservationSchedule:
-        return ObservationSchedule.from_frequency(
-            self.maturity_, self.observation_frequency
-        )
-
-    @property
-    def components(self) -> list[ProductComponent]:
-        return [
-            AutocallTrigger(
-                trigger_level=self.autocall_trigger,
-                notional=self.notional_,
-            ),
-            ConditionalCoupon(
-                coupon_rate=self.coupon_rate,
-                barrier=self.coupon_barrier,
-                notional=self.notional_,
-                memory=self.memory_coupon,
-            ),
-            KnockInPut(
-                barrier=self.ki_barrier,
-                notional=self.notional_,
-                monitoring=self.barrier_monitoring,
-            ),
-        ]
-
-    def has_early_termination(self) -> bool:
-        return True
-
-    def evaluate_paths(
-        self,
-        paths: np.ndarray,
-        obs_indices: np.ndarray,
-        discount_factors: np.ndarray,
-        obs_dt: np.ndarray,
-        df_terminal: float,
-        s0_reference: float = -1.0,
-    ) -> StructuredProductPricingComponents:
-        pv, called, coupon_pv = evaluate_autocallable_paths(
-            paths=paths,
-            obs_indices=obs_indices,
-            discount_factors=discount_factors,
-            obs_dt=obs_dt,
-            notional=self.notional_,
-            autocall_trigger=self.autocall_trigger,
-            coupon_rate=self.coupon_rate,
-            coupon_barrier=self.coupon_barrier,
-            ki_barrier=self.ki_barrier,
-            memory_coupon=self.memory_coupon,
-            continuous_monitoring=(self.barrier_monitoring == "continuous"),
-            df_terminal=df_terminal,
-            s0_reference=s0_reference,
-        )
-        return {
-            "pv": pv,
-            "bond_floor_pv": np.zeros_like(pv),
-            "option_pv": np.zeros_like(pv),
-            "coupon_pv": coupon_pv,
-            "autocall_probability": float(np.mean(called)),
-        }
 
 
 @dataclass(frozen=True)

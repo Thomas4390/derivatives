@@ -60,6 +60,24 @@ class HestonNandiGARCHSimulator(BaseSimulator, StochasticVolatilityMixin):
         self.gamma = float(gamma)
         self.h0 = float(h0)
         self.steps_per_year = int(steps_per_year)
+        self._validate_parameters()
+
+    def _validate_parameters(self) -> None:
+        """Validate variance-positivity parameters (matches HestonNandiGARCHModel)."""
+        if self.omega < 0:
+            raise ValueError(f"omega must be non-negative, got {self.omega}")
+        if self.alpha < 0:
+            raise ValueError(f"alpha must be non-negative, got {self.alpha}")
+        if self.beta < 0:
+            raise ValueError(f"beta must be non-negative, got {self.beta}")
+        if self.gamma < 0:
+            raise ValueError(f"gamma must be non-negative, got {self.gamma}")
+        if self.h0 < 0:
+            raise ValueError(f"h0 must be non-negative, got {self.h0}")
+        if self.steps_per_year <= 0:
+            raise ValueError(
+                f"steps_per_year must be positive, got {self.steps_per_year}"
+            )
 
     # ------------------------------------------------------------------ #
     # Core vectorized recursion
@@ -195,12 +213,21 @@ class HestonNandiGARCHSimulator(BaseSimulator, StochasticVolatilityMixin):
         }
 
     # ------------------------------------------------------------------ #
-    # StochasticVolatilityMixin
+    # StochasticVolatilityMixin / diagnostics
     # ------------------------------------------------------------------ #
+
+    @property
+    def persistence(self) -> float:
+        """Variance persistence ``beta + alpha * gamma^2`` (< 1 ⇒ stationary)."""
+        return float(self.beta + self.alpha * self.gamma**2)
+
+    def is_stationary(self) -> bool:
+        """Return True iff the unconditional variance is finite (persistence < 1)."""
+        return self.persistence < 1.0
 
     def long_run_variance(self) -> float:
         """Per-period unconditional variance (``inf`` if non-stationary)."""
-        gap = 1.0 - (self.beta + self.alpha * self.gamma**2)
+        gap = 1.0 - self.persistence
         if gap <= 0.0:
             return float("inf")
         return (self.omega + self.alpha) / gap

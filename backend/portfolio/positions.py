@@ -18,7 +18,7 @@ Created: 2026
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -26,6 +26,29 @@ from backend.instruments.options import VanillaOption
 
 if TYPE_CHECKING:
     from backend.core.structured_product import StructuredProduct
+
+
+# =============================================================================
+# POSITION PROTOCOL
+# =============================================================================
+
+
+@runtime_checkable
+class Position(Protocol):
+    """Structural protocol satisfied by all portfolio position classes."""
+
+    @property
+    def quantity(self) -> int: ...
+
+    @property
+    def sign(self) -> int: ...
+
+    @property
+    def is_long(self) -> bool: ...
+
+    @property
+    def is_short(self) -> bool: ...
+
 
 # =============================================================================
 # POSITION CLASSES

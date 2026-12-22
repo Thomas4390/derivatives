@@ -92,7 +92,8 @@ def run_simulation(
 
         simulator = GenericEulerSimulator(instance)
     else:
-        simulator = create_simulator(model, **model_params)
+        rng_backend = str(params.get("rng", "rust"))
+        simulator = create_simulator(model, rng=rng_backend, **model_params)
 
     # Run simulation
     result = simulator.simulate_paths(
@@ -145,7 +146,8 @@ def run_terminal_simulation(model: str, params: dict[str, Any]) -> np.ndarray:
 
         simulator = GenericEulerSimulator(instance)
     else:
-        simulator = create_simulator(model, **model_params)
+        rng_backend = str(params.get("rng", "rust"))
+        simulator = create_simulator(model, rng=rng_backend, **model_params)
 
     return simulator.simulate_terminal(
         s0=spot,

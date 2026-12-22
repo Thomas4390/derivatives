@@ -39,9 +39,29 @@ from backend.utils.constants.exotic import (
 # four finite-difference bump axes: spot, volatility, time-to-maturity, rate.
 PriceFn = Callable[[float, float, float, float], float]  # (S, sigma, T, r) -> price
 AdapterFn = Callable[[Instrument, Model, MarketEnvironment], PriceFn]
+PredicateFn = Callable[[Instrument], bool]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class KernelParams:
+    """Parameters unpacked for the Numba ``exotic_greeks_batch`` / ``exotic_greeks_surface`` fast path."""
+
+    option_type: int
+    strike: float
+    is_call: bool = True
+    barrier: float = 0.0
+    is_knock_in: bool = False
+    is_up: bool = True
+    rebate: float = 0.0
+    payout: float = 1.0
+    extra1: float = 0.0
+    track_spot_extremes: bool = False
+
+
+KernelParamsFn = Callable[[Instrument], KernelParams]
+
+
+@dataclass(frozen=True, slots=True)
 class PricerSpec:
     """One registered closed-form exotic pricer.
 
@@ -54,11 +74,20 @@ class PricerSpec:
         model and market (capturing strike/barriers/dividend yield/...).
     label : str
         Human-readable name (diagnostics, error messages).
+    can_price : PredicateFn, optional
+        Optional per-instance eligibility predicate (e.g. geometric-only Asian).
+        When ``None``, every instance of ``instrument_type`` is eligible.
+    kernel_params : KernelParamsFn, optional
+        Optional extractor for the Numba ``exotic_greeks_batch`` /
+        ``exotic_greeks_surface`` fast path. When ``None``, ``ExoticAnalyticEngine``
+        uses ``fd_greeks`` and declines ``greeks_surface``.
     """
 
     instrument_type: type
     adapter: AdapterFn
     label: str
+    can_price: PredicateFn | None = None
+    kernel_params: KernelParamsFn | None = None
 
 
 EXOTIC_PRICER_REGISTRY: dict[type, PricerSpec] = {}

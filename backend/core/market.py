@@ -22,13 +22,14 @@ from backend.utils.constants.numerical import DEFAULT_YIELD_CURVE_TENORS
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class YieldCurve:
     """
     Zero-coupon yield curve for discounting.
 
     Interpolates linearly between tenors. Extrapolates flat beyond
-    the shortest and longest tenors.
+    the shortest and longest tenors. Stored arrays are copied and marked
+    read-only so instances are genuinely immutable and hashable.
 
     Parameters
     ----------
@@ -42,19 +43,39 @@ class YieldCurve:
     rates: np.ndarray
 
     def __post_init__(self) -> None:
-        if len(self.tenors) != len(self.rates):
+        tenors_arr = np.array(self.tenors, dtype=np.float64, copy=True)
+        rates_arr = np.array(self.rates, dtype=np.float64, copy=True)
+        if len(tenors_arr) != len(rates_arr):
             raise ValueError(
                 f"tenors and rates must have same length, "
-                f"got {len(self.tenors)} and {len(self.rates)}"
+                f"got {len(tenors_arr)} and {len(rates_arr)}"
             )
-        if len(self.tenors) == 0:
+        if len(tenors_arr) == 0:
             raise ValueError("Yield curve must have at least one tenor")
-        if any(t <= 0 for t in self.tenors):
+        if np.any(tenors_arr <= 0):
             raise ValueError("All tenors must be positive")
         # np.interp requires strictly increasing x-coordinates; out-of-order
         # tenors would otherwise return silently wrong discount factors.
-        if np.any(np.diff(np.asarray(self.tenors, dtype=float)) <= 0):
+        if np.any(np.diff(tenors_arr) <= 0):
             raise ValueError("Tenors must be strictly increasing")
+        tenors_arr.flags.writeable = False
+        rates_arr.flags.writeable = False
+        object.__setattr__(self, "tenors", tenors_arr)
+        object.__setattr__(self, "rates", rates_arr)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, YieldCurve):
+            return NotImplemented
+        return np.array_equal(self.tenors, other.tenors) and np.array_equal(
+            self.rates, other.rates
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.tenors.tobytes(), self.rates.tobytes()))
+
+    def shifted(self, delta: float) -> YieldCurve:
+        """Return a parallel-shifted copy of this yield curve."""
+        return YieldCurve(tenors=self.tenors, rates=self.rates + delta)
 
     def _interpolate_rate(self, t: float) -> float:
         """Linearly interpolate the zero rate at time t."""
@@ -85,18 +106,11 @@ class YieldCurve:
         """
         Vectorized discount factors for an array of times.
 
-        Parameters
-        ----------
-        times : np.ndarray
-            Times in years.
-
-        Returns
-        -------
-        np.ndarray
-            Discount factors D(0, t_i).
+        Matches :meth:`discount_factor` by returning ``1.0`` for ``t <= 0``.
         """
-        rates = np.interp(times, self.tenors, self.rates)
-        return np.exp(-rates * times)
+        t_arr = np.asarray(times, dtype=np.float64)
+        rates = np.interp(t_arr, self.tenors, self.rates)
+        return np.where(t_arr <= 0.0, 1.0, np.exp(-rates * t_arr))
 
     def forward_rate(self, t1: float, t2: float) -> float:
         """
@@ -347,6 +361,17 @@ class MarketEnvironment:
         # Bypass validation for extreme scenario analysis
         return self._replace_unvalidated(dividend_yield=dividend_yield)
 
+    def discount_factor(self, t: float) -> float:
+        """Risk-free discount factor ``D(0, t) = exp(-rate * t)`` (1.0 if ``t <= 0``)."""
+        if t <= 0:
+            return 1.0
+        return float(np.exp(-self.rate * t))
+
+    def discount_factors(self, times: np.ndarray) -> np.ndarray:
+        """Vectorized risk-free discount factors ``D(0, t_i)``."""
+        t_arr = np.asarray(times, dtype=np.float64)
+        return np.where(t_arr <= 0.0, 1.0, np.exp(-self.rate * t_arr))
+
 
 # =============================================================================
 # Enriched Market Environment (for structured products)
@@ -373,58 +398,48 @@ class EnrichedMarketEnvironment(MarketEnvironment):
     yield_curve: YieldCurve | None = None
     credit_spread: float = 0.0
 
+    def bump_rate(
+        self, delta: float, validate: bool = True
+    ) -> "EnrichedMarketEnvironment":
+        """Bump flat rate AND parallel-shift ``yield_curve`` when present."""
+        new_rate = self.rate + delta
+        new_curve = self.yield_curve.shifted(delta) if self.yield_curve is not None else None
+        if validate:
+            return replace(self, rate=new_rate, yield_curve=new_curve)
+        return self._replace_unvalidated(rate=new_rate, yield_curve=new_curve)  # type: ignore[return-value]
+
+    def with_rate(
+        self, rate: float, validate: bool = False
+    ) -> "EnrichedMarketEnvironment":
+        """Set flat rate AND shift ``yield_curve`` by ``rate - self.rate`` when present."""
+        delta = rate - self.rate
+        new_curve = self.yield_curve.shifted(delta) if self.yield_curve is not None else None
+        if validate:
+            return replace(self, rate=rate, yield_curve=new_curve)
+        return self._replace_unvalidated(rate=rate, yield_curve=new_curve)  # type: ignore[return-value]
+
     def discount_factor(self, t: float) -> float:
         """
         Compute risk-free discount factor D(0, t).
 
         Uses yield curve if available, otherwise exp(-rate * t).
-
-        Parameters
-        ----------
-        t : float
-            Time in years.
-
-        Returns
-        -------
-        float
-            Discount factor.
         """
         if self.yield_curve is not None:
             return self.yield_curve.discount_factor(t)
-        return float(np.exp(-self.rate * t))
+        return super().discount_factor(t)
 
     def risky_discount_factor(self, t: float) -> float:
         """
         Compute risky discount factor including credit spread.
 
         D_risky(0, t) = D(0, t) * exp(-credit_spread * t)
-
-        Parameters
-        ----------
-        t : float
-            Time in years.
-
-        Returns
-        -------
-        float
-            Risky discount factor.
         """
+        if t <= 0:
+            return 1.0
         return self.discount_factor(t) * float(np.exp(-self.credit_spread * t))
 
     def discount_factors(self, times: np.ndarray) -> np.ndarray:
-        """
-        Vectorized risk-free discount factors.
-
-        Parameters
-        ----------
-        times : np.ndarray
-            Times in years.
-
-        Returns
-        -------
-        np.ndarray
-            Discount factors D(0, t_i).
-        """
+        """Vectorized risk-free discount factors."""
         if self.yield_curve is not None:
             return self.yield_curve.discount_factors(times)
-        return np.exp(-self.rate * times)
+        return super().discount_factors(times)

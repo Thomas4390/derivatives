@@ -8,15 +8,18 @@ Author: Thomas Vaudescal
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field, replace
+from typing import Self
+
 from backend.core.interfaces import Instrument, Payoff
-from backend.instruments._frozen import FrozenInstrument
 from backend.core.result_types import ExerciseStyle
 from backend.instruments.payoffs import AnalyticalOnlyPayoff
 
 __all__ = ["ForwardStartOption"]
 
 
-class ForwardStartOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class ForwardStartOption(Instrument):
     """
     Forward-start option (Rubinstein 1990) on a single asset.
 
@@ -46,37 +49,23 @@ class ForwardStartOption(FrozenInstrument, Instrument):
     fs = ForwardStartOption(alpha=1.1, grant_time=0.25, maturity=1.0)
     """
 
-    __slots__ = (
-        "_alpha",
-        "_grant_time",
-        "_maturity",
-        "_is_call",
-        "_exercise",
-        "_payoff",
-    )
+    alpha: float
+    grant_time: float
+    maturity: float = field()
+    is_call: bool = True
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        alpha: float,
-        grant_time: float,
-        maturity: float,
-        is_call: bool = True,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if alpha <= 0:
-            raise ValueError(f"alpha must be positive, got {alpha}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if not (0 < grant_time < maturity):
+    def __post_init__(self) -> None:
+        if self.alpha <= 0:
+            raise ValueError(f"alpha must be positive, got {self.alpha}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if not (0 < self.grant_time < self.maturity):
             raise ValueError(
-                f"grant_time must satisfy 0 < grant_time < maturity, got {grant_time}"
+                f"grant_time must satisfy 0 < grant_time < maturity, got {self.grant_time}"
             )
 
-        object.__setattr__(self, "_alpha", alpha)
-        object.__setattr__(self, "_grant_time", grant_time)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
@@ -87,26 +76,6 @@ class ForwardStartOption(FrozenInstrument, Instrument):
         )
 
     @property
-    def alpha(self) -> float:
-        """Forward-strike moneyness."""
-        return self._alpha
-
-    @property
-    def grant_time(self) -> float:
-        """Grant date t1."""
-        return self._grant_time
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration T -- Instrument interface."""
-        return self._maturity
-
-    @property
-    def is_call(self) -> bool:
-        """True for call, False for put."""
-        return self._is_call
-
-    @property
     def payoff(self) -> Payoff:
         """An :class:`AnalyticalOnlyPayoff` (closed-form pricing only)."""
         return self._payoff
@@ -114,39 +83,27 @@ class ForwardStartOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        opt = "call" if self._is_call else "put"
+        opt = "call" if self.is_call else "put"
         return f"forward_start_{opt}"
 
+    def with_maturity(self, new_maturity: float) -> Self:
+        if new_maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {new_maturity}")
+        new_grant = (
+            self.grant_time
+            if self.grant_time < new_maturity
+            else self.grant_time * (new_maturity / self.maturity)
+        )
+        return replace(self, grant_time=new_grant, maturity=new_maturity)
+
     def __repr__(self) -> str:
-        opt = "Call" if self._is_call else "Put"
+        opt = "Call" if self.is_call else "Put"
         return (
-            f"ForwardStartOption({opt}, alpha={self._alpha}, "
-            f"t1={self._grant_time}, T={self._maturity})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, ForwardStartOption):
-            return NotImplemented
-        return (
-            self._alpha == other._alpha
-            and self._grant_time == other._grant_time
-            and self._maturity == other._maturity
-            and self._is_call == other._is_call
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._alpha,
-                self._grant_time,
-                self._maturity,
-                self._is_call,
-                self._exercise,
-            )
+            f"ForwardStartOption({opt}, alpha={self.alpha}, "
+            f"t1={self.grant_time}, T={self.maturity})"
         )

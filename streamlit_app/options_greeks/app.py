@@ -65,12 +65,15 @@ from services.structured_pricing_adapter import (
     calculate_structured_surfaces,
 )
 
+from streamlit_app.i18n import activate_translation, language_selector, t
+from streamlit_app.i18n.catalog_options_greeks import OPTIONS_GREEKS_EN_TO_FR
+
 # =============================================================================
 # PAGE CONFIGURATION
 # =============================================================================
 
 st.set_page_config(
-    page_title="Options Greeks Explorer",
+    page_title=t("Options Greeks Explorer", "Explorateur des Greeks d’options"),
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -78,6 +81,10 @@ st.set_page_config(
 
 # Inject custom CSS styles
 inject_styles()
+
+# Language selector (EN | FR) and runtime translation bridge
+language_selector()
+activate_translation(OPTIONS_GREEKS_EN_TO_FR, source_lang="en")
 
 # Initialize session state
 init_session_state()

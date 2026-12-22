@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from backend.core.market import MarketEnvironment
-from backend.engines.structured_mc_engine import StructuredProductMCEngine
+from backend.engines.structured import StructuredProductMCEngine
 from backend.instruments.structured.products import (
     Autocallable,
     CapitalProtectedNote,
@@ -318,6 +318,9 @@ def _detect_barrier_breaches(
     if monitoring == "continuous":
         # Check all steps
         breached = np.any(paths <= barrier_level, axis=1)
+    elif monitoring == "maturity":
+        # European barrier checked only at final maturity
+        breached = paths[:, -1] <= barrier_level
     else:
         # Check only observation dates
         for j in range(len(obs_indices)):

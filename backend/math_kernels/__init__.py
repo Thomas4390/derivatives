@@ -2,41 +2,28 @@
 Math Kernels Package
 ====================
 
-STANDALONE REFERENCE IMPLEMENTATIONS - Not integrated into main pipeline.
+Shared pure-numeric Numba-optimized kernel layer consumed by ``instruments``
+and ``engines``.
 
-This module contains low-level Numba-optimized kernels that serve as:
-1. Reference implementations for mathematical algorithms
-2. Building blocks for custom high-performance code
-3. Testing/validation of the main simulation engine
+Architecture
+------------
+``math_kernels`` isolates stateless, JIT-compiled numerical building blocks
+from higher-level domain objects (``Instrument``, ``Model``, ``PricingEngine``):
 
-Architecture Decision
----------------------
-This package is INTENTIONALLY SEPARATE from the main `simulation/` and
-`engines/` modules. The reasons are:
+- ``payoff_kernels``: Vectorized payoff evaluation (vanilla, digital, Asian,
+  barriers) shared by instruments and pricing engines.
+- ``structured``: Numba-compiled structured-product path evaluators
+  (autocallables, conditional coupons, participation notes, terminal payoffs)
+  consumed by ``backend.engines.structured``.
+- ``sde_kernels``: Euler, Milstein, Heston QE, and Merton jump discretization
+  step kernels.
+- ``random``: Correlated Brownian motion, Cholesky, Box-Muller, and antithetic
+  variate generators.
+- ``regression``: Longstaff-Schwartz polynomial/Laguerre regression for
+  American exercise continuation values.
 
-1. **Separation of concerns**: Pure mathematical kernels vs. application logic
-2. **Flexibility**: Can be used independently for research/experimentation
-3. **Validation**: Reference implementations for testing the production code
-4. **No coupling**: Changes here don't affect the main pricing pipeline
-
-The main `simulation/` module has its own integrated, production-optimized
-implementations that are tightly coupled with the Model-Engine architecture.
-
-Modules
--------
-- sde_kernels: Euler, Milstein, Heston QE discretization schemes
-- random: Correlated Brownian motion, antithetic variates
-- payoff_kernels: Vectorized payoff evaluation (vanilla, digital, Asian, barriers)
-- regression: Longstaff-Schwartz regression for American options
-
-All functions are JIT-compiled with Numba for optimal performance.
-
-Use Cases
----------
-- Custom simulation implementations outside the main framework
-- Performance-critical research code
-- American option pricing via Longstaff-Schwartz regression
-- Algorithm prototyping and validation
+All functions are JIT-compiled with Numba for high-throughput execution and
+can also be invoked directly for research, prototyping, or validation.
 
 Example
 -------

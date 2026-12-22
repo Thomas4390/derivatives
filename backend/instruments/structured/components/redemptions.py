@@ -11,7 +11,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from backend.core.structured_product import ProductComponent
+from backend.core.structured_product import ComponentCategory, ProductComponent
+from backend.utils.constants.replication import TERMSHEET_MAX_PROTECTION
 
 
 # =============================================================================
@@ -29,7 +30,8 @@ class BondFloor(ProductComponent):
     Parameters
     ----------
     protection_level : float
-        Fraction of notional protected (e.g., 1.0 = 100%, 0.9 = 90%).
+        Fraction of notional protected (e.g., 1.0 = 100%, 0.9 = 90%, up to 1.2
+        for guaranteed minimum return notes).
     notional : float
         Product notional.
     maturity : float
@@ -41,14 +43,19 @@ class BondFloor(ProductComponent):
     maturity: float
 
     def __post_init__(self) -> None:
-        if not 0.0 <= self.protection_level <= 1.0:
+        if not 0.0 <= self.protection_level <= TERMSHEET_MAX_PROTECTION:
             raise ValueError(
-                f"protection_level must be in [0, 1], got {self.protection_level}"
+                f"protection_level must be in [0, {TERMSHEET_MAX_PROTECTION}], "
+                f"got {self.protection_level}"
             )
 
     @property
     def name(self) -> str:
         return f"BondFloor({self.protection_level:.0%})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.BOND_FLOOR
 
     def evaluate(
         self,

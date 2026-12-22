@@ -39,6 +39,8 @@ class ModelType(Enum):
     GARCH = "GARCH(1,1)"
     NGARCH = "NGARCH (Nonlinear Asymmetric)"
     GJR_GARCH = "GJR-GARCH"
+    HESTON_NANDI = "Heston-Nandi GARCH"
+    GARCH_Q = "Risk-Neutral GARCH"
 
     @classmethod
     def continuous_time_models(cls) -> list[ModelType]:
@@ -48,12 +50,26 @@ class ModelType(Enum):
     @classmethod
     def discrete_time_models(cls) -> list[ModelType]:
         """Returns list of discrete-time (GARCH) models."""
-        return [cls.GARCH, cls.NGARCH, cls.GJR_GARCH]
+        return [
+            cls.GARCH,
+            cls.NGARCH,
+            cls.GJR_GARCH,
+            cls.HESTON_NANDI,
+            cls.GARCH_Q,
+        ]
 
     @classmethod
     def stochastic_vol_models(cls) -> list[ModelType]:
         """Returns list of models with stochastic volatility output."""
-        return [cls.HESTON, cls.BATES, cls.GARCH, cls.NGARCH, cls.GJR_GARCH]
+        return [
+            cls.HESTON,
+            cls.BATES,
+            cls.GARCH,
+            cls.NGARCH,
+            cls.GJR_GARCH,
+            cls.HESTON_NANDI,
+            cls.GARCH_Q,
+        ]
 
     @classmethod
     def jump_models(cls) -> list[ModelType]:

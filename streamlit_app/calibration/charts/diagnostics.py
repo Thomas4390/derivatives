@@ -89,6 +89,8 @@ def render_residual_heatmap(
         )
     )
     apply_lab_theme(fig, height=440, title="Residual heatmap  ·  model − market price")
+    # A heatmap cell already names its own x, y and z: no unified box.
+    fig.update_layout(hovermode="closest")
     fig.update_xaxes(title=x_label, tickformat=".2f")
     fig.update_yaxes(title="Maturity T (days)", tickformat=".0f")
     return fig
@@ -117,6 +119,7 @@ def render_correlation_matrix(
             text=text,
             texttemplate="%{text}",
             textfont=dict(family=FONT_FAMILY, color=COLORS["text"], size=12),
+            hovertemplate="%{y} × %{x}<br>ρ=%{z:.2f}<extra></extra>",
             colorbar=dict(
                 title=dict(
                     text="ρ", font=dict(family=FONT_FAMILY, color=COLORS["axis"])
@@ -132,6 +135,7 @@ def render_correlation_matrix(
         height=440,
         title="Parameter correlation  ·  large |ρ| → identifiability issue",
     )
+    fig.update_layout(hovermode="closest")
     return fig
 
 
@@ -169,7 +173,8 @@ def render_qq_plot(residuals: np.ndarray) -> go.Figure:
         )
     )
     apply_lab_theme(
-        fig, height=420, title="QQ-plot  ·  standardised residuals vs N(0, 1)"
+        fig, height=420, title="QQ-plot  ·  standardised residuals vs N(0, 1)",
+        hover_title="<b>theory=%{x:.2f}</b>",
     )
     fig.update_xaxes(title="Theoretical Quantiles  N(0, 1)")
     fig.update_yaxes(title="Empirical Quantiles  (standardised residuals)")
@@ -223,8 +228,7 @@ def render_qq_overlay(labeled_series, *, standardise: bool = True) -> go.Figure:
                 name=label,
                 legendgroup=label,
                 hovertemplate=(
-                    f"<b>{label}</b><br>theory %{{x:.2f}}<br>"
-                    "empirical %{y:.2f}<extra></extra>"
+                    f"<b>{label}</b> empirical %{{y:.2f}}<extra></extra>"
                 ),
             )
         )
@@ -240,7 +244,8 @@ def render_qq_overlay(labeled_series, *, standardise: bool = True) -> go.Figure:
         )
     )
     apply_lab_theme(
-        fig, height=420, title="QQ-plot  ·  standardised residuals vs N(0, 1)"
+        fig, height=420, title="QQ-plot  ·  standardised residuals vs N(0, 1)",
+        hover_title="<b>theory=%{x:.2f}</b>",
     )
     fig.update_xaxes(title="Theoretical Quantiles  N(0, 1)")
     fig.update_yaxes(title="Empirical Quantiles  (standardised residuals)")

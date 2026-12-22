@@ -19,9 +19,11 @@ from backend.simulation.base import BaseSimulator
 from backend.simulation.enums import DiscretizationScheme, ModelType
 from backend.simulation.models import (
     BatesSimulator,
+    GARCHRiskNeutralSimulator,
     GARCHSimulator,
     GBMSimulator,
     GJRGARCHSimulator,
+    HestonNandiGARCHSimulator,
     HestonSimulator,
     MertonSimulator,
     NGARCHSimulator,
@@ -39,6 +41,8 @@ _MODEL_REGISTRY: dict[ModelType, type[BaseSimulator]] = {
     ModelType.GARCH: GARCHSimulator,
     ModelType.NGARCH: NGARCHSimulator,
     ModelType.GJR_GARCH: GJRGARCHSimulator,
+    ModelType.HESTON_NANDI: HestonNandiGARCHSimulator,
+    ModelType.GARCH_Q: GARCHRiskNeutralSimulator,
 }
 
 _MODEL_NAME_MAP: dict[str, ModelType] = {
@@ -57,6 +61,14 @@ _MODEL_NAME_MAP: dict[str, ModelType] = {
     "gjr": ModelType.GJR_GARCH,
     "gjr_garch": ModelType.GJR_GARCH,
     "tgarch": ModelType.GJR_GARCH,
+    "heston_nandi": ModelType.HESTON_NANDI,
+    "heston_nandi_garch": ModelType.HESTON_NANDI,
+    "hn": ModelType.HESTON_NANDI,
+    "hn_garch": ModelType.HESTON_NANDI,
+    "garch_q": ModelType.GARCH_Q,
+    "garch_risk_neutral": ModelType.GARCH_Q,
+    "ngarch_q": ModelType.GARCH_Q,
+    "gjr_q": ModelType.GARCH_Q,
 }
 
 
@@ -102,9 +114,11 @@ def create_simulator(model: str | ModelType, **kwargs: Any) -> BaseSimulator:
     return simulator_class(**kwargs)
 
 
-def create_gbm(sigma: float, antithetic: bool = True) -> GBMSimulator:
+def create_gbm(
+    sigma: float, antithetic: bool = True, rng: str = "numpy"
+) -> GBMSimulator:
     """Create a GBM simulator."""
-    return GBMSimulator(sigma=sigma, antithetic=antithetic)
+    return GBMSimulator(sigma=sigma, antithetic=antithetic, rng=rng)
 
 
 def create_heston(
@@ -114,18 +128,33 @@ def create_heston(
     alpha: float,
     rho: float,
     scheme: DiscretizationScheme = DiscretizationScheme.FULL_TRUNCATION,
+    antithetic: bool = True,
+    rng: str = "numpy",
 ) -> HestonSimulator:
     """Create a Heston simulator."""
     return HestonSimulator(
-        v0=v0, kappa=kappa, theta=theta, alpha=alpha, rho=rho, scheme=scheme
+        v0=v0,
+        kappa=kappa,
+        theta=theta,
+        alpha=alpha,
+        rho=rho,
+        scheme=scheme,
+        antithetic=antithetic,
+        rng=rng,
     )
 
 
 def create_merton(
-    sigma: float, lam: float, alpha_j: float, sigma_j: float
+    sigma: float,
+    lam: float,
+    alpha_j: float,
+    sigma_j: float,
+    rng: str = "numpy",
 ) -> MertonSimulator:
     """Create a Merton jump diffusion simulator."""
-    return MertonSimulator(sigma=sigma, lam=lam, alpha_j=alpha_j, sigma_j=sigma_j)
+    return MertonSimulator(
+        sigma=sigma, lam=lam, alpha_j=alpha_j, sigma_j=sigma_j, rng=rng
+    )
 
 
 def create_bates(
@@ -137,6 +166,7 @@ def create_bates(
     lam: float,
     alpha_j: float,
     sigma_j: float,
+    rng: str = "numpy",
 ) -> BatesSimulator:
     """Create a Bates simulator."""
     return BatesSimulator(
@@ -148,31 +178,84 @@ def create_bates(
         lam=lam,
         alpha_j=alpha_j,
         sigma_j=sigma_j,
+        rng=rng,
     )
 
 
 def create_garch(
-    sigma0: float, omega: float, alpha: float, beta: float
+    sigma0: float, omega: float, alpha: float, beta: float, rng: str = "numpy"
 ) -> GARCHSimulator:
     """Create a GARCH(1,1) simulator."""
-    return GARCHSimulator(sigma0=sigma0, omega=omega, alpha=alpha, beta=beta)
+    return GARCHSimulator(
+        sigma0=sigma0, omega=omega, alpha=alpha, beta=beta, rng=rng
+    )
 
 
 def create_ngarch(
-    sigma0: float, omega: float, alpha: float, beta: float, gamma: float
+    sigma0: float,
+    omega: float,
+    alpha: float,
+    beta: float,
+    gamma: float,
+    rng: str = "numpy",
 ) -> NGARCHSimulator:
     """Create an NGARCH simulator."""
     return NGARCHSimulator(
-        sigma0=sigma0, omega=omega, alpha=alpha, beta=beta, gamma=gamma
+        sigma0=sigma0, omega=omega, alpha=alpha, beta=beta, gamma=gamma, rng=rng
     )
 
 
 def create_gjr_garch(
-    sigma0: float, omega: float, alpha: float, beta: float, gamma: float
+    sigma0: float,
+    omega: float,
+    alpha: float,
+    beta: float,
+    gamma: float,
+    rng: str = "numpy",
 ) -> GJRGARCHSimulator:
     """Create a GJR-GARCH simulator."""
     return GJRGARCHSimulator(
-        sigma0=sigma0, omega=omega, alpha=alpha, beta=beta, gamma=gamma
+        sigma0=sigma0, omega=omega, alpha=alpha, beta=beta, gamma=gamma, rng=rng
+    )
+
+
+def create_heston_nandi(
+    omega: float,
+    alpha: float,
+    beta: float,
+    gamma: float,
+    h0: float,
+    steps_per_year: int = 252,
+) -> HestonNandiGARCHSimulator:
+    """Create a risk-neutral Heston-Nandi GARCH simulator."""
+    return HestonNandiGARCHSimulator(
+        omega=omega,
+        alpha=alpha,
+        beta=beta,
+        gamma=gamma,
+        h0=h0,
+        steps_per_year=steps_per_year,
+    )
+
+
+def create_garch_q(
+    garch_type: str,
+    omega: float,
+    alpha: float,
+    beta: float,
+    gamma: float = 0.0,
+    h0: float = 1e-4,
+    steps_per_year: int = 252,
+) -> GARCHRiskNeutralSimulator:
+    """Create a risk-neutral nonaffine GARCH simulator."""
+    return GARCHRiskNeutralSimulator(
+        garch_type=garch_type,
+        omega=omega,
+        alpha=alpha,
+        beta=beta,
+        gamma=gamma,
+        h0=h0,
+        steps_per_year=steps_per_year,
     )
 
 

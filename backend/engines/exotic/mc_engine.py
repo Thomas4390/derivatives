@@ -26,6 +26,7 @@ Created: 2026
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -39,6 +40,7 @@ from backend.core.result_types import (
 )
 from backend.engines.exotic._greeks_bumps import bump_model_vol
 from backend.engines.exotic._mc_payoff_registry import lookup_mc_payoff
+from backend.rust_accel import check_rng
 from backend.utils.constants.exotic import (
     FD_RATE_BUMP,
     FD_SPOT_REL_BUMP,
@@ -72,6 +74,16 @@ class ExoticMonteCarloEngine(PricingEngine):
     n_paths: int = DEFAULT_MC_PATHS
     steps_per_year: int = DEFAULT_MC_STEPS_PER_YEAR
     seed: int | None = DEFAULT_MC_SEED
+    rng: str = "rust"
+
+    def __post_init__(self) -> None:
+        check_rng(self.rng)
+
+    def _make_simulator(self, model: Model) -> Any:
+        try:
+            return model.create_simulator(rng=self.rng)
+        except TypeError:
+            return model.create_simulator()
 
     @property
     def capability(self) -> PricingCapability:
@@ -116,7 +128,7 @@ class ExoticMonteCarloEngine(PricingEngine):
         n_steps = max(1, int(round(maturity * self.steps_per_year)))
 
         try:
-            simulator = model.create_simulator()
+            simulator = self._make_simulator(model)
         except NotImplementedError as exc:  # model has no MC bridge
             raise ValueError(
                 f"{model.name} does not support Monte-Carlo simulation"
@@ -185,7 +197,7 @@ class ExoticMonteCarloEngine(PricingEngine):
         n_steps = max(1, int(round(maturity * self.steps_per_year)))
 
         try:
-            simulator = model.create_simulator()
+            simulator = self._make_simulator(model)
         except NotImplementedError as exc:
             raise ValueError(
                 f"{model.name} does not support Monte-Carlo simulation"
@@ -233,7 +245,7 @@ class ExoticMonteCarloEngine(PricingEngine):
         model_up = bump_model_vol(model, d_v)
         model_dn = bump_model_vol(model, -d_v)
         if model_up is not None and model_dn is not None:
-            p_vu = model_up.create_simulator().simulate_paths(
+            p_vu = self._make_simulator(model_up).simulate_paths(
                 s0=s0,
                 mu=rate - q,
                 t=maturity,
@@ -241,7 +253,7 @@ class ExoticMonteCarloEngine(PricingEngine):
                 n_steps=n_steps,
                 seed=self.seed,
             )
-            p_vd = model_dn.create_simulator().simulate_paths(
+            p_vd = self._make_simulator(model_dn).simulate_paths(
                 s0=s0,
                 mu=rate - q,
                 t=maturity,
@@ -326,7 +338,7 @@ class ExoticMonteCarloEngine(PricingEngine):
             n_steps = max(1, int(n_steps))
 
         try:
-            simulator = model.create_simulator()
+            simulator = self._make_simulator(model)
         except NotImplementedError:
             return None
 

@@ -23,7 +23,12 @@ from typing import Callable
 
 import numpy as np
 
-from backend.core.interfaces import Instrument, Model, PricingEngine
+from backend.core.interfaces import (
+    Instrument,
+    Model,
+    PricingEngine,
+    eval_cf_vectorized,
+)
 from backend.core.market import MarketEnvironment
 from backend.core.result_types import (
     ExerciseStyle,
@@ -151,7 +156,7 @@ class ExoticFourierEngine(PricingEngine):
         t: float = instrument.maturity
 
         def cf(u: np.ndarray) -> np.ndarray:
-            return np.asarray(model.characteristic_function_vectorized(u, s0, t, r, q))
+            return eval_cf_vectorized(model, u, s0, t, r, q)
 
         price = cos_terminal_price(
             cf,
@@ -195,9 +200,7 @@ class ExoticFourierEngine(PricingEngine):
 
         def price_at(m: Model, spot: float, rate: float, mat: float) -> float:
             def cf(u: np.ndarray) -> np.ndarray:
-                return np.asarray(
-                    m.characteristic_function_vectorized(u, spot, mat, rate, q)
-                )
+                return eval_cf_vectorized(m, u, spot, mat, rate, q)
 
             return cos_terminal_price(
                 cf,
@@ -282,9 +285,7 @@ class ExoticFourierEngine(PricingEngine):
             s = float(spots[i])
 
             def cf(u: np.ndarray, _s: float = s) -> np.ndarray:
-                return np.asarray(
-                    model.characteristic_function_vectorized(u, _s, t, r, q)
-                )
+                return eval_cf_vectorized(model, u, _s, t, r, q)
 
             out[i] = cos_terminal_price(
                 cf,

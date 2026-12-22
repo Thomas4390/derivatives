@@ -28,8 +28,8 @@ Created: 2026
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
@@ -48,13 +48,14 @@ from backend.models.characteristic_functions.bates_cf import (
     bates_cf_vectorized,
     bates_characteristic_function,
 )
+from backend.utils.jump import lognormal_jump_compensator
 
 # =============================================================================
 # BATES MODEL
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BatesModel(Model):
     """
     Bates (1996) Stochastic Volatility with Jumps Model.
@@ -143,9 +144,27 @@ class BatesModel(Model):
             raise ValueError(f"sigma_j must be non-negative, got {self.sigma_j}")
 
     @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier."""
+        return "bates"
+
+    @property
     def name(self) -> str:
         """Human-readable model name."""
         return "Bates (Heston + Jumps)"
+
+    @property
+    def initial_vol(self) -> float:
+        """Initial annualized volatility ``sqrt(v0)``."""
+        return float(np.sqrt(self.v0))
+
+    def with_bumped_vol(self, bump: float, *, parallel_theta: bool = False) -> Self:
+        """Return a copy with initial vol bumped by ``bump`` (optionally shifting ``theta``)."""
+        new_v0 = max(max(float(np.sqrt(self.v0)) + bump, 0.0) ** 2, 1e-8)
+        if parallel_theta:
+            new_theta = max(max(float(np.sqrt(self.theta)) + bump, 0.0) ** 2, 1e-8)
+            return replace(self, v0=new_v0, theta=new_theta)
+        return replace(self, v0=new_v0)
 
     @property
     def supported_engines(self) -> list[PricingCapability]:
@@ -153,6 +172,7 @@ class BatesModel(Model):
         return [
             PricingCapability.FFT,
             PricingCapability.MONTE_CARLO,
+            PricingCapability.AAD,
         ]
 
     def get_parameters(self) -> dict[str, Any]:
@@ -282,12 +302,12 @@ class BatesModel(Model):
         """
         return np.sqrt(max(v, 0.0)) * s
 
-    def variance_drift(self, v: float) -> float:
-        """Drift of the variance process."""
+    def variance_drift(self, v: float, s: float = 0.0, t: float = 0.0) -> float:
+        """Drift of the variance process (accepts optional s, t for GenericEulerSimulator)."""
         return self.kappa * (self.theta - v)
 
-    def variance_diffusion(self, v: float) -> float:
-        """Diffusion of the variance process."""
+    def variance_diffusion(self, v: float, s: float = 0.0, t: float = 0.0) -> float:
+        """Diffusion of the variance process (accepts optional s, t for GenericEulerSimulator)."""
         return self.alpha * np.sqrt(max(v, 0.0))
 
     @property
@@ -297,7 +317,7 @@ class BatesModel(Model):
 
         For lognormal J: k = exp(alpha_j + 0.5*sigma_j^2) - 1
         """
-        return np.exp(self.alpha_j + 0.5 * self.sigma_j**2) - 1
+        return lognormal_jump_compensator(self.alpha_j, self.sigma_j)
 
     @property
     def expected_jump_return(self) -> float:

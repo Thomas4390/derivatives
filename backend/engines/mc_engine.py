@@ -14,13 +14,14 @@ Created: 2026
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 
-logger = logging.getLogger(__name__)
+from backend.utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 from backend.utils.constants.monte_carlo import (
     DEFAULT_MC_PATHS,
@@ -36,6 +37,7 @@ from backend.core.result_types import (
 )
 from backend.engines.monte_carlo.mc_base import GenericMCEngine, MCConfig
 from backend.instruments.options import VanillaOption
+from backend.rust_accel import check_rng
 
 # =============================================================================
 # MONTE CARLO ENGINE
@@ -89,9 +91,11 @@ class MonteCarloEngine(PricingEngine):
     n_steps: int = DEFAULT_MC_STEPS_PER_YEAR
     seed: int | None = None
     antithetic: bool = True
+    rng: str = "rust"
 
     def __post_init__(self) -> None:
         """Initialize the underlying MC engine."""
+        check_rng(self.rng)
         self._config = MCConfig(
             n_paths=self.n_paths,
             n_steps=self.n_steps,
@@ -240,10 +244,12 @@ class MonteCarloEngine(PricingEngine):
         """
         from backend.greeks.numerical import ModelNumericalGreeks
 
+        price = self.price(instrument, model, market).price
         calc = ModelNumericalGreeks()
         num_greeks = calc.calculate(self, instrument, model, market)
 
         return GreeksResult(
+            price=price,
             delta=num_greeks.delta,
             gamma=num_greeks.gamma,
             vega=num_greeks.vega,
@@ -392,7 +398,10 @@ class MonteCarloEngine(PricingEngine):
         """
         # Try the model's own simulator factory (polymorphic dispatch)
         try:
-            sim = model.create_simulator()
+            try:
+                sim = model.create_simulator(rng=self.rng)
+            except TypeError:
+                sim = model.create_simulator()
 
             logger.debug(
                 "Using %s simulator for %s", sim.__class__.__name__, model.name

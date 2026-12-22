@@ -70,6 +70,36 @@ from backend.models.ngarch_q import (
 )
 from backend.models.registry import ModelFactory, ModelRegistry, registry
 
+
+def _register_builtin_models() -> None:
+    """Auto-register all 11 built-in models with canonical keys and aliases."""
+    registry.register(
+        "gbm", GBMModel, aliases=["bs", "black-scholes", "black_scholes"]
+    )
+    registry.register("heston", HestonModel, aliases=["sv", "stochvol"])
+    registry.register("merton", MertonModel, aliases=["mjd", "jump", "jump_diffusion"])
+    registry.register("bates", BatesModel, aliases=["svj", "heston_jump"])
+    registry.register(
+        "heston_nandi",
+        HestonNandiGARCHModel,
+        aliases=["hn", "heston-nandi", "hn_garch"],
+    )
+    registry.register("garch", GARCHModel, aliases=["garch11"])
+    registry.register("ngarch", NGARCHModel, aliases=["nagarch"])
+    registry.register(
+        "gjr_garch", GJRGARCHModel, aliases=["gjr", "gjr-garch", "tgarch"]
+    )
+    registry.register("garch_q", GARCHRiskNeutralModel, aliases=["garch-q"])
+    registry.register(
+        "ngarch_q", NGARCHRiskNeutralModel, aliases=["ngarch-q", "duan_ngarch"]
+    )
+    registry.register(
+        "gjr_q", GJRGARCHRiskNeutralModel, aliases=["gjr-q", "gjr_garch_q"]
+    )
+
+
+_register_builtin_models()
+
 # =============================================================================
 # EXPORTS
 # =============================================================================

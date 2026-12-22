@@ -10,48 +10,36 @@ Created: 2026
 
 from __future__ import annotations
 
-from backend.core.interfaces import Instrument
+from backend.core.interfaces import Priceable
 
 
 def create_decayed_instrument(
-    instrument: Instrument, new_maturity: float
-) -> Instrument | None:
+    instrument: Priceable, new_maturity: float
+) -> Priceable | None:
     """
     Create a copy of the instrument with a different maturity.
 
-    Handles all instrument types (vanilla + digital). Returns None if the
-    instrument type is not recognized.
+    Delegates polymorphically to :meth:`Instrument.with_maturity`, enabling
+    exact finite-difference theta/charm/color/veta across all option classes.
+    Returns ``None`` if the instrument does not implement ``with_maturity()``
+    or if ``new_maturity`` violates the instrument's domain constraints.
 
     Parameters
     ----------
-    instrument : Instrument
+    instrument : Priceable
         Original instrument
     new_maturity : float
         New maturity value (must be > 0)
 
     Returns
     -------
-    Instrument or None
+    Priceable or None
         New instrument with modified maturity, or None if unsupported
     """
-    from backend.instruments.options import (
-        DigitalOption,
-        VanillaOption,
-    )
-
-    if isinstance(instrument, DigitalOption):
-        return DigitalOption(
-            strike=instrument.strike,
-            maturity=new_maturity,
-            is_call=instrument.is_call,
-            payout=instrument.payout,
-            exercise=instrument.exercise_style,
-        )
-    if isinstance(instrument, VanillaOption):
-        return VanillaOption(
-            strike=instrument.strike,
-            maturity=new_maturity,
-            is_call=instrument.is_call,
-            exercise=instrument.exercise_style,
-        )
-    return None
+    with_maturity = getattr(instrument, "with_maturity", None)
+    if with_maturity is None:
+        return None
+    try:
+        return with_maturity(new_maturity)
+    except (NotImplementedError, ValueError, TypeError):
+        return None

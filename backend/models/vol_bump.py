@@ -16,18 +16,18 @@ Created: 2026
 
 from __future__ import annotations
 
-import numpy as np
-
-from backend.core.interfaces import Model
+from backend.core.interfaces import Model, VolBumpable
 
 
-def create_vol_bumped_model(model: Model, vol_bump: float) -> Model | None:
+def create_vol_bumped_model(
+    model: Model, vol_bump: float, *, parallel_theta: bool = False
+) -> Model | None:
     """
     Create a model with bumped volatility, preserving all other parameters.
 
-    For variance-based models (Heston, Bates), the bump is applied in
-    volatility space and converted back to variance:
-        v0_new = (sqrt(v0) + vol_bump)^2
+    Delegates polymorphically to :meth:`VolBumpable.with_bumped_vol` so every
+    model family (GBM, Merton, Heston, Bates, physical GARCH, and risk-neutral
+    discrete GARCH) applies its own mathematically appropriate vol shift.
 
     Parameters
     ----------
@@ -35,70 +35,22 @@ def create_vol_bumped_model(model: Model, vol_bump: float) -> Model | None:
         Original model instance
     vol_bump : float
         Absolute volatility bump (e.g., 0.01 for 1%)
+    parallel_theta : bool, default False
+        When True, also shift long-run variance in parallel where applicable.
 
     Returns
     -------
     Model or None
-        New model with bumped volatility, or None if model type is unknown
+        New model with bumped volatility, or None if model does not implement
+        :class:`VolBumpable`.
     """
-    from backend.models.bates import BatesModel
-    from backend.models.garch import GARCHModel, GJRGARCHModel, NGARCHModel
-    from backend.models.gbm import GBMModel
-    from backend.models.heston import HestonModel
-    from backend.models.merton import MertonModel
-
-    params = model.get_parameters()
-
-    if isinstance(model, GBMModel):
-        new_sigma = max(params["sigma"] + vol_bump, 1e-8)
-        return GBMModel(sigma=new_sigma)
-
-    if isinstance(model, MertonModel):
-        new_sigma = max(params["sigma"] + vol_bump, 1e-8)
-        return MertonModel(
-            sigma=new_sigma,
-            lam=params["lam"],
-            alpha_j=params["alpha_j"],
-            sigma_j=params["sigma_j"],
-        )
-
-    if isinstance(model, BatesModel):
-        # Bump in vol space: new_vol = sqrt(v0) + h, then v0_new = new_vol^2
-        new_vol = max(np.sqrt(params["v0"]) + vol_bump, 0.0)
-        new_v0 = max(new_vol**2, 1e-8)
-        return BatesModel(
-            v0=new_v0,
-            kappa=params["kappa"],
-            theta=params["theta"],
-            alpha=params["alpha"],
-            rho=params["rho"],
-            lam=params["lam"],
-            alpha_j=params["alpha_j"],
-            sigma_j=params["sigma_j"],
-        )
-
-    if isinstance(model, HestonModel):
-        new_vol = max(np.sqrt(params["v0"]) + vol_bump, 0.0)
-        new_v0 = max(new_vol**2, 1e-8)
-        return HestonModel(
-            v0=new_v0,
-            kappa=params["kappa"],
-            theta=params["theta"],
-            alpha=params["alpha"],
-            rho=params["rho"],
-        )
-
-    if isinstance(model, (GARCHModel, NGARCHModel, GJRGARCHModel)):
-        new_sigma0 = max(params["sigma0"] + vol_bump, 1e-8)
-        p = dict(params)
-        p["sigma0"] = new_sigma0
-        return type(model)(**p)
-
+    if isinstance(model, VolBumpable):
+        return model.with_bumped_vol(vol_bump, parallel_theta=parallel_theta)
     return None
 
 
 def create_vol_bumped_pair(
-    model: Model, vol_bump: float
+    model: Model, vol_bump: float, *, parallel_theta: bool = False
 ) -> tuple[Model | None, Model | None]:
     """
     Create a pair of models bumped up and down by vol_bump.
@@ -109,12 +61,18 @@ def create_vol_bumped_pair(
         Original model instance
     vol_bump : float
         Absolute volatility bump size (positive)
+    parallel_theta : bool, default False
+        When True, also shift long-run variance in parallel where applicable.
 
     Returns
     -------
     tuple of (Model or None, Model or None)
         (model_up, model_down) with volatility bumped by +/- vol_bump
     """
-    model_up = create_vol_bumped_model(model, vol_bump)
-    model_down = create_vol_bumped_model(model, -vol_bump)
+    model_up = create_vol_bumped_model(
+        model, vol_bump, parallel_theta=parallel_theta
+    )
+    model_down = create_vol_bumped_model(
+        model, -vol_bump, parallel_theta=parallel_theta
+    )
     return model_up, model_down

@@ -19,7 +19,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from backend.core.interfaces import Instrument, Model, PricingEngine
+from backend.core.interfaces import (
+    Instrument,
+    Model,
+    PricingEngine,
+    eval_cf_vectorized,
+)
 from backend.core.market import MarketEnvironment
 from backend.core.result_types import (
     ExerciseStyle,
@@ -104,10 +109,7 @@ class FFTEngine(PricingEngine):
         if not isinstance(instrument, VanillaOption):
             return False
 
-        if PricingCapability.FFT not in model.supported_engines:
-            return False
-
-        return True
+        return PricingCapability.FFT in model.supported_engines
 
     def price(
         self,
@@ -149,7 +151,7 @@ class FFTEngine(PricingEngine):
         # Build characteristic function closure
         def cf(u: np.ndarray) -> np.ndarray:
             """Characteristic function for FFT."""
-            return model.characteristic_function_vectorized(u, s0, t, r, q)
+            return eval_cf_vectorized(model, u, s0, t, r, q)
 
         # Price using FFT
         if option.is_call:
@@ -203,7 +205,7 @@ class FFTEngine(PricingEngine):
 
         # Build characteristic function closure
         def cf(u: np.ndarray) -> np.ndarray:
-            return model.characteristic_function_vectorized(u, s0, t, r, q)
+            return eval_cf_vectorized(model, u, s0, t, r, q)
 
         # Price all strikes with single FFT
         return self._fft_engine.price_strikes(
@@ -246,10 +248,12 @@ class FFTEngine(PricingEngine):
         """
         from backend.greeks.numerical import ModelNumericalGreeks
 
+        price = self.price(instrument, model, market).price
         calc = ModelNumericalGreeks()
         num_greeks = calc.calculate(self, instrument, model, market)
 
         return GreeksResult(
+            price=price,
             delta=num_greeks.delta,
             gamma=num_greeks.gamma,
             vega=num_greeks.vega,
@@ -293,7 +297,7 @@ class FFTEngine(PricingEngine):
         # Factory that creates CF for each maturity
         def cf_factory(t: float) -> Callable[[np.ndarray], np.ndarray]:
             def cf(u: np.ndarray) -> np.ndarray:
-                return model.characteristic_function_vectorized(u, s0, t, r, q)
+                return eval_cf_vectorized(model, u, s0, t, r, q)
 
             return cf
 

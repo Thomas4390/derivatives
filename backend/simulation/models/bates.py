@@ -31,10 +31,17 @@ from typing import Any
 import numpy as np
 from numba import njit, prange
 
+from backend.rust_accel import check_rng as _check_rng
+from backend.rust_accel import kernels as _rust_kernels
+from backend.rust_accel import rust_seed as _rust_seed
 from backend.simulation.base import (
     BaseSimulator,
     SimulationResult,
     StochasticVolatilityMixin,
+)
+from backend.utils.jump import (
+    lognormal_jump_compensator,
+    lognormal_jump_compensator_njit,
 )
 
 # =============================================================================
@@ -82,7 +89,7 @@ def _simulate_bates_paths(
     sqrt_one_minus_rho2 = np.sqrt(1.0 - rho * rho)
 
     # Jump compensator
-    k = np.exp(alpha_j + 0.5 * sigma_j * sigma_j) - 1.0
+    k = lognormal_jump_compensator_njit(alpha_j, sigma_j)
 
     # Allocate output arrays
     s_paths = np.empty((n_paths, n_steps + 1), dtype=np.float64)
@@ -161,7 +168,7 @@ def _simulate_bates_terminal(
     sqrt_dt = np.sqrt(dt)
     sqrt_one_minus_rho2 = np.sqrt(1.0 - rho * rho)
 
-    k = np.exp(alpha_j + 0.5 * sigma_j * sigma_j) - 1.0
+    k = lognormal_jump_compensator_njit(alpha_j, sigma_j)
 
     terminals = np.empty(n_paths, dtype=np.float64)
 
@@ -203,9 +210,7 @@ def _draw_bates_noise(
     lambda_dt: float,
     n_paths: int,
     n_steps: int,
-) -> tuple[
-    np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
-]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Pre-generate all Bates random draws for a thread-safe simulation."""
     z1_noise = rng.standard_normal((n_paths, n_steps))
     z2_noise = rng.standard_normal((n_paths, n_steps))
@@ -268,9 +273,12 @@ class BatesSimulator(BaseSimulator, StochasticVolatilityMixin):
         lam: float,
         alpha_j: float,
         sigma_j: float,
+        rng: str = "numpy",
     ) -> None:
         super().__init__()
         self._model_name = "Bates (Heston + Jumps)"
+        # "rust": in-kernel parallel RNG, volatility computed in the kernel.
+        self._rng = _check_rng(rng)
 
         # Heston parameters
         self._v0 = v0
@@ -311,6 +319,8 @@ class BatesSimulator(BaseSimulator, StochasticVolatilityMixin):
             raise ValueError(
                 f"Jump intensity lam must be non-negative, got {self._lambda_j}"
             )
+        if not -1.0 <= self._mu_j <= 1.0:
+            raise ValueError(f"alpha_j should be in [-1, 1], got {self._mu_j}")
         if self._sigma_j < 0:
             raise ValueError(
                 f"Jump volatility sigma_j must be non-negative, got {self._sigma_j}"
@@ -352,7 +362,7 @@ class BatesSimulator(BaseSimulator, StochasticVolatilityMixin):
     @property
     def expected_jump_size(self) -> float:
         """Returns E[J - 1], the expected percentage jump."""
-        return np.exp(self._mu_j + 0.5 * self._sigma_j**2) - 1
+        return lognormal_jump_compensator(self._mu_j, self._sigma_j)
 
     def get_parameters(self) -> dict[str, Any]:
         """Returns model parameters."""
@@ -396,40 +406,52 @@ class BatesSimulator(BaseSimulator, StochasticVolatilityMixin):
         """
         self.validate_inputs(s0, mu, t, n_paths, n_steps)
 
-        rng = np.random.default_rng(seed)
-        lambda_dt = self._lambda_j * (t / n_steps)
-        z1_noise, z2_noise, n_jumps_grid, jump_noise, jump_offsets = (
-            _draw_bates_noise(rng, lambda_dt, n_paths, n_steps)
-        )
+        rs = _rust_kernels()
+        v_paths: np.ndarray | None = None
+        if rs is not None and self._rng == "rust":
+            start_time = time.perf_counter()
+            s_paths, vol_paths = rs.bates_paths_rng(
+                *map(float, (s0, self._v0, mu, self._kappa, self._theta, self._xi)),
+                *map(float, (self._rho, self._lambda_j, self._mu_j, self._sigma_j, t)),
+                n_paths,
+                n_steps,
+                _rust_seed(seed),
+            )
+        else:
+            rng = np.random.default_rng(seed)
+            lambda_dt = self._lambda_j * (t / n_steps)
+            z1_noise, z2_noise, n_jumps_grid, jump_noise, jump_offsets = (
+                _draw_bates_noise(rng, lambda_dt, n_paths, n_steps)
+            )
 
-        start_time = time.perf_counter()
+            start_time = time.perf_counter()
 
-        s_paths, v_paths = _simulate_bates_paths(
-            s0,
-            self._v0,
-            mu,
-            self._kappa,
-            self._theta,
-            self._xi,
-            self._rho,
-            self._lambda_j,
-            self._mu_j,
-            self._sigma_j,
-            t,
-            n_paths,
-            n_steps,
-            z1_noise,
-            z2_noise,
-            n_jumps_grid,
-            jump_noise,
-            jump_offsets,
-        )
+            s_paths, v_paths = _simulate_bates_paths(
+                s0,
+                self._v0,
+                mu,
+                self._kappa,
+                self._theta,
+                self._xi,
+                self._rho,
+                self._lambda_j,
+                self._mu_j,
+                self._sigma_j,
+                t,
+                n_paths,
+                n_steps,
+                z1_noise,
+                z2_noise,
+                n_jumps_grid,
+                jump_noise,
+                jump_offsets,
+            )
 
         computation_time = time.perf_counter() - start_time
         time_grid = np.linspace(0, t, n_steps + 1)
 
-        # Convert variance paths to volatility paths
-        vol_paths = np.sqrt(v_paths)
+        if v_paths is not None:  # Numba kernel returns variance paths
+            vol_paths = np.sqrt(v_paths)
 
         return SimulationResult(
             price_paths=s_paths,
@@ -461,10 +483,29 @@ class BatesSimulator(BaseSimulator, StochasticVolatilityMixin):
         """
         self.validate_inputs(s0, mu, t, n_paths, n_steps)
 
+        rs = _rust_kernels()
+        if rs is not None and self._rng == "rust":
+            return np.asarray(
+                rs.bates_terminal_rng(
+                    *map(
+                        float,
+                        (s0, self._v0, mu, self._kappa, self._theta, self._xi),
+                    ),
+                    *map(
+                        float,
+                        (self._rho, self._lambda_j, self._mu_j, self._sigma_j, t),
+                    ),
+                    n_paths,
+                    n_steps,
+                    _rust_seed(seed),
+                ),
+                dtype=np.float64,
+            )
+
         rng = np.random.default_rng(seed)
         lambda_dt = self._lambda_j * (t / n_steps)
-        z1_noise, z2_noise, n_jumps_grid, jump_noise, jump_offsets = (
-            _draw_bates_noise(rng, lambda_dt, n_paths, n_steps)
+        z1_noise, z2_noise, n_jumps_grid, jump_noise, jump_offsets = _draw_bates_noise(
+            rng, lambda_dt, n_paths, n_steps
         )
 
         return _simulate_bates_terminal(

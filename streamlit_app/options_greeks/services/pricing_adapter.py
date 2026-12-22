@@ -316,13 +316,15 @@ def _exotic_greeks_surface_dte(
     """Calculate 3D surface for exotic legs varying spot and DTE.
 
     First-order Greeks (price/delta/gamma/vega/theta/rho, indices 0-5) are
-    computed with the parallel ``exotic_greeks_surface`` kernel — one ``prange``
-    sweep over the whole spot range per DTE, instead of a scalar pricing call
-    per (spot, DTE) cell. Higher-order Greeks (indices >= 6) are not produced by
-    that kernel and keep the original per-cell evaluation.
+    computed with the parallel ``exotic_greeks_surface`` kernel (one ``prange``
+    sweep over the spot range per DTE) for the surface-safe types, and with the
+    batched ``calculate_exotic_first_order_grid`` (one call for the whole
+    spot x DTE grid) for every other type. Higher-order Greeks (indices >= 6)
+    keep the original per-cell evaluation.
     """
     from services.exotic_pricing_adapter import (
         calculate_exotic_all_greeks,
+        calculate_exotic_first_order_grid,
         calculate_exotic_greeks_surface,
         haug_factory_params,
     )
@@ -354,6 +356,26 @@ def _exotic_greeks_surface_dte(
                     dividend_yield=dividend_yield,
                 )
                 result[:, j] += surf[greek_key] * signed_qty
+        elif use_surface:
+            grid = calculate_exotic_first_order_grid(
+                spot_range,
+                opt["strike"],
+                np.asarray(dte_range, dtype=np.float64) / 365.0,
+                np.full(len(dte_range), base_iv),
+                risk_free_rate,
+                opt_type_int,
+                opt["instrument_class"],
+                barrier=opt.get("barrier", 0.0),
+                is_up=opt.get("is_up", True),
+                is_knock_in=opt.get("is_knock_in", False),
+                rebate=opt.get("rebate", 0.0),
+                payout=opt.get("payout", 1.0),
+                extra1=opt.get("extra1", 0.0),
+                cap=opt.get("cap", 0.0),
+                dividend_yield=dividend_yield,
+                params=haug_factory_params(opt),
+            )
+            result += grid[:, :, greek_index] * signed_qty
         else:
             params = haug_factory_params(opt)
             for i, spot in enumerate(spot_range):
@@ -392,10 +414,13 @@ def _exotic_greeks_surface_iv(
     """Calculate 3D surface for exotic legs varying spot and IV.
 
     First-order Greeks use the parallel ``exotic_greeks_surface`` kernel (one
-    ``prange`` sweep over spot per IV); higher-order Greeks keep the per-cell path.
+    ``prange`` sweep over spot per IV) for the surface-safe types and the
+    batched ``calculate_exotic_first_order_grid`` for the others; higher-order
+    Greeks keep the per-cell path.
     """
     from services.exotic_pricing_adapter import (
         calculate_exotic_all_greeks,
+        calculate_exotic_first_order_grid,
         calculate_exotic_greeks_surface,
         haug_factory_params,
     )
@@ -428,6 +453,26 @@ def _exotic_greeks_surface_iv(
                     dividend_yield=dividend_yield,
                 )
                 result[:, j] += surf[greek_key] * signed_qty
+        elif use_surface:
+            grid = calculate_exotic_first_order_grid(
+                spot_range,
+                opt["strike"],
+                np.full(len(iv_range), t),
+                iv_range,
+                risk_free_rate,
+                opt_type_int,
+                opt["instrument_class"],
+                barrier=opt.get("barrier", 0.0),
+                is_up=opt.get("is_up", True),
+                is_knock_in=opt.get("is_knock_in", False),
+                rebate=opt.get("rebate", 0.0),
+                payout=opt.get("payout", 1.0),
+                extra1=opt.get("extra1", 0.0),
+                cap=opt.get("cap", 0.0),
+                dividend_yield=dividend_yield,
+                params=haug_factory_params(opt),
+            )
+            result += grid[:, :, greek_index] * signed_qty
         else:
             params = haug_factory_params(opt)
             for i, spot in enumerate(spot_range):

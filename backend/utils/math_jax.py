@@ -58,7 +58,9 @@ import jax.scipy.stats as jstats  # noqa: E402
 # Idempotent — already true if ``_jax_config`` ran above.
 jax.config.update("jax_enable_x64", True)
 
-from backend.utils.math import implied_volatility as _iv_numba  # noqa: E402
+from backend.utils.math import (  # noqa: E402
+    implied_volatility_batch as _iv_numba_batch,
+)
 
 # Floor on the vega used in the JVP denominator. Deep OTM / very short
 # expiries can drive vega to zero; dividing by raw zero would NaN the
@@ -107,30 +109,29 @@ def _iv_callback_vec(
     is_calls: np.ndarray,
     dividend_yield: np.ndarray,
 ) -> np.ndarray:
-    """Pure-NumPy callback wrapping the Numba scalar inverter.
+    """Callback wrapping the batched Numba inverter.
 
-    Invoked by ``jax.pure_callback`` once per residual evaluation. Loops
-    over ``n_quotes`` and dispatches each quote to the safeguarded
-    Newton-bisection in :func:`backend.utils.math.implied_volatility`,
-    which returns ``NaN`` for out-of-arb-bounds prices (the IVMSE
-    residual masks those downstream).
+    Invoked by ``jax.pure_callback`` once per residual evaluation. Coerces
+    the shared market scalars and delegates the ``n_quotes`` inversions to
+    the Numba loop :func:`backend.utils.math.implied_volatility_batch`,
+    which dispatches each quote to the safeguarded Newton-bisection in
+    :func:`backend.utils.math.implied_volatility` and returns ``NaN`` for
+    out-of-arb-bounds prices (the IVMSE residual masks those downstream).
+    The batched kernel is bit-identical to the former per-quote Python
+    loop but pays a single dispatch instead of one per quote.
     """
     spot_f = float(spot)
     rate_f = float(rate)
     q_f = float(dividend_yield)
-    n = prices.shape[0]
-    sigmas = np.empty(n, dtype=np.float64)
-    for i in range(n):
-        sigmas[i] = _iv_numba(
-            float(prices[i]),
-            spot_f,
-            float(strikes[i]),
-            float(maturities[i]),
-            rate_f,
-            bool(is_calls[i]),
-            q_f,
-        )
-    return sigmas
+    return _iv_numba_batch(
+        np.ascontiguousarray(prices, dtype=np.float64),
+        spot_f,
+        np.ascontiguousarray(strikes, dtype=np.float64),
+        np.ascontiguousarray(maturities, dtype=np.float64),
+        rate_f,
+        np.ascontiguousarray(is_calls, dtype=np.bool_),
+        q_f,
+    )
 
 
 def _iv_primal(

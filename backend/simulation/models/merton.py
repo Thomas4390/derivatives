@@ -29,7 +29,14 @@ from typing import Any
 import numpy as np
 from numba import njit, prange
 
+from backend.rust_accel import check_rng as _check_rng
+from backend.rust_accel import kernels as _rust_kernels
+from backend.rust_accel import rust_seed as _rust_seed
 from backend.simulation.base import BaseSimulator, SimulationResult
+from backend.utils.jump import (
+    lognormal_jump_compensator,
+    lognormal_jump_compensator_njit,
+)
 
 # =============================================================================
 # Numba-Optimized Kernels
@@ -67,7 +74,7 @@ def _simulate_merton_paths(
     sqrt_dt = np.sqrt(dt)
 
     # Compensator for drift
-    k = np.exp(alpha_j + 0.5 * sigma_j * sigma_j) - 1.0
+    k = lognormal_jump_compensator_njit(alpha_j, sigma_j)
 
     # Adjusted drift under P-measure
     drift = (mu - lam * k - 0.5 * sigma * sigma) * dt
@@ -123,7 +130,7 @@ def _simulate_merton_terminal(
     dt = t / n_steps
     sqrt_dt = np.sqrt(dt)
 
-    k = np.exp(alpha_j + 0.5 * sigma_j * sigma_j) - 1.0
+    k = lognormal_jump_compensator_njit(alpha_j, sigma_j)
     drift = (mu - lam * k - 0.5 * sigma * sigma) * dt
     diffusion = sigma * sqrt_dt
 
@@ -203,10 +210,17 @@ class MertonSimulator(BaseSimulator):
     """
 
     def __init__(
-        self, sigma: float, lam: float, alpha_j: float, sigma_j: float
+        self,
+        sigma: float,
+        lam: float,
+        alpha_j: float,
+        sigma_j: float,
+        rng: str = "numpy",
     ) -> None:
         super().__init__()
         self._model_name = "Merton Jump Diffusion"
+        # "rust": in-kernel parallel RNG (fast, different stream from NumPy).
+        self._rng = _check_rng(rng)
         self._sigma = sigma
         self._lambda_j = lam
         self._mu_j = alpha_j
@@ -224,6 +238,8 @@ class MertonSimulator(BaseSimulator):
             raise ValueError(
                 f"Jump intensity lam must be non-negative, got {self._lambda_j}"
             )
+        if not -1.0 <= self._mu_j <= 1.0:
+            raise ValueError(f"alpha_j should be in [-1, 1], got {self._mu_j}")
         if self._sigma_j < 0:
             raise ValueError(
                 f"Jump volatility sigma_j must be non-negative, got {self._sigma_j}"
@@ -248,7 +264,7 @@ class MertonSimulator(BaseSimulator):
     @property
     def expected_jump_size(self) -> float:
         """Returns E[J - 1], the expected percentage jump."""
-        return np.exp(self._mu_j + 0.5 * self._sigma_j**2) - 1
+        return lognormal_jump_compensator(self._mu_j, self._sigma_j)
 
     def get_parameters(self) -> dict[str, Any]:
         """Returns model parameters."""
@@ -278,6 +294,23 @@ class MertonSimulator(BaseSimulator):
         """
         self.validate_inputs(s0, mu, t, n_paths, n_steps)
 
+        rs = _rust_kernels()
+        if rs is not None and self._rng == "rust":
+            start_time = time.perf_counter()
+            paths = rs.merton_paths_rng(
+                float(s0),
+                float(mu),
+                float(self._sigma),
+                float(self._lambda_j),
+                float(self._mu_j),
+                float(self._sigma_j),
+                float(t),
+                n_paths,
+                n_steps,
+                _rust_seed(seed),
+            )
+            return self._build_result(paths, s0, mu, t, n_paths, n_steps, start_time)
+
         rng = np.random.default_rng(seed)
         lambda_dt = self._lambda_j * (t / n_steps)
         z_noise, n_jumps_grid, jump_noise, jump_offsets = _draw_merton_noise(
@@ -301,7 +334,19 @@ class MertonSimulator(BaseSimulator):
             jump_noise,
             jump_offsets,
         )
+        return self._build_result(paths, s0, mu, t, n_paths, n_steps, start_time)
 
+    def _build_result(
+        self,
+        paths: np.ndarray,
+        s0: float,
+        mu: float,
+        t: float,
+        n_paths: int,
+        n_steps: int,
+        start_time: float,
+    ) -> SimulationResult:
+        """Wrap kernel output into a ``SimulationResult``."""
         computation_time = time.perf_counter() - start_time
         time_grid = np.linspace(0, t, n_steps + 1)
 
@@ -334,6 +379,24 @@ class MertonSimulator(BaseSimulator):
             Terminal prices, shape (n_paths,)
         """
         self.validate_inputs(s0, mu, t, n_paths, n_steps)
+
+        rs = _rust_kernels()
+        if rs is not None and self._rng == "rust":
+            return np.asarray(
+                rs.merton_terminal_rng(
+                    float(s0),
+                    float(mu),
+                    float(self._sigma),
+                    float(self._lambda_j),
+                    float(self._mu_j),
+                    float(self._sigma_j),
+                    float(t),
+                    n_paths,
+                    n_steps,
+                    _rust_seed(seed),
+                ),
+                dtype=np.float64,
+            )
 
         rng = np.random.default_rng(seed)
         lambda_dt = self._lambda_j * (t / n_steps)
@@ -408,9 +471,7 @@ def simulate_merton(
     -------
     SimulationResult or np.ndarray
     """
-    simulator = MertonSimulator(
-        sigma=sigma, lam=lam, alpha_j=alpha_j, sigma_j=sigma_j
-    )
+    simulator = MertonSimulator(sigma=sigma, lam=lam, alpha_j=alpha_j, sigma_j=sigma_j)
 
     if terminal_only:
         return simulator.simulate_terminal(s0, mu, t, n_paths, n_steps, seed)

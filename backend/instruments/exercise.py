@@ -18,6 +18,7 @@ Created: 2026
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -34,7 +35,7 @@ ExerciseType = ExerciseStyle
 # =============================================================================
 
 
-@dataclass
+@dataclass(frozen=True)
 class EuropeanExercise:
     """
     European exercise: only at maturity.
@@ -60,7 +61,7 @@ class EuropeanExercise:
         return np.array([self.maturity])
 
 
-@dataclass
+@dataclass(frozen=True)
 class AmericanExercise:
     """
     American exercise: any time up to maturity.
@@ -101,22 +102,24 @@ class AmericanExercise:
         return np.linspace(self.start_time, self.maturity, n_steps + 1)
 
 
-@dataclass
+@dataclass(frozen=True)
 class BermudanExercise:
     """
     Bermudan exercise: at discrete dates.
 
     Parameters
     ----------
-    exercise_dates : List[float]
-        List of exercise times in years
+    exercise_dates : Sequence[float]
+        Exercise times in years (stored sorted, as an immutable tuple)
     """
 
-    exercise_dates: list[float]
+    exercise_dates: Sequence[float]
 
     def __post_init__(self) -> None:
-        """Sort exercise dates."""
-        self.exercise_dates = sorted(self.exercise_dates)
+        """Normalise to a sorted, immutable tuple (frozen value object)."""
+        object.__setattr__(
+            self, "exercise_dates", tuple(sorted(self.exercise_dates))
+        )
 
     @property
     def exercise_type(self) -> ExerciseStyle:

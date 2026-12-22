@@ -102,29 +102,40 @@ def _overlay_rc(
 ):
     """RC overlays: barrier line + breach markers."""
     barrier = params["barrier"]
+    monitoring = params.get("barrier_monitoring", "continuous")
+    mon_suffix = "" if monitoring == "continuous" else f", {monitoring}"
 
     fig.add_hline(
         y=s0 * barrier,
         line_dash="dash",
         line_color=SP_PRODUCT_COLORS["barrier"],
         line_width=1.5,
-        annotation_text=f" KI Barrier ({barrier:.0%}) ",
+        annotation_text=f" KI Barrier ({barrier:.0%}{mon_suffix}) ",
         annotation_position="bottom right",
         **_badge(SP_PRODUCT_COLORS["barrier"]),
         row=1,
         col=1,
     )
 
-    # Breach markers on displayed paths
+    # Breach markers on displayed paths (aligned with actual barrier monitoring)
     vopts = viz_options or {}
     n_markers = vopts.get("rc_n_markers", 30)
     barrier_level = s0 * barrier
+    obs_indices = sp_result.observation_indices
     for i in idx_sample[:n_markers]:
         if sp_result.barrier_breached[i]:
             path = paths[i]
-            breach_steps = np.where(path <= barrier_level)[0]
-            if len(breach_steps) > 0:
-                first = breach_steps[0]
+            if monitoring == "continuous":
+                breach_steps = np.where(path <= barrier_level)[0]
+                first = int(breach_steps[0]) if len(breach_steps) > 0 else None
+            elif monitoring == "maturity":
+                first = len(path) - 1 if path[-1] <= barrier_level else None
+            else:
+                obs_breach = [
+                    int(idx) for idx in obs_indices if path[idx] <= barrier_level
+                ]
+                first = obs_breach[0] if obs_breach else None
+            if first is not None:
                 fig.add_trace(
                     go.Scatter(
                         x=[time_grid[first]],
@@ -150,6 +161,8 @@ def _overlay_autocallable(
     trigger = params["autocall_trigger"]
     coupon_barrier = params["coupon_barrier"]
     ki_barrier = params["ki_barrier"]
+    monitoring = params.get("barrier_monitoring", "continuous")
+    mon_suffix = "" if monitoring == "continuous" else f", {monitoring}"
 
     fig.add_hline(
         y=s0 * trigger,
@@ -180,7 +193,7 @@ def _overlay_autocallable(
         line_dash="dash",
         line_color=SP_PRODUCT_COLORS["barrier"],
         line_width=1.5,
-        annotation_text=f" KI Barrier ({ki_barrier:.0%}) ",
+        annotation_text=f" KI Barrier ({ki_barrier:.0%}{mon_suffix}) ",
         annotation_position="bottom right",
         **_badge(SP_PRODUCT_COLORS["barrier"]),
         row=1,

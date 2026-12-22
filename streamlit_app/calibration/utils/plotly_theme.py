@@ -247,8 +247,14 @@ def apply_lab_theme(
     title: str | None = None,
     margin: tuple[int, int, int, int] | None = None,
     legend_horizontal: bool = True,
+    hover_title: str | None = None,
 ) -> go.Figure:
-    """Apply the classic Plotly-white theme to ``fig`` in place."""
+    """Apply the classic Plotly-white theme to ``fig`` in place.
+
+    The theme hovers in ``"x unified"`` mode. ``hover_title`` is the header of
+    that box, such as ``"<b>lag %{x}</b>"``. Without it Plotly prints the bare
+    x value. The header carries x once, so trace hovertemplates must not.
+    """
     layout: dict = dict(
         template="plotly_white",
         paper_bgcolor=PAPER_BG,
@@ -297,6 +303,8 @@ def apply_lab_theme(
     fig.update_layout(**layout)
     fig.update_xaxes(**AXIS_STYLE)
     fig.update_yaxes(**AXIS_STYLE)
+    if hover_title is not None:
+        fig.update_xaxes(unifiedhovertitle={"text": hover_title})
 
     if any(getattr(d, "type", None) in ("surface", "scatter3d") for d in fig.data):
         for axis in ("xaxis", "yaxis", "zaxis"):

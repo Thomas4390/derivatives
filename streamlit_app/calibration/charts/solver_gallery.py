@@ -56,7 +56,8 @@ def _base_figure(title: str, sub: str) -> go.Figure:
     )
     fig.update_xaxes(range=[-2, 2], title="θ₁")
     fig.update_yaxes(range=[-2, 2], title="θ₂", scaleanchor="x", scaleratio=1)
-    fig.update_layout(showlegend=False)
+    # Paths in the (θ₁, θ₂) plane share no x: each point keeps its own tooltip.
+    fig.update_layout(showlegend=False, hovermode="closest")
     return fig
 
 

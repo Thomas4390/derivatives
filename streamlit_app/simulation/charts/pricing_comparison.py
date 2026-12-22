@@ -360,7 +360,7 @@ def precompute_convergence(
 
         simulator = GenericEulerSimulator(instance)
     else:
-        simulator = create_simulator(model_key, **model_params)
+        simulator = create_simulator(model_key, rng="rust", **model_params)
 
     has_ref = any(leg.get("ref_price") is not None for leg in legs)
 
@@ -409,7 +409,7 @@ def precompute_sp_convergence(
     seed: int = 42,
 ) -> dict:
     """Run MC convergence for a structured product (path-dependent)."""
-    from backend.engines.structured_mc_engine import StructuredProductMCEngine
+    from backend.engines.structured import StructuredProductMCEngine
     from services.structured_product_service import _build_product
 
     n_paths_grid = _build_n_paths_grid(max_n)
@@ -425,7 +425,7 @@ def precompute_sp_convergence(
 
         simulator = GenericEulerSimulator(instance)
     else:
-        simulator = create_simulator(model_key, **model_params)
+        simulator = create_simulator(model_key, rng="rust", **model_params)
 
     # Build product
     product_type = sp_config["product_type"]

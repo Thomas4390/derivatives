@@ -27,6 +27,8 @@ import numpy as np
 from numba import njit, prange
 
 # Import from single source of truth
+from backend.rust_accel import f64 as _f64
+from backend.rust_accel import kernels as _rust_kernels
 from backend.utils.constants.greeks import (
     GREEK_DELTA,
     GREEK_GAMMA,
@@ -171,7 +173,13 @@ def calculate_all_greeks(
 
     # Second-order Greeks (from utils/math)
     vanna, volga, charm, veta = bs_second_order_greeks(
-        spot, strike, time_to_expiry, risk_free_rate, volatility, dividend_yield, is_call
+        spot,
+        strike,
+        time_to_expiry,
+        risk_free_rate,
+        volatility,
+        dividend_yield,
+        is_call,
     )
     greeks[6] = vanna
     greeks[7] = volga
@@ -196,7 +204,7 @@ def calculate_all_greeks(
 
 
 @njit(fastmath=True, cache=True, parallel=True)
-def calculate_greeks_vectorized(
+def _calculate_greeks_vectorized_numba(
     spot_range: np.ndarray,
     strike: float,
     time_to_expiry: float,
@@ -245,6 +253,42 @@ def calculate_greeks_vectorized(
         )
 
     return result
+
+
+def calculate_greeks_vectorized(
+    spot_range: np.ndarray,
+    strike: float,
+    time_to_expiry: float,
+    risk_free_rate: float,
+    volatility: float,
+    option_type: int,
+    dividend_yield: float = 0.0,
+) -> np.ndarray:
+    """All 14 Greeks along a spot ladder, shape ``(n_spots, 14)``.
+
+    Rust when ``derivatives_rs`` is available, else
+    ``_calculate_greeks_vectorized_numba`` (same layout and units).
+    """
+    rs = _rust_kernels()
+    if rs is None:
+        return _calculate_greeks_vectorized_numba(
+            spot_range,
+            strike,
+            time_to_expiry,
+            risk_free_rate,
+            volatility,
+            option_type,
+            dividend_yield,
+        )
+    return rs.calculate_greeks_vectorized(
+        _f64(spot_range),
+        float(strike),
+        float(time_to_expiry),
+        float(risk_free_rate),
+        float(volatility),
+        int(option_type),
+        float(dividend_yield),
+    )
 
 
 # =============================================================================

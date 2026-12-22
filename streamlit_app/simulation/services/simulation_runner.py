@@ -2,14 +2,20 @@
 Simulation Runner Service for Monte Carlo Simulation Explorer.
 
 Provides P&L calculation from simulation results.
-Supports hybrid vanilla (Numba) + exotic (Python) computation.
+Vanilla legs run through Numba; exotic legs through the batched path kernels
+of :mod:`backend.engines.path_payoffs` (Rust when installed, Numba otherwise),
+one call per leg instead of one Python call per path.
 """
 
+from __future__ import annotations
+
 import time as time_module
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 
+from backend.engines import path_payoffs as pp
 from backend.portfolio.pnl import (
     calculate_portfolio_pnl_vectorized,
     calculate_portfolio_pnl_with_stock,
@@ -17,10 +23,20 @@ from backend.portfolio.pnl import (
     compute_risk_metrics,
 )
 from backend.simulation.base import SimulationResult
+from backend.utils.constants.constraints import NUMBA_EPS_MATURITY
+from backend.utils.logging import get_logger
 
 from streamlit_app.simulation.utils.exotic_loader import (
     get_exotic_payoff_fn as _get_exotic_payoff_fn,
 )
+from streamlit_app.simulation.utils.exotic_loader import (
+    get_exotic_payoff_vec_fn as _get_exotic_payoff_vec_fn,
+)
+
+logger = get_logger(__name__)
+
+_INF = float("inf")
+_EXPIRY_EPS = NUMBA_EPS_MATURITY  # remaining maturity below which a leg pays its payoff
 
 
 def has_exotic_legs(position_arrays: dict) -> bool:
@@ -41,54 +57,59 @@ _PATH_DEPENDENT_CLASSES = {
     "partial_barrier",
     "binary_barrier",
 }
+_HAUG_BARRIERS = (
+    "double_barrier",
+    "discrete_barrier",
+    "partial_barrier",
+    "binary_barrier",
+)
 
 
-def _discrete_monitor(price_path: np.ndarray, m: int) -> np.ndarray:
-    """Sub-sample ``price_path`` at ``m`` evenly-spaced discrete monitoring dates.
+def _monitor_columns(n: int, m: int) -> np.ndarray | None:
+    """Columns of ``m`` evenly spaced discrete monitoring dates over ``n`` observations.
 
-    Endpoints (inception + expiry) are always included; ``m >= len-1`` (or
-    non-positive) returns the full path (continuous monitoring).
+    Endpoints (inception + expiry) are always included; ``m >= n-1`` (or
+    non-positive) means continuous monitoring and returns ``None``. NumPy's
+    half-to-even rounding decides the index, once, here.
     """
-    n = len(price_path)
     if m <= 0 or m >= n - 1:
-        return price_path
-    idx = np.linspace(0, n - 1, m + 1).round().astype(int)
-    return price_path[idx]
+        return None
+    return np.linspace(0, n - 1, m + 1).round().astype(np.int64)
 
 
-def _path_dependent_payoff(price_path: np.ndarray, meta: dict) -> float:
-    """Compute per-share payoff for path-dependent exotics using the full path."""
+def _up_down(level: float, is_up: bool) -> tuple[float, float]:
+    """``(down, up)`` breach levels of a one-sided barrier."""
+    return (-_INF, level) if is_up else (level, _INF)
+
+
+def _path_payoffs(paths: np.ndarray, meta: dict, hi: int) -> np.ndarray:
+    """Per-share payoff of a path-dependent leg on every row of ``paths[:, :hi+1]``.
+
+    The payoff date is column ``hi``. Unknown classes pay 0.
+    """
     inst = meta.get("instrument_class", "vanilla")
     is_call = meta.get("option_type") == "call"
     strike = float(meta.get("strike", 0.0))
-    spot_t = float(price_path[-1])
     params = meta.get("params", {}) or {}
+    n = hi + 1
 
-    def _vanilla() -> float:
-        return max(spot_t - strike, 0.0) if is_call else max(strike - spot_t, 0.0)
+    def knock(down: float, up: float, is_ki: bool, **window: Any) -> np.ndarray:
+        p = (down, up, float(is_ki))
+        return pp.terminal_payoffs(paths, pp.KNOCK, is_call, strike, p, hi=hi, **window)
 
     # ── Haug advanced barriers (continuous / discrete / partial-time / binary) ──
     if inst == "double_barrier":
         lower = float(params.get("lower", 0.8 * strike))
         upper = float(params.get("upper", 1.2 * strike))
         is_ki = bool(params.get("is_knock_in", meta.get("is_knock_in", False)))
-        breached = bool(np.any((price_path <= lower) | (price_path >= upper)))
-        if is_ki:
-            return _vanilla() if breached else 0.0
-        return 0.0 if breached else _vanilla()
+        return knock(lower, upper, is_ki)
 
     if inst == "discrete_barrier":
         bar = float(params.get("barrier", 1.1 * strike))
         is_up = bool(params.get("is_up", meta.get("is_up", True)))
         is_ki = bool(params.get("is_knock_in", meta.get("is_knock_in", False)))
-        m = int(params.get("monitoring_points", 252))
-        monitored = _discrete_monitor(price_path, m)
-        breached = (
-            bool(np.any(monitored >= bar)) if is_up else bool(np.any(monitored <= bar))
-        )
-        if is_ki:
-            return _vanilla() if breached else 0.0
-        return 0.0 if breached else _vanilla()
+        mon = _monitor_columns(n, int(params.get("monitoring_points", 252)))
+        return knock(*_up_down(bar, is_up), is_ki, monitor=mon)
 
     if inst == "partial_barrier":
         # Heynen-Kat partial-time knock-OUT: the barrier is live only over a window
@@ -97,13 +118,10 @@ def _path_dependent_payoff(price_path: np.ndarray, meta: dict) -> float:
         btype = str(params.get("barrier_type", "out_B1"))
         t1 = float(params.get("t1", 0.5 * float(meta.get("maturity", 1.0))))
         maturity = float(meta.get("maturity", 1.0))
-        n = len(price_path)
         frac = min(max(t1 / maturity, 0.0), 1.0) if maturity > 0 else 1.0
         cut = int(round(frac * (n - 1)))
-        window = price_path[cut:] if btype.endswith("B2") else price_path[: cut + 1]
-        is_up = "up" in btype
-        breached = bool(np.any(window >= bar)) if is_up else bool(np.any(window <= bar))
-        return 0.0 if breached else _vanilla()
+        lo, w_hi = (cut, hi) if btype.endswith("B2") else (0, cut)
+        return knock(*_up_down(bar, "up" in btype), False, lo=lo, w_hi=w_hi)
 
     if inst == "binary_barrier":
         from streamlit_app.simulation.utils.exotic_loader import get_binary_parse_map
@@ -114,94 +132,39 @@ def _path_dependent_payoff(price_path: np.ndarray, meta: dict) -> float:
         is_down, is_in, is_asset, gate = get_binary_parse_map().get(
             btype, (False, True, False, "none")
         )
-        hit = (
-            bool(np.any(price_path <= bar))
-            if is_down
-            else bool(np.any(price_path >= bar))
-        )
-        amount = spot_t if is_asset else cash
-        if gate == "call":
-            amount = amount if spot_t > strike else 0.0
-        elif gate == "put":
-            amount = amount if spot_t < strike else 0.0
-        if is_in:
-            return amount if hit else 0.0
-        return 0.0 if hit else amount
+        down, up = _up_down(bar, not is_down)
+        gate_code = {"call": 1.0, "put": 2.0}.get(gate, 0.0)
+        p = (down, up, float(is_in), float(is_asset), gate_code, cash)
+        return pp.terminal_payoffs(paths, pp.BINARY, is_call, strike, p, hi=hi)
 
     if inst == "barrier":
         barrier = float(meta.get("barrier", 0.0))
-        is_up = meta.get("is_up", True)
-        is_knock_in = meta.get("is_knock_in", False)
-        vanilla_payoff = (
-            max(spot_t - strike, 0.0) if is_call else max(strike - spot_t, 0.0)
+        is_up = bool(meta.get("is_up", True))
+        return knock(*_up_down(barrier, is_up), bool(meta.get("is_knock_in", False)))
+
+    if inst in ("asian", "lookback_floating", "lookback_fixed"):
+        code = {"asian": pp.ASIAN, "lookback_floating": pp.LOOKBACK_FLOATING}.get(
+            inst, pp.LOOKBACK_FIXED
         )
-        if is_up:
-            barrier_hit = bool(np.any(price_path >= barrier))
-        else:
-            barrier_hit = bool(np.any(price_path <= barrier))
-        if is_knock_in:
-            return vanilla_payoff if barrier_hit else 0.0
-        return 0.0 if barrier_hit else vanilla_payoff
-
-    if inst == "asian":
-        log_avg = float(np.mean(np.log(price_path)))
-        geo_avg = float(np.exp(log_avg))
-        if is_call:
-            return max(geo_avg - strike, 0.0)
-        return max(strike - geo_avg, 0.0)
-
-    if inst == "lookback_floating":
-        if is_call:
-            return max(spot_t - float(np.min(price_path)), 0.0)
-        return max(float(np.max(price_path)) - spot_t, 0.0)
-
-    if inst == "lookback_fixed":
-        if is_call:
-            return max(float(np.max(price_path)) - strike, 0.0)
-        return max(strike - float(np.min(price_path)), 0.0)
+        return pp.terminal_payoffs(paths, code, is_call, strike, hi=hi)
 
     if inst == "chooser":
         choice_pct = float(meta.get("choice_time_pct", 0.5))
-        n_steps = len(price_path) - 1
-        step_tc = max(1, min(int(choice_pct * n_steps), n_steps - 1))
-        s_tc = float(price_path[step_tc])
+        step_tc = max(1, min(int(choice_pct * hi), hi - 1))
         r = float(meta.get("r", 0.0))
         maturity = float(meta.get("maturity", 1.0))
         t_c = choice_pct * maturity
         threshold = strike * np.exp(-(r) * (maturity - t_c))
-        if s_tc > threshold:
-            return max(spot_t - strike, 0.0)
-        return max(strike - spot_t, 0.0)
+        p = (float(step_tc), float(threshold))
+        return pp.terminal_payoffs(paths, pp.CHOOSER, True, strike, p, hi=hi)
 
-    return 0.0
+    return np.zeros(paths.shape[0])
 
 
-def _ko_breached_so_far(
-    inst: str, params: dict, path_history: np.ndarray, strike: float
-) -> bool:
-    """True if a knock-OUT Haug barrier has already died on the path observed so far.
-
-    Knock-in types (and partial/binary, whose in-out semantics resolve at expiry)
-    are treated as still alive mid-life — they return ``False``.
-    """
-    if inst == "double_barrier":
-        if bool(params.get("is_knock_in", False)):
-            return False
-        lower = float(params.get("lower", 0.8 * strike))
-        upper = float(params.get("upper", 1.2 * strike))
-        return bool(np.any((path_history <= lower) | (path_history >= upper)))
-    if inst == "discrete_barrier":
-        if bool(params.get("is_knock_in", False)):
-            return False
-        bar = float(params.get("barrier", 1.1 * strike))
-        is_up = bool(params.get("is_up", True))
-        monitored = _discrete_monitor(
-            path_history, int(params.get("monitoring_points", 252))
-        )
-        return (
-            bool(np.any(monitored >= bar)) if is_up else bool(np.any(monitored <= bar))
-        )
-    return False
+def _path_dependent_payoff(price_path: np.ndarray, meta: dict) -> float:
+    """Compute per-share payoff for path-dependent exotics using the full path."""
+    row = np.asarray(price_path, dtype=np.float64).reshape(1, -1)
+    return float(_path_payoffs(row, meta, row.shape[1] - 1)[0])
 
 
 def _registry_price_alive(
@@ -213,6 +176,7 @@ def _registry_price_alive(
     sigma: float,
     is_call: bool,
     meta: dict,
+    q: float = 0.0,
 ) -> float:
     """Registry closed-form value of a Haug barrier at the remaining maturity ``tau``.
 
@@ -230,7 +194,7 @@ def _registry_price_alive(
             rate=rate,
             sigma=sigma,
             is_call=is_call,
-            dividend_yield=0.0,
+            dividend_yield=q,
             cap=float(meta.get("cap", 0.0)),
             params=meta.get("params"),
         )
@@ -239,13 +203,150 @@ def _registry_price_alive(
         return 0.0
 
 
+def _registry_price_fn(
+    inst: str,
+    strike: float,
+    tau: float,
+    rate: float,
+    sigma: float,
+    is_call: bool,
+    meta: dict,
+    q: float,
+) -> Callable[[np.ndarray], np.ndarray] | None:
+    """Spots -> prices, equal to :func:`_registry_price_alive` for one leg.
+
+    Builds the instrument, model and registry adapter once (they depend on the
+    leg and ``tau``, not on the spot), mirroring ``_price_via_registry``. Double,
+    discrete and binary barriers then run one batched Numba call, the others
+    the registry closure per spot (an exception gives NaN). Returns ``None``
+    when the leg does not route through the registry. Raises when the
+    instrument cannot be built (the per-path call would then return 0 everywhere).
+    """
+    from backend.core.market import MarketEnvironment
+    from backend.engines.exotic import ExoticAnalyticEngine, lookup
+    from backend.models.gbm import GBMModel
+
+    from streamlit_app.simulation.utils.exotic_loader import _load_adapter
+
+    adapter = _load_adapter()
+    if inst in adapter.EXOTIC_TYPE_MAP:
+        return None
+    params = meta.get("params")
+    kwargs: dict = dict(params) if params else {}
+    kwargs = adapter._resolve_pct_markers(kwargs, tau)
+    cap = float(meta.get("cap", 0.0))
+    if cap and cap > 0:
+        kwargs.setdefault("cap", cap)
+    instrument = adapter._create_exotic_instrument(inst, strike, tau, is_call, **kwargs)
+    model = GBMModel(sigma=sigma)
+    spec = lookup(instrument)
+    if spec is None or not ExoticAnalyticEngine().can_price(instrument, model):
+        return None
+    # The four Haug barrier adapters read only the dividend yield from the market.
+    market = MarketEnvironment(spot=max(strike, 1.0), rate=rate, dividend_yield=q)
+    price = spec.adapter(instrument, model, market)
+    vol, maturity, r = model.sigma, instrument.maturity, market.rate
+
+    def one(s: float) -> float:
+        try:
+            return float(price(s, vol, maturity, r))
+        except Exception:
+            return float("nan")
+
+    def prices(spots: np.ndarray) -> np.ndarray:
+        try:
+            batch = pp.haug_barrier_prices(
+                instrument, spots, sigma=vol, rate=r, q=market.dividend_yield
+            )
+        except Exception:  # keep the per-path contract: a failing spot prices 0
+            batch = None
+        if batch is not None:
+            return batch
+        return np.array([one(float(s)) for s in spots], dtype=np.float64)
+
+    return prices
+
+
+def _registry_values(
+    inst: str,
+    spots: np.ndarray,
+    alive: np.ndarray,
+    strike: float,
+    tau: float,
+    rate: float,
+    sigma: float,
+    is_call: bool,
+    meta: dict,
+    q: float,
+) -> np.ndarray:
+    """Registry value on ``alive`` paths, 0 elsewhere (finite, non-negative)."""
+    out = np.zeros(spots.shape[0])
+    idx = np.flatnonzero(alive)
+    if idx.size == 0:
+        return out
+    try:
+        price = _registry_price_fn(inst, strike, tau, rate, sigma, is_call, meta, q)
+    except Exception:
+        return out  # the instrument cannot be built: every path prices 0
+    if price is None:
+        for i in idx:
+            out[i] = _registry_price_alive(
+                inst, float(spots[i]), strike, tau, rate, sigma, is_call, meta, q
+            )
+        return out
+    # MarketEnvironment rejects a spot <= 0: the per-path call priced it 0.
+    idx = idx[spots[idx] > 0.0]
+    if idx.size == 0:
+        return out
+    px = price(np.asarray(spots[idx], dtype=np.float64))
+    out[idx] = np.where(np.isfinite(px), np.maximum(px, 0.0), 0.0)
+    return out
+
+
+def _haug_mtm(
+    inst: str,
+    paths: np.ndarray,
+    step: int,
+    meta: dict,
+    strike: float,
+    tau: float,
+    rate: float,
+    sigma: float,
+    is_call: bool,
+    q: float,
+) -> np.ndarray:
+    """Haug barrier value at ``step``: exact path payoff at expiry, else the
+    registry closed form, zeroed once a knock-OUT barrier has breached so far.
+
+    Knock-in types (and partial/binary, whose in-out semantics resolve at
+    expiry) stay alive mid-life.
+    """
+    if tau < _EXPIRY_EPS:
+        return _path_payoffs(paths, meta, step)
+    p = meta.get("params", {}) or {}
+    alive = np.ones(paths.shape[0], dtype=bool)
+    if inst == "double_barrier" and not bool(p.get("is_knock_in", False)):
+        lower = float(p.get("lower", 0.8 * strike))
+        upper = float(p.get("upper", 1.2 * strike))
+        alive = ~pp.breached(paths, lo=0, hi=step, down=lower, up=upper)
+    elif inst == "discrete_barrier" and not bool(p.get("is_knock_in", False)):
+        bar = float(p.get("barrier", 1.1 * strike))
+        down, up = _up_down(bar, bool(p.get("is_up", True)))
+        mon = _monitor_columns(step + 1, int(p.get("monitoring_points", 252)))
+        alive = ~pp.breached(paths, lo=0, hi=step, down=down, up=up, monitor=mon)
+    spots = paths[:, step]
+    return _registry_values(
+        inst, spots, alive, strike, tau, rate, sigma, is_call, meta, q
+    )
+
+
 def _calculate_hybrid_pnl(
     terminal_prices: np.ndarray,
     position_arrays: dict,
     multiplier: float = 100.0,
     price_paths: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Hybrid P&L: Numba for vanilla legs, Python loop for exotic legs."""
+    """Hybrid P&L: Numba for vanilla legs, batched path kernels for exotic legs."""
     exotic_metadata = position_arrays.get("exotic_metadata", [])
     vanilla_idx = [
         i for i, m in enumerate(exotic_metadata) if m["instrument_class"] == "vanilla"
@@ -269,8 +370,6 @@ def _calculate_hybrid_pnl(
     else:
         pnl = np.zeros(len(terminal_prices))
 
-    # Exotic via Python
-    exotic_payoff_fn = _get_exotic_payoff_fn()
     for j in exotic_idx:
         meta = exotic_metadata[j]
         premium = float(position_arrays["premiums"][j])
@@ -279,13 +378,11 @@ def _calculate_hybrid_pnl(
         is_path_dep = meta.get("instrument_class") in _PATH_DEPENDENT_CLASSES
 
         if is_path_dep and price_paths is not None:
-            for i in range(len(terminal_prices)):
-                payoff = _path_dependent_payoff(price_paths[i], meta)
-                pnl[i] += direction * (payoff - premium) * qty * multiplier
+            payoff = _path_payoffs(price_paths, meta, price_paths.shape[1] - 1)
         else:
-            for i, spot in enumerate(terminal_prices):
-                payoff = exotic_payoff_fn(float(spot), meta)
-                pnl[i] += direction * (payoff - premium) * qty * multiplier
+            spots = np.asarray(terminal_prices, dtype=np.float64)
+            payoff = _get_exotic_payoff_vec_fn()(spots, meta)
+        pnl += direction * (payoff - premium) * qty * multiplier
 
     # Stock P&L
     stock_qty = position_arrays.get("stock_quantity", 0.0)
@@ -296,6 +393,72 @@ def _calculate_hybrid_pnl(
     return pnl
 
 
+def _exotic_mtm_values(
+    paths: np.ndarray,
+    step_idx: int,
+    meta: dict,
+    strike: float,
+    is_call: bool,
+    tau: float,
+    rate: float,
+    sigma: float,
+    q: float,
+    time_to_expiry: float,
+) -> np.ndarray:
+    """Per-share value of one exotic leg on every path at ``step_idx``."""
+    inst = meta.get("instrument_class", "vanilla")
+    n_steps = paths.shape[1] - 1
+    dt = time_to_expiry / n_steps if n_steps > 0 else 0.0
+    market = {"step": step_idx, "tau": tau, "rate": rate, "q": q, "sigma": sigma}
+
+    def closed_form(code: int, params: tuple[float, ...] = ()) -> np.ndarray:
+        return pp.mtm_values(paths, code, is_call, strike, params, **market)
+
+    if inst == "barrier":
+        is_up = bool(meta.get("is_up", True))
+        is_ki = bool(meta.get("is_knock_in", False))
+        return closed_form(pp.BARRIER, (float(meta.get("barrier", 0.0)), is_up, is_ki))
+    if inst == "lookback_floating":
+        return closed_form(pp.LOOKBACK_FLOATING)
+    if inst == "lookback_fixed":
+        return closed_form(pp.LOOKBACK_FIXED)
+    if inst == "chooser":
+        choice_pct = float(meta.get("choice_time_pct", 0.5))
+        t_c_total = choice_pct * time_to_expiry
+        elapsed = step_idx * dt
+        # Choice made: the path at the choice step picks the leg.
+        choice_step = max(1, min(int(choice_pct * n_steps), n_steps - 1))
+        r_local = float(meta.get("r", rate))
+        threshold = strike * np.exp(-r_local * (time_to_expiry - t_c_total))
+        made = elapsed >= t_c_total
+        params = (
+            float(made),
+            float(choice_step),
+            float(threshold),
+            t_c_total - elapsed,
+        )
+        return closed_form(pp.CHOOSER, params)
+    if inst == "digital":
+        return closed_form(pp.DIGITAL, (float(meta.get("payout", 1.0)),))
+    if inst == "asset_or_nothing":
+        return closed_form(pp.ASSET_OR_NOTHING)
+    if inst == "power":
+        return closed_form(pp.POWER, (float(meta.get("power_n", 2.0)),))
+    if inst == "gap":
+        return closed_form(pp.GAP, (float(meta.get("gap_trigger", strike)),))
+    if inst == "asian":
+        # Running geometric average from the path observed so far. Note:
+        # asian_geometric_price assumes a *fresh* averaging period, unsuitable
+        # once part of the window has elapsed: BS on the running average is the
+        # pragmatic approximation here.
+        return closed_form(pp.ASIAN)
+    if inst in _HAUG_BARRIERS:
+        return _haug_mtm(
+            inst, paths, step_idx, meta, strike, tau, rate, sigma, is_call, q
+        )
+    return np.zeros(paths.shape[0])  # unknown exotic: no value
+
+
 def compute_mtm_pnl_at_step(
     paths: np.ndarray,
     step_idx: int,
@@ -304,12 +467,19 @@ def compute_mtm_pnl_at_step(
     sigma: float,
     time_to_expiry: float,
     multiplier: float = 100.0,
+    sigmas: np.ndarray | None = None,
+    q: float = 0.0,
 ) -> np.ndarray:
     """Compute mark-to-market P&L at an intermediate time step.
 
     For vanilla legs, uses vectorised Black-Scholes repricing (intrinsic at
     expiry).  For path-dependent exotics, inspects the path history up to
     ``step_idx`` so that, e.g., a knocked-out barrier has value 0.
+
+    Pass ``sigmas`` (see :func:`utils.leg_vols.per_leg_implied_vols`) whenever the
+    premiums were struck by a non-Black-Scholes engine: repricing the whole book
+    at a single flat ``sigma`` offsets the curve by the model error, so a freshly
+    opened position shows a non-zero P&L at inception.
 
     Parameters
     ----------
@@ -324,29 +494,24 @@ def compute_mtm_pnl_at_step(
     rate : float
         Risk-free rate (annualised).
     sigma : float
-        Volatility (annualised).
+        Volatility (annualised) — the fallback when ``sigmas`` is omitted.
     time_to_expiry : float
         Total time to expiry in years (T).
     multiplier : float
         Contract multiplier (default 100).
+    sigmas : np.ndarray, optional
+        Per-leg volatility, shape ``(n_legs,)``. When given, leg ``j`` is
+        revalued at ``sigmas[j]`` instead of the shared ``sigma``.
+    q : float
+        Continuous dividend yield, carried into every repricing formula.
 
     Returns
     -------
     np.ndarray
         Shape ``(n_paths,)`` P&L per path at the given step.
     """
-    # ── lazy imports (heavy / Numba-compiled) ──────────────────────────
-    from backend.engines.exotic_engine import (
-        asset_or_nothing_price,
-        barrier_option_price,
-        chooser_price,
-        digital_price,
-        gap_option_price,
-        lookback_fixed_price,
-        lookback_floating_price,
-        power_option_price,
-    )
-    from backend.utils.math import bs_price
+    # ── lazy import (heavy / Numba-compiled) ───────────────────────────
+    from backend.utils.math.black_scholes import bs_price_batch
 
     n_paths = paths.shape[0]
     n_steps = paths.shape[1] - 1
@@ -370,185 +535,34 @@ def compute_mtm_pnl_at_step(
         qty = float(quantities[j])
         premium = float(premiums[j])
         is_call = option_types[j] == 1.0
+        # Per-leg vol when the caller backed one out of the leg's own premium,
+        # otherwise the shared flat vol.
+        sig = float(sigmas[j]) if sigmas is not None and j < len(sigmas) else sigma
 
-        # ── Vanilla ────────────────────────────────────────────────────
         if inst == "vanilla":
-            if tau < 1e-10:
+            if tau < _EXPIRY_EPS:
                 values = np.where(
                     is_call,
                     np.maximum(spot_at_step - K, 0.0),
                     np.maximum(K - spot_at_step, 0.0),
                 )
             else:
-                values = np.array(
-                    [
-                        bs_price(float(s), K, tau, rate, sigma, is_call)
-                        for s in spot_at_step
-                    ]
-                )
-            pnl += direction * (values - premium) * qty * multiplier
-            continue
-
-        # ── Path-dependent & other exotics (per-path loop) ─────────────
-        for i in range(n_paths):
-            s = float(spot_at_step[i])
-            path_history = paths[i, : step_idx + 1]
-
-            if inst == "barrier":
-                barrier = float(meta.get("barrier", 0.0))
-                is_up = meta.get("is_up", True)
-                is_ki = meta.get("is_knock_in", False)
-
-                if is_up:
-                    hit = bool(np.any(path_history >= barrier))
-                else:
-                    hit = bool(np.any(path_history <= barrier))
-
-                if not is_ki and hit:
-                    # Knock-out and barrier breached → dead
-                    value = 0.0
-                elif is_ki and hit:
-                    # Knock-in activated → now vanilla
-                    value = (
-                        bs_price(s, K, tau, rate, sigma, is_call)
-                        if tau > 1e-10
-                        else (max(s - K, 0.0) if is_call else max(K - s, 0.0))
-                    )
-                elif is_ki and not hit and tau < 1e-10:
-                    # Knock-in never activated at expiry → 0
-                    value = 0.0
-                else:
-                    # Not yet triggered, still alive
-                    value = barrier_option_price(
-                        s, K, barrier, tau, rate, 0.0, sigma, is_call, is_ki, is_up
-                    )
-
-            elif inst == "lookback_floating":
-                running_min = float(np.min(path_history))
-                running_max = float(np.max(path_history))
-                if tau < 1e-10:
-                    value = (
-                        max(s - running_min, 0.0)
-                        if is_call
-                        else max(running_max - s, 0.0)
-                    )
-                else:
-                    value = lookback_floating_price(
-                        s, running_min, running_max, tau, rate, 0.0, sigma, is_call
-                    )
-
-            elif inst == "lookback_fixed":
-                running_min = float(np.min(path_history))
-                running_max = float(np.max(path_history))
-                if tau < 1e-10:
-                    value = (
-                        max(running_max - K, 0.0)
-                        if is_call
-                        else max(K - running_min, 0.0)
-                    )
-                else:
-                    value = lookback_fixed_price(
-                        s, K, running_min, running_max, tau, rate, 0.0, sigma, is_call
-                    )
-
-            elif inst == "chooser":
-                choice_pct = float(meta.get("choice_time_pct", 0.5))
-                t_c_total = choice_pct * time_to_expiry
-                elapsed = step_idx * dt
-                if elapsed >= t_c_total:
-                    # Choice already made: determine from path at choice step
-                    choice_step = max(1, min(int(choice_pct * n_steps), n_steps - 1))
-                    s_tc = float(paths[i, choice_step])
-                    r_local = float(meta.get("r", rate))
-                    threshold = K * np.exp(-r_local * (time_to_expiry - t_c_total))
-                    chose_call = s_tc > threshold
-                    if tau < 1e-10:
-                        value = max(s - K, 0.0) if chose_call else max(K - s, 0.0)
-                    else:
-                        value = bs_price(s, K, tau, rate, sigma, chose_call)
-                else:
-                    # Choice not yet made → use chooser formula
-                    t_c_remaining = t_c_total - elapsed
-                    value = chooser_price(s, K, tau, t_c_remaining, rate, 0.0, sigma)
-
-            elif inst == "digital":
-                payout = float(meta.get("payout", 1.0))
-                if tau < 1e-10:
-                    if is_call:
-                        value = payout if s > K else 0.0
-                    else:
-                        value = payout if s < K else 0.0
-                else:
-                    value = digital_price(s, K, tau, rate, 0.0, sigma, is_call, payout)
-
-            elif inst == "asset_or_nothing":
-                if tau < 1e-10:
-                    if is_call:
-                        value = s if s > K else 0.0
-                    else:
-                        value = s if s < K else 0.0
-                else:
-                    value = asset_or_nothing_price(s, K, tau, rate, 0.0, sigma, is_call)
-
-            elif inst == "power":
-                n_pow = float(meta.get("power_n", 2.0))
-                if tau < 1e-10:
-                    sn = s**n_pow
-                    value = max(sn - K, 0.0) if is_call else max(K - sn, 0.0)
-                else:
-                    value = power_option_price(
-                        s, K, tau, rate, 0.0, sigma, is_call, n_pow
-                    )
-
-            elif inst == "gap":
-                trigger = float(meta.get("gap_trigger", K))
-                if tau < 1e-10:
-                    if is_call:
-                        value = (s - K) if s > trigger else 0.0
-                    else:
-                        value = (K - s) if s < trigger else 0.0
-                else:
-                    value = gap_option_price(
-                        s, K, trigger, tau, rate, 0.0, sigma, is_call
-                    )
-
-            elif inst == "asian":
-                # Running geometric average from the path observed so far.
-                # Note: asian_geometric_price assumes a *fresh* averaging
-                # period and is therefore unsuitable for partial-path
-                # evaluation where some of the averaging window has already
-                # elapsed.  BS on the running average is the pragmatic
-                # approximation here.
-                geo_avg = float(np.exp(np.mean(np.log(path_history))))
-                if tau < 1e-10:
-                    value = max(geo_avg - K, 0.0) if is_call else max(K - geo_avg, 0.0)
-                else:
-                    value = bs_price(geo_avg, K, tau, rate, sigma, is_call)
-
-            elif inst in (
-                "double_barrier",
-                "discrete_barrier",
-                "partial_barrier",
-                "binary_barrier",
-            ):
-                # Haug advanced barriers: at expiry the exact path-monitored
-                # terminal payoff; mid-life the registry closed form, zeroed once a
-                # knock-out barrier has already breached on the path so far.
-                p = meta.get("params", {}) or {}
-                if tau < 1e-10:
-                    value = _path_dependent_payoff(path_history, meta)
-                elif _ko_breached_so_far(inst, p, path_history, K):
-                    value = 0.0
-                else:
-                    value = _registry_price_alive(
-                        inst, s, K, tau, rate, sigma, is_call, meta
-                    )
-
-            else:
-                # Unknown exotic – fall back to 0
-                value = 0.0
-
-            pnl[i] += direction * (value - premium) * qty * multiplier
+                values = bs_price_batch(spot_at_step, K, tau, rate, sig, is_call, q)
+        else:
+            # Path-dependent & other exotics: one batched call per leg.
+            values = _exotic_mtm_values(
+                paths,
+                step_idx,
+                meta,
+                K,
+                bool(is_call),
+                tau,
+                rate,
+                sig,
+                q,
+                time_to_expiry,
+            )
+        pnl += direction * (values - premium) * qty * multiplier
 
     # ── Stock leg ──────────────────────────────────────────────────────
     stock_qty = position_arrays.get("stock_quantity", 0.0)

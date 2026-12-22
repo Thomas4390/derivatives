@@ -29,6 +29,10 @@ from typing import Any
 
 import numpy as np
 
+from backend.rust_accel import f64 as _f64
+from backend.rust_accel import check_rng as _check_rng
+from backend.rust_accel import kernels as _rust_kernels
+from backend.rust_accel import rust_seed as _rust_seed
 from backend.simulation.base import (
     BaseSimulator,
     SimulationResult,
@@ -42,6 +46,7 @@ from backend.simulation.models._heston_kernels import (
     heston_paths_reflection,
     heston_terminal_full_truncation,
 )
+from backend.utils.constants.numerical import QE_M_FLOOR, QE_PSI_THRESHOLD
 
 # =============================================================================
 # Heston Simulator Class
@@ -85,9 +90,12 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
         rho: float,
         scheme: DiscretizationScheme = DiscretizationScheme.FULL_TRUNCATION,
         antithetic: bool = True,
+        rng: str = "numpy",
     ) -> None:
         super().__init__()
         self._model_name = "Heston Stochastic Volatility"
+        # "rust": in-kernel parallel RNG (fast, different stream), every scheme.
+        self._rng = _check_rng(rng)
         self._v0 = v0
         self._kappa = kappa
         self._theta = theta
@@ -166,6 +174,43 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
         }
         return scheme_map.get(self._scheme, 1)
 
+    def _draw_noise(
+        self,
+        rng: np.random.Generator,
+        n_paths: int,
+        n_steps: int,
+        *,
+        include_qe: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray] | None]:
+        """Draw Brownian (and optional QE) noise arrays, honoring ``self._antithetic``."""
+        use_antithetic = self._antithetic and n_paths >= 2 and n_paths % 2 == 0
+        if use_antithetic:
+            half = n_paths // 2
+            z1_half = rng.standard_normal((half, n_steps))
+            z2_half = rng.standard_normal((half, n_steps))
+            z1_noise = np.concatenate([z1_half, -z1_half], axis=0)
+            z2_noise = np.concatenate([z2_half, -z2_half], axis=0)
+            qe_noise: tuple[np.ndarray, np.ndarray] | None = None
+            if include_qe:
+                zq_half = rng.standard_normal((half, n_steps))
+                u_half = rng.random((half, n_steps))
+                # Keep mirrored uniform strictly < 1.0 to avoid log(0) in QE exp branch.
+                u_mirror = np.minimum(1.0 - u_half, np.nextafter(1.0, 0.0))
+                qe_noise = (
+                    np.concatenate([zq_half, -zq_half], axis=0),
+                    np.concatenate([u_half, u_mirror], axis=0),
+                )
+        else:
+            z1_noise = rng.standard_normal((n_paths, n_steps))
+            z2_noise = rng.standard_normal((n_paths, n_steps))
+            qe_noise = None
+            if include_qe:
+                qe_noise = (
+                    rng.standard_normal((n_paths, n_steps)),
+                    rng.random((n_paths, n_steps)),
+                )
+        return z1_noise, z2_noise, qe_noise
+
     def simulate_paths(
         self,
         s0: float,
@@ -185,11 +230,36 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
         """
         self.validate_inputs(s0, mu, t, n_paths, n_steps)
 
-        rng = np.random.default_rng(seed)
-        z1_noise = rng.standard_normal((n_paths, n_steps))
-        z2_noise = rng.standard_normal((n_paths, n_steps))
-
         scheme_code = self._get_scheme_code()
+        rs = _rust_kernels()
+        if rs is not None and self._rng == "rust":
+            start_time = time.perf_counter()
+            # Volatility comes out of the parallel kernel: no np.sqrt post-pass.
+            s_paths, vol_paths = rs.heston_vol_paths_rng(
+                scheme_code,
+                float(s0),
+                float(self._v0),
+                float(mu),
+                float(self._kappa),
+                float(self._theta),
+                float(self._xi),
+                float(self._rho),
+                float(t),
+                n_paths,
+                n_steps,
+                _rust_seed(seed),
+                QE_PSI_THRESHOLD,
+                QE_M_FLOOR,
+            )
+            return self._build_result(
+                s_paths, vol_paths, s0, mu, t, n_paths, n_steps, start_time, is_vol=True
+            )
+
+        rng = np.random.default_rng(seed)
+        z1_noise, z2_noise, qe_noise = self._draw_noise(
+            rng, n_paths, n_steps, include_qe=(scheme_code == 3)
+        )
+
         kernel_args = (
             s0,
             self._v0,
@@ -205,21 +275,34 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
             z2_noise,
         )
 
-        # Only QE draws its two extra noise arrays (outside the timed region,
-        # like the z draws above).
-        qe_noise: tuple[np.ndarray, np.ndarray] | None = None
-        if scheme_code == 3:
-            qe_noise = (
-                rng.standard_normal((n_paths, n_steps)),
-                rng.random((n_paths, n_steps)),
-            )
-
         start_time = time.perf_counter()
 
         # One specialized kernel per scheme (top-level njit functions, so each
         # compiles once).
-        if qe_noise is not None:
+        if qe_noise is not None and rs is not None:
+            # Rust twin of the QE kernel (z2 is not read, as in Numba).
+            s_paths, v_paths = rs.heston_qe_vol_paths(
+                *(float(a) for a in kernel_args[:8]),
+                n_paths,
+                n_steps,
+                _f64(z1_noise),
+                _f64(qe_noise[0]),
+                _f64(qe_noise[1]),
+                QE_PSI_THRESHOLD,
+                QE_M_FLOOR,
+            )
+        elif qe_noise is not None:
             s_paths, v_paths = heston_paths_qe(*kernel_args, *qe_noise)
+        elif rs is not None:
+            # Rust twin of the three non-QE kernels (same noise, same recursion).
+            s_paths, v_paths = rs.heston_vol_paths(
+                scheme_code,
+                *(float(a) for a in kernel_args[:8]),
+                n_paths,
+                n_steps,
+                _f64(z1_noise),
+                _f64(z2_noise),
+            )
         elif scheme_code == 0:
             s_paths, v_paths = heston_paths_euler(*kernel_args)
         elif scheme_code == 2:
@@ -227,11 +310,30 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
         else:
             s_paths, v_paths = heston_paths_full_truncation(*kernel_args)
 
+        return self._build_result(
+            s_paths, v_paths, s0, mu, t, n_paths, n_steps, start_time, is_vol=(rs is not None)
+        )
+
+    def _build_result(
+        self,
+        s_paths: np.ndarray,
+        v_paths: np.ndarray,
+        s0: float,
+        mu: float,
+        t: float,
+        n_paths: int,
+        n_steps: int,
+        start_time: float,
+        is_vol: bool = False,
+    ) -> SimulationResult:
+        """Wrap kernel output (variance paths become volatility paths).
+
+        ``is_vol`` marks ``v_paths`` as volatility already (Rust RNG kernel).
+        """
         computation_time = time.perf_counter() - start_time
         time_grid = np.linspace(0, t, n_steps + 1)
 
-        # Convert variance paths to volatility paths
-        vol_paths = np.sqrt(v_paths)
+        vol_paths = v_paths if is_vol else np.sqrt(v_paths)
 
         return SimulationResult(
             price_paths=s_paths,
@@ -254,7 +356,8 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
         seed: int | None = None,
     ) -> np.ndarray:
         """
-        Simulate only terminal prices S(T).
+        Simulate only terminal prices S(T), honoring ``self._scheme`` and
+        ``self._antithetic``.
 
         Returns
         -------
@@ -263,9 +366,37 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
         """
         self.validate_inputs(s0, mu, t, n_paths, n_steps)
 
+        rs = _rust_kernels()
+        if rs is not None and self._rng == "rust":
+            return np.asarray(
+                rs.heston_terminal_rng(
+                    self._get_scheme_code(),
+                    float(s0),
+                    float(self._v0),
+                    float(mu),
+                    float(self._kappa),
+                    float(self._theta),
+                    float(self._xi),
+                    float(self._rho),
+                    float(t),
+                    n_paths,
+                    n_steps,
+                    _rust_seed(seed),
+                    QE_PSI_THRESHOLD,
+                    QE_M_FLOOR,
+                ),
+                dtype=np.float64,
+            )
+
+        if self._scheme != DiscretizationScheme.FULL_TRUNCATION:
+            return self.simulate_paths(
+                s0, mu, t, n_paths, n_steps, seed
+            ).terminal_prices
+
         rng = np.random.default_rng(seed)
-        z1_noise = rng.standard_normal((n_paths, n_steps))
-        z2_noise = rng.standard_normal((n_paths, n_steps))
+        z1_noise, z2_noise, _ = self._draw_noise(
+            rng, n_paths, n_steps, include_qe=False
+        )
 
         return heston_terminal_full_truncation(
             s0,

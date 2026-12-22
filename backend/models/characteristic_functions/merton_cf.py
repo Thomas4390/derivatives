@@ -32,6 +32,9 @@ from typing import Callable
 import numpy as np
 from numba import njit, prange
 
+from backend.utils.constants.numerical import CF_EXP_OVERFLOW_GUARD
+from backend.utils.jump import lognormal_jump_compensator_njit
+
 
 @njit(cache=True, fastmath=True)
 def merton_characteristic_function(
@@ -88,7 +91,7 @@ def merton_characteristic_function(
     i = 1j
 
     # Jump compensator: k = E[J - 1] = exp(μ_j + 0.5σ_j²) - 1
-    k = np.exp(alpha_j + 0.5 * sigma_j**2) - 1.0
+    k = lognormal_jump_compensator_njit(alpha_j, sigma_j)
 
     # GBM component (diffusion part)
     # ln(S_T) = ln(S_0) + (r - 0.5σ² - λk)t + σW_T + Σln(J_i)
@@ -103,9 +106,11 @@ def merton_characteristic_function(
     # For lognormal J with ln(J) ~ N(μ_j, σ_j²)
     jump_cf_exponent = i * u * alpha_j - 0.5 * (u**2) * (sigma_j**2)
 
-    # Clamp real part to prevent overflow (exp(700) ≈ 1e304)
-    if jump_cf_exponent.real > 700:
-        jump_cf_exponent = 700 + jump_cf_exponent.imag * 1j
+    # Defensive overflow clamp. For a real Fourier argument the real part is
+    # -0.5*u^2*sigma_j^2 <= 0, so this branch is effectively unreachable; it
+    # only guards against pathological complex inputs (exp(700) ≈ 1e304).
+    if jump_cf_exponent.real > CF_EXP_OVERFLOW_GUARD:
+        jump_cf_exponent = CF_EXP_OVERFLOW_GUARD + jump_cf_exponent.imag * 1j
 
     jump_cf = np.exp(jump_cf_exponent)
 

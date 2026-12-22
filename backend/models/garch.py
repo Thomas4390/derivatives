@@ -18,8 +18,8 @@ Created: 2026
 from __future__ import annotations
 
 from abc import abstractmethod
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BaseGARCHModel(Model):
     """
     Base class for GARCH family models.
@@ -80,9 +80,18 @@ class BaseGARCHModel(Model):
             raise ValueError(f"beta must be non-negative, got {self.beta}")
 
     @property
+    def initial_vol(self) -> float:
+        """Initial annualized volatility ``sigma0``."""
+        return float(self.sigma0)
+
+    def with_bumped_vol(self, bump: float, *, parallel_theta: bool = False) -> Self:
+        """Return a copy with ``sigma0`` bumped by ``bump`` (floored at 1e-8)."""
+        return replace(self, sigma0=max(self.sigma0 + bump, 1e-8))
+
+    @property
     def supported_engines(self) -> list[PricingCapability]:
-        """GARCH models support Monte Carlo pricing."""
-        return [PricingCapability.MONTE_CARLO]
+        """GARCH models support Monte Carlo and AAD pricing."""
+        return [PricingCapability.MONTE_CARLO, PricingCapability.AAD]
 
     @property
     @abstractmethod
@@ -117,7 +126,7 @@ class BaseGARCHModel(Model):
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GARCHModel(BaseGARCHModel):
     """
     GARCH(1,1) Model.
@@ -149,6 +158,11 @@ class GARCHModel(BaseGARCHModel):
             )
 
     @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier."""
+        return "garch"
+
+    @property
     def name(self) -> str:
         """Human-readable model name."""
         return "GARCH(1,1)"
@@ -176,6 +190,7 @@ class GARCHModel(BaseGARCHModel):
             omega=self.omega,
             alpha=self.alpha,
             beta=self.beta,
+            **kwargs,
         )
 
     def create_pricer(
@@ -224,7 +239,7 @@ class GARCHModel(BaseGARCHModel):
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NGARCHModel(BaseGARCHModel):
     """
     NGARCH (Nonlinear Asymmetric GARCH) Model.
@@ -262,6 +277,11 @@ class NGARCHModel(BaseGARCHModel):
             )
 
     @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier."""
+        return "ngarch"
+
+    @property
     def name(self) -> str:
         """Human-readable model name."""
         return "NGARCH (Nonlinear Asymmetric)"
@@ -291,6 +311,7 @@ class NGARCHModel(BaseGARCHModel):
             alpha=self.alpha,
             beta=self.beta,
             gamma=self.gamma,
+            **kwargs,
         )
 
     def create_pricer(
@@ -322,7 +343,7 @@ class NGARCHModel(BaseGARCHModel):
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GJRGARCHModel(BaseGARCHModel):
     """
     GJR-GARCH Model.
@@ -364,6 +385,11 @@ class GJRGARCHModel(BaseGARCHModel):
             )
 
     @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier."""
+        return "gjr_garch"
+
+    @property
     def name(self) -> str:
         """Human-readable model name."""
         return "GJR-GARCH"
@@ -393,6 +419,7 @@ class GJRGARCHModel(BaseGARCHModel):
             alpha=self.alpha,
             beta=self.beta,
             gamma=self.gamma,
+            **kwargs,
         )
 
     def create_pricer(

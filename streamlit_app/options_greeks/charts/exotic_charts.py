@@ -87,6 +87,10 @@ def _add_spot_vline(fig: go.Figure, spot_price: float, row=None, col=None):
 # =============================================================================
 
 
+# Unified-hover header: Plotly otherwise prints the bare spot (101.2345679).
+_UNDERLYING_HOVER_TITLE = "<b>Underlying:</b> $%{x:,.2f}"
+
+
 def create_exotic_price_comparison(
     exotic_data: dict,
     vanilla_data: dict,
@@ -101,6 +105,7 @@ def create_exotic_price_comparison(
         "font": AXIS_DEFAULTS["title"]["font"],
     }
     layout["hovermode"] = "x unified"
+    layout["xaxis"]["unifiedhovertitle"] = {"text": _UNDERLYING_HOVER_TITLE}
 
     fig = go.Figure(layout=layout)
 
@@ -250,32 +255,10 @@ def create_exotic_price_comparison_with_slider(
         exotic_prices = all_exotic_data[i]["price"]
         vanilla_prices = all_vanilla_data[i]["price"]
 
-        if slider_type == "DTE":
-            hover_exotic = (
-                "<b>Underlying:</b> $%{x:,.2f}<br>"
-                f"<b>DTE:</b> {value} days<br>"
-                "<b>Exotic Price:</b> $%{y:.2f}<br>"
-                "<extra></extra>"
-            )
-            hover_vanilla = (
-                "<b>Underlying:</b> $%{x:,.2f}<br>"
-                f"<b>DTE:</b> {value} days<br>"
-                "<b>Vanilla Price:</b> $%{y:.2f}<br>"
-                "<extra></extra>"
-            )
-        else:
-            hover_exotic = (
-                "<b>Underlying:</b> $%{x:,.2f}<br>"
-                f"<b>IV:</b> {value}%<br>"
-                "<b>Exotic Price:</b> $%{y:.2f}<br>"
-                "<extra></extra>"
-            )
-            hover_vanilla = (
-                "<b>Underlying:</b> $%{x:,.2f}<br>"
-                f"<b>IV:</b> {value}%<br>"
-                "<b>Vanilla Price:</b> $%{y:.2f}<br>"
-                "<extra></extra>"
-            )
+        # The spot heads the unified box (``_UNDERLYING_HOVER_TITLE``) and the
+        # slider already prints the DTE / IV: each line shows only its price.
+        hover_exotic = "<b>Exotic Price:</b> $%{y:.2f}<extra></extra>"
+        hover_vanilla = "<b>Vanilla Price:</b> $%{y:.2f}<extra></extra>"
 
         # Trace 2*i: exotic price line
         fig.add_trace(
@@ -388,6 +371,7 @@ def create_exotic_price_comparison_with_slider(
                 "title": {"text": "Underlying Price", **AXIS_DEFAULTS["title"]},
                 "tickprefix": "$",
                 "tickformat": ",.0f",
+                "unifiedhovertitle": {"text": _UNDERLYING_HOVER_TITLE},
             },
             "yaxis": {
                 **AXIS_DEFAULTS,

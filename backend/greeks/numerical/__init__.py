@@ -36,6 +36,9 @@ from backend.greeks.numerical.first_order import (  # noqa: F401
     finite_difference_theta,
     finite_difference_vega,
 )
+from backend.greeks.numerical.higher_order import (  # noqa: F401
+    compute_numerical_higher_order_greeks,
+)
 from backend.greeks.numerical.model_greeks import ModelNumericalGreeks  # noqa: F401
 from backend.greeks.numerical.second_order import (  # noqa: F401
     finite_difference_charm,
@@ -56,6 +59,7 @@ __all__ = [
     "NumericalGreeks",
     "PricingFunc",
     "ModelNumericalGreeks",
+    "compute_numerical_higher_order_greeks",
     "finite_difference_delta",
     "finite_difference_gamma",
     "finite_difference_vega",

@@ -17,19 +17,44 @@ from typing import cast
 
 from backend.core.interfaces import Instrument, Model
 from backend.core.market import MarketEnvironment
-from backend.engines.exotic._registry import PriceFn, PricerSpec, register
+from backend.engines.exotic._option_types import (
+    ASIAN_GEO,
+    ASSET_OR_NOTHING,
+    BARRIER,
+    CHOOSER,
+    DIGITAL,
+    GAP,
+    LOOKBACK_FIXED,
+    LOOKBACK_FLOATING,
+    POWER,
+)
+from backend.engines.exotic._registry import (
+    KernelParams,
+    PriceFn,
+    PricerSpec,
+    register,
+)
+from backend.engines.exotic.asian import asian_geometric_price
 from backend.engines.exotic.asian_arithmetic import asian_arithmetic_tw_price
+from backend.engines.exotic.asset_or_nothing import asset_or_nothing_price
+from backend.engines.exotic.barrier import barrier_option_price
 from backend.engines.exotic.binary_barrier import binary_barrier_price
-from backend.engines.exotic.discrete_barrier import discrete_barrier_price
+from backend.engines.exotic.chooser import chooser_price
 from backend.engines.exotic.complex_chooser import complex_chooser_price
 from backend.engines.exotic.compound import compound_option_price
+from backend.engines.exotic.digital import digital_price
+from backend.engines.exotic.discrete_barrier import discrete_barrier_price
 from backend.engines.exotic.double_barrier import double_barrier_price
 from backend.engines.exotic.extendible import extendible_price
 from backend.engines.exotic.extreme_spread import extreme_spread_price
 from backend.engines.exotic.forward_start import forward_start_price
+from backend.engines.exotic.gap import gap_option_price
 from backend.engines.exotic.log_contract import log_contract_price, log_option_price
+from backend.engines.exotic.lookback import (
+    lookback_fixed_price,
+    lookback_floating_price,
+)
 from backend.engines.exotic.lookback_partial import partial_float_lookback_price
-from backend.engines.exotic.power_ext import capped_power_price, powered_price
 from backend.engines.exotic.lookback_partial_fixed import partial_fixed_lookback_price
 from backend.engines.exotic.partial_barrier import (
     PTB_CDOA,
@@ -44,12 +69,15 @@ from backend.engines.exotic.partial_barrier import (
     PTB_PUOB2,
     partial_time_barrier_price,
 )
+from backend.engines.exotic.power import power_option_price
+from backend.engines.exotic.power_ext import capped_power_price, powered_price
 from backend.engines.exotic.soft_barrier import soft_barrier_price
 from backend.engines.exotic.supershare import supershare_price
 from backend.engines.exotic.time_switch import time_switch_price
 from backend.instruments.exotic_advanced import (
     ArithmeticAsianOption,
     BinaryBarrierOption,
+    CappedPowerOption,
     ComplexChooserOption,
     CompoundOption,
     DiscreteBarrierOption,
@@ -57,7 +85,6 @@ from backend.instruments.exotic_advanced import (
     ExtendibleOption,
     ExtremeSpreadOption,
     ForwardStartOption,
-    CappedPowerOption,
     LogContract,
     LogOption,
     PartialFixedLookbackOption,
@@ -67,6 +94,16 @@ from backend.instruments.exotic_advanced import (
     SoftBarrierOption,
     SupershareOption,
     TimeSwitchOption,
+)
+from backend.instruments.options import (
+    AsianOption,
+    AssetOrNothingOption,
+    BarrierOption,
+    ChooserOption,
+    DigitalOption,
+    GapOption,
+    LookbackOption,
+    PowerOption,
 )
 
 # (barrier_type, is_call) -> integer PTB_* code.
@@ -643,4 +680,293 @@ def _arithmetic_asian_adapter(
 
 register(
     PricerSpec(ArithmeticAsianOption, _arithmetic_asian_adapter, "arithmetic-asian")
+)
+
+
+# =============================================================================
+# Core exotic options (unified into EXOTIC_PRICER_REGISTRY with njit fast path)
+# =============================================================================
+
+
+def _barrier_adapter(
+    inst: Instrument, model: Model, market: MarketEnvironment
+) -> PriceFn:
+    bo = cast(BarrierOption, inst)
+    k, h = bo.strike, bo.barrier
+    is_call, is_ki, is_up, rebate = bo.is_call, bo.is_knock_in, bo.is_up, bo.rebate
+    q = market.dividend_yield
+
+    def f(s: float, sigma: float, t: float, r: float) -> float:
+        return float(
+            barrier_option_price(s, k, h, t, r, q, sigma, is_call, is_ki, is_up, rebate)
+        )
+
+    return f
+
+
+def _barrier_kernel_params(inst: Instrument) -> KernelParams:
+    bo = cast(BarrierOption, inst)
+    return KernelParams(
+        option_type=BARRIER,
+        strike=bo.strike,
+        is_call=bo.is_call,
+        barrier=bo.barrier,
+        is_knock_in=bo.is_knock_in,
+        is_up=bo.is_up,
+        rebate=bo.rebate,
+    )
+
+
+register(
+    PricerSpec(
+        BarrierOption,
+        _barrier_adapter,
+        "barrier",
+        kernel_params=_barrier_kernel_params,
+    )
+)
+
+
+def _asian_geometric_adapter(
+    inst: Instrument, model: Model, market: MarketEnvironment
+) -> PriceFn:
+    ao = cast(AsianOption, inst)
+    k, is_call = ao.strike, ao.is_call
+    q = market.dividend_yield
+
+    def f(s: float, sigma: float, t: float, r: float) -> float:
+        return float(asian_geometric_price(s, k, t, r, q, sigma, is_call))
+
+    return f
+
+
+def _asian_geometric_can_price(inst: Instrument) -> bool:
+    return cast(AsianOption, inst).average_type == "geometric"
+
+
+def _asian_geometric_kernel_params(inst: Instrument) -> KernelParams:
+    ao = cast(AsianOption, inst)
+    return KernelParams(
+        option_type=ASIAN_GEO,
+        strike=ao.strike,
+        is_call=ao.is_call,
+    )
+
+
+register(
+    PricerSpec(
+        AsianOption,
+        _asian_geometric_adapter,
+        "asian-geometric",
+        can_price=_asian_geometric_can_price,
+        kernel_params=_asian_geometric_kernel_params,
+    )
+)
+
+
+def _digital_adapter(
+    inst: Instrument, model: Model, market: MarketEnvironment
+) -> PriceFn:
+    do = cast(DigitalOption, inst)
+    k, is_call, payout = do.strike, do.is_call, do.payout
+    q = market.dividend_yield
+
+    def f(s: float, sigma: float, t: float, r: float) -> float:
+        return float(digital_price(s, k, t, r, q, sigma, is_call, payout))
+
+    return f
+
+
+def _digital_kernel_params(inst: Instrument) -> KernelParams:
+    do = cast(DigitalOption, inst)
+    return KernelParams(
+        option_type=DIGITAL,
+        strike=do.strike,
+        is_call=do.is_call,
+        payout=do.payout,
+    )
+
+
+register(
+    PricerSpec(
+        DigitalOption,
+        _digital_adapter,
+        "digital",
+        kernel_params=_digital_kernel_params,
+    )
+)
+
+
+def _lookback_adapter(
+    inst: Instrument, model: Model, market: MarketEnvironment
+) -> PriceFn:
+    lo = cast(LookbackOption, inst)
+    is_fixed = lo.lookback_type == "fixed"
+    k = lo.strike if is_fixed else 0.0
+    is_call = lo.is_call
+    q = market.dividend_yield
+
+    def f(s: float, sigma: float, t: float, r: float) -> float:
+        if is_fixed:
+            return float(lookback_fixed_price(s, k, s, s, t, r, q, sigma, is_call))
+        return float(lookback_floating_price(s, s, s, t, r, q, sigma, is_call))
+
+    return f
+
+
+def _lookback_kernel_params(inst: Instrument) -> KernelParams:
+    lo = cast(LookbackOption, inst)
+    if lo.lookback_type == "fixed":
+        return KernelParams(
+            option_type=LOOKBACK_FIXED,
+            strike=lo.strike,
+            is_call=lo.is_call,
+            track_spot_extremes=True,
+        )
+    return KernelParams(
+        option_type=LOOKBACK_FLOATING,
+        strike=0.0,
+        is_call=lo.is_call,
+        track_spot_extremes=True,
+    )
+
+
+register(
+    PricerSpec(
+        LookbackOption,
+        _lookback_adapter,
+        "lookback",
+        kernel_params=_lookback_kernel_params,
+    )
+)
+
+
+def _chooser_adapter(
+    inst: Instrument, model: Model, market: MarketEnvironment
+) -> PriceFn:
+    co = cast(ChooserOption, inst)
+    k, t_c = co.strike, co.choice_time
+    q = market.dividend_yield
+
+    def f(s: float, sigma: float, t: float, r: float) -> float:
+        return float(chooser_price(s, k, t, t_c, r, q, sigma))
+
+    return f
+
+
+def _chooser_kernel_params(inst: Instrument) -> KernelParams:
+    co = cast(ChooserOption, inst)
+    return KernelParams(
+        option_type=CHOOSER,
+        strike=co.strike,
+        is_call=True,
+        extra1=co.choice_time,
+    )
+
+
+register(
+    PricerSpec(
+        ChooserOption,
+        _chooser_adapter,
+        "chooser",
+        kernel_params=_chooser_kernel_params,
+    )
+)
+
+
+def _asset_or_nothing_adapter(
+    inst: Instrument, model: Model, market: MarketEnvironment
+) -> PriceFn:
+    aon = cast(AssetOrNothingOption, inst)
+    k, is_call = aon.strike, aon.is_call
+    q = market.dividend_yield
+
+    def f(s: float, sigma: float, t: float, r: float) -> float:
+        return float(asset_or_nothing_price(s, k, t, r, q, sigma, is_call))
+
+    return f
+
+
+def _asset_or_nothing_kernel_params(inst: Instrument) -> KernelParams:
+    aon = cast(AssetOrNothingOption, inst)
+    return KernelParams(
+        option_type=ASSET_OR_NOTHING,
+        strike=aon.strike,
+        is_call=aon.is_call,
+    )
+
+
+register(
+    PricerSpec(
+        AssetOrNothingOption,
+        _asset_or_nothing_adapter,
+        "asset-or-nothing",
+        kernel_params=_asset_or_nothing_kernel_params,
+    )
+)
+
+
+def _power_adapter(
+    inst: Instrument, model: Model, market: MarketEnvironment
+) -> PriceFn:
+    po = cast(PowerOption, inst)
+    k, is_call, n = po.strike, po.is_call, po.power
+    q = market.dividend_yield
+
+    def f(s: float, sigma: float, t: float, r: float) -> float:
+        return float(power_option_price(s, k, t, r, q, sigma, is_call, n))
+
+    return f
+
+
+def _power_kernel_params(inst: Instrument) -> KernelParams:
+    po = cast(PowerOption, inst)
+    return KernelParams(
+        option_type=POWER,
+        strike=po.strike,
+        is_call=po.is_call,
+        extra1=po.power,
+    )
+
+
+register(
+    PricerSpec(
+        PowerOption,
+        _power_adapter,
+        "power",
+        kernel_params=_power_kernel_params,
+    )
+)
+
+
+def _gap_adapter(
+    inst: Instrument, model: Model, market: MarketEnvironment
+) -> PriceFn:
+    go = cast(GapOption, inst)
+    k1, k2, is_call = go.strike, go.trigger, go.is_call
+    q = market.dividend_yield
+
+    def f(s: float, sigma: float, t: float, r: float) -> float:
+        return float(gap_option_price(s, k1, k2, t, r, q, sigma, is_call))
+
+    return f
+
+
+def _gap_kernel_params(inst: Instrument) -> KernelParams:
+    go = cast(GapOption, inst)
+    return KernelParams(
+        option_type=GAP,
+        strike=go.strike,
+        is_call=go.is_call,
+        extra1=go.trigger,
+    )
+
+
+register(
+    PricerSpec(
+        GapOption,
+        _gap_adapter,
+        "gap",
+        kernel_params=_gap_kernel_params,
+    )
 )

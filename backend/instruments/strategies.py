@@ -9,7 +9,7 @@ Strategies provide:
 - Input validation (strike ordering, etc.)
 - CompositePayoff for pricing engines
 
-All strategies are EUROPEAN exercise only.
+All strategies are IMMUTABLE and EUROPEAN exercise only.
 
 Author: Thomas Vaudescal
 Created: 2026
@@ -17,7 +17,9 @@ Created: 2026
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Self
 
 import numpy as np
 
@@ -34,7 +36,7 @@ from backend.instruments.payoffs import (
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StrategyLeg:
     """
     Single leg of a multi-leg strategy.
@@ -90,7 +92,7 @@ class StrategyLeg:
 
 class OptionStrategy(Instrument):
     """
-    Base class for multi-leg option strategies.
+    Immutable base class for multi-leg option strategies.
 
     Provides semantic validation while exposing a CompositePayoff
     to the pricing engine.
@@ -98,43 +100,54 @@ class OptionStrategy(Instrument):
     All strategies are European exercise only.
     """
 
-    _legs: list[StrategyLeg]
-    _maturity: float
+    __slots__ = ("_legs", "_maturity", "_payoff")
 
-    def __init__(self, legs: list[StrategyLeg], maturity: float) -> None:
+    _legs: tuple[StrategyLeg, ...]
+    _maturity: float
+    _payoff: CompositePayoff
+
+    def __init__(self, legs: Sequence[StrategyLeg], maturity: float) -> None:
         """
         Initialize strategy.
 
         Parameters
         ----------
-        legs : List[StrategyLeg]
-            List of strategy legs
+        legs : Sequence[StrategyLeg]
+            Sequence of strategy legs
         maturity : float
             Time to expiration in years
         """
         if maturity <= 0:
             raise ValueError(f"Maturity must be positive, got {maturity}")
-        if not legs:
+        legs_tuple = tuple(legs)
+        if not legs_tuple:
             raise ValueError("Strategy requires at least one leg")
 
-        self._legs = legs
-        self._maturity = maturity
+        object.__setattr__(self, "_legs", legs_tuple)
+        object.__setattr__(self, "_maturity", maturity)
         self._validate()
+        weighted_legs = [(leg.quantity, leg.payoff) for leg in legs_tuple]
+        object.__setattr__(self, "_payoff", CompositePayoff(weighted_legs))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"{type(self).__name__} is immutable")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(f"{type(self).__name__} is immutable")
 
     def _validate(self) -> None:
         """Override in subclasses for strategy-specific validation."""
         pass
 
     @property
-    def legs(self) -> list[StrategyLeg]:
-        """Strategy legs (read-only)."""
-        return list(self._legs)
+    def legs(self) -> tuple[StrategyLeg, ...]:
+        """Immutable tuple of strategy legs."""
+        return self._legs
 
     @property
     def payoff(self) -> Payoff:
         """Combined payoff for all legs."""
-        weighted_legs = [(leg.quantity, leg.payoff) for leg in self._legs]
-        return CompositePayoff(weighted_legs)
+        return self._payoff
 
     @property
     def exercise_style(self) -> ExerciseStyle:
@@ -150,6 +163,22 @@ class OptionStrategy(Instrument):
     def net_contracts(self) -> int:
         """Net number of contracts (positive = net long, negative = net short)."""
         return sum(leg.quantity for leg in self._legs)
+
+    def with_maturity(self, new_maturity: float) -> Self:
+        """Return a copy of this strategy with updated maturity."""
+        return type(self)(self._legs, new_maturity)  # type: ignore[call-arg]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, OptionStrategy):
+            return NotImplemented
+        return (
+            self._legs == other._legs
+            and self._maturity == other._maturity
+            and self.exercise_style == other.exercise_style
+        )
+
+    def __hash__(self) -> int:
+        return hash((self._legs, self._maturity, self.exercise_style))
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(legs={len(self._legs)}, T={self._maturity})"
@@ -181,20 +210,29 @@ class Straddle(OptionStrategy):
     straddle = Straddle(strike=100, maturity=0.5)
     """
 
+    __slots__ = ("_strike",)
+
     _strike: float
 
     def __init__(self, strike: float, maturity: float, is_long: bool = True) -> None:
-        self._strike = strike
+        object.__setattr__(self, "_strike", strike)
         qty = 1 if is_long else -1
-        legs = [
+        legs = (
             StrategyLeg(strike=strike, is_call=True, quantity=qty),
             StrategyLeg(strike=strike, is_call=False, quantity=qty),
-        ]
+        )
         super().__init__(legs, maturity)
 
     @property
     def strike(self) -> float:
         return self._strike
+
+    def with_maturity(self, new_maturity: float) -> Self:
+        return type(self)(
+            strike=self._strike,
+            maturity=new_maturity,
+            is_long=self._legs[0].is_long,
+        )
 
     def __repr__(self) -> str:
         direction = "Long" if self._legs[0].is_long else "Short"
@@ -223,6 +261,8 @@ class Strangle(OptionStrategy):
     strangle = Strangle(put_strike=95, call_strike=105, maturity=0.5)
     """
 
+    __slots__ = ("_put_strike", "_call_strike")
+
     _put_strike: float
     _call_strike: float
 
@@ -233,13 +273,13 @@ class Strangle(OptionStrategy):
         maturity: float,
         is_long: bool = True,
     ) -> None:
-        self._put_strike = put_strike
-        self._call_strike = call_strike
+        object.__setattr__(self, "_put_strike", put_strike)
+        object.__setattr__(self, "_call_strike", call_strike)
         qty = 1 if is_long else -1
-        legs = [
+        legs = (
             StrategyLeg(strike=put_strike, is_call=False, quantity=qty),
             StrategyLeg(strike=call_strike, is_call=True, quantity=qty),
-        ]
+        )
         super().__init__(legs, maturity)
 
     def _validate(self) -> None:
@@ -248,6 +288,14 @@ class Strangle(OptionStrategy):
                 f"Put strike must be less than call strike, "
                 f"got put={self._put_strike}, call={self._call_strike}"
             )
+
+    def with_maturity(self, new_maturity: float) -> Self:
+        return type(self)(
+            put_strike=self._put_strike,
+            call_strike=self._call_strike,
+            maturity=new_maturity,
+            is_long=self._legs[0].is_long,
+        )
 
     def __repr__(self) -> str:
         direction = "Long" if self._legs[0].is_long else "Short"
@@ -287,6 +335,8 @@ class Butterfly(OptionStrategy):
     butterfly = Butterfly(k1=90, k2=100, k3=110, maturity=0.5)
     """
 
+    __slots__ = ("_k1", "_k2", "_k3")
+
     _k1: float
     _k2: float
     _k3: float
@@ -299,12 +349,14 @@ class Butterfly(OptionStrategy):
         maturity: float,
         is_call: bool = True,
     ) -> None:
-        self._k1, self._k2, self._k3 = k1, k2, k3
-        legs = [
+        object.__setattr__(self, "_k1", k1)
+        object.__setattr__(self, "_k2", k2)
+        object.__setattr__(self, "_k3", k3)
+        legs = (
             StrategyLeg(strike=k1, is_call=is_call, quantity=1),
             StrategyLeg(strike=k2, is_call=is_call, quantity=-2),
             StrategyLeg(strike=k3, is_call=is_call, quantity=1),
-        ]
+        )
         super().__init__(legs, maturity)
 
     def _validate(self) -> None:
@@ -333,6 +385,15 @@ class Butterfly(OptionStrategy):
     @property
     def upper_strike(self) -> float:
         return self._k3
+
+    def with_maturity(self, new_maturity: float) -> Self:
+        return type(self)(
+            k1=self._k1,
+            k2=self._k2,
+            k3=self._k3,
+            maturity=new_maturity,
+            is_call=self._legs[0].is_call,
+        )
 
     def __repr__(self) -> str:
         opt_type = "Call" if self._legs[0].is_call else "Put"
@@ -374,6 +435,8 @@ class IronCondor(OptionStrategy):
     ic = IronCondor(k1=85, k2=95, k3=105, k4=115, maturity=0.5)
     """
 
+    __slots__ = ("_k1", "_k2", "_k3", "_k4")
+
     _k1: float
     _k2: float
     _k3: float
@@ -387,13 +450,16 @@ class IronCondor(OptionStrategy):
         k4: float,
         maturity: float,
     ) -> None:
-        self._k1, self._k2, self._k3, self._k4 = k1, k2, k3, k4
-        legs = [
+        object.__setattr__(self, "_k1", k1)
+        object.__setattr__(self, "_k2", k2)
+        object.__setattr__(self, "_k3", k3)
+        object.__setattr__(self, "_k4", k4)
+        legs = (
             StrategyLeg(strike=k1, is_call=False, quantity=1),  # Long put (wing)
             StrategyLeg(strike=k2, is_call=False, quantity=-1),  # Short put
             StrategyLeg(strike=k3, is_call=True, quantity=-1),  # Short call
             StrategyLeg(strike=k4, is_call=True, quantity=1),  # Long call (wing)
-        ]
+        )
         super().__init__(legs, maturity)
 
     def _validate(self) -> None:
@@ -412,6 +478,15 @@ class IronCondor(OptionStrategy):
     def call_spread_strikes(self) -> tuple[float, float]:
         """(short call strike, long call strike)"""
         return (self._k3, self._k4)
+
+    def with_maturity(self, new_maturity: float) -> Self:
+        return type(self)(
+            k1=self._k1,
+            k2=self._k2,
+            k3=self._k3,
+            k4=self._k4,
+            maturity=new_maturity,
+        )
 
     def __repr__(self) -> str:
         return (
@@ -449,18 +524,22 @@ class IronButterfly(OptionStrategy):
     ib = IronButterfly(k1=90, k2=100, k3=110, maturity=0.5)
     """
 
+    __slots__ = ("_k1", "_k2", "_k3")
+
     _k1: float
     _k2: float
     _k3: float
 
     def __init__(self, k1: float, k2: float, k3: float, maturity: float) -> None:
-        self._k1, self._k2, self._k3 = k1, k2, k3
-        legs = [
+        object.__setattr__(self, "_k1", k1)
+        object.__setattr__(self, "_k2", k2)
+        object.__setattr__(self, "_k3", k3)
+        legs = (
             StrategyLeg(strike=k1, is_call=False, quantity=1),  # Long put (wing)
             StrategyLeg(strike=k2, is_call=False, quantity=-1),  # Short put (body)
             StrategyLeg(strike=k2, is_call=True, quantity=-1),  # Short call (body)
             StrategyLeg(strike=k3, is_call=True, quantity=1),  # Long call (wing)
-        ]
+        )
         super().__init__(legs, maturity)
 
     def _validate(self) -> None:
@@ -469,6 +548,14 @@ class IronButterfly(OptionStrategy):
                 f"Iron Butterfly strikes must satisfy K1 < K2 < K3, "
                 f"got {self._k1}, {self._k2}, {self._k3}"
             )
+
+    def with_maturity(self, new_maturity: float) -> Self:
+        return type(self)(
+            k1=self._k1,
+            k2=self._k2,
+            k3=self._k3,
+            maturity=new_maturity,
+        )
 
     def __repr__(self) -> str:
         return (
@@ -497,15 +584,18 @@ class CallSpread(OptionStrategy):
     spread = CallSpread(k_long=95, k_short=105, maturity=0.5)
     """
 
+    __slots__ = ("_k_long", "_k_short")
+
     _k_long: float
     _k_short: float
 
     def __init__(self, k_long: float, k_short: float, maturity: float) -> None:
-        self._k_long, self._k_short = k_long, k_short
-        legs = [
+        object.__setattr__(self, "_k_long", k_long)
+        object.__setattr__(self, "_k_short", k_short)
+        legs = (
             StrategyLeg(strike=k_long, is_call=True, quantity=1),
             StrategyLeg(strike=k_short, is_call=True, quantity=-1),
-        ]
+        )
         super().__init__(legs, maturity)
 
     def _validate(self) -> None:
@@ -519,6 +609,13 @@ class CallSpread(OptionStrategy):
     def max_profit(self) -> float:
         """Maximum profit (at expiry if S > K_short)."""
         return self._k_short - self._k_long
+
+    def with_maturity(self, new_maturity: float) -> Self:
+        return type(self)(
+            k_long=self._k_long,
+            k_short=self._k_short,
+            maturity=new_maturity,
+        )
 
     def __repr__(self) -> str:
         return f"BullCallSpread(K_long={self._k_long}, K_short={self._k_short}, T={self._maturity})"
@@ -544,15 +641,18 @@ class PutSpread(OptionStrategy):
     spread = PutSpread(k_long=105, k_short=95, maturity=0.5)
     """
 
+    __slots__ = ("_k_long", "_k_short")
+
     _k_long: float
     _k_short: float
 
     def __init__(self, k_long: float, k_short: float, maturity: float) -> None:
-        self._k_long, self._k_short = k_long, k_short
-        legs = [
+        object.__setattr__(self, "_k_long", k_long)
+        object.__setattr__(self, "_k_short", k_short)
+        legs = (
             StrategyLeg(strike=k_long, is_call=False, quantity=1),
             StrategyLeg(strike=k_short, is_call=False, quantity=-1),
-        ]
+        )
         super().__init__(legs, maturity)
 
     def _validate(self) -> None:
@@ -566,6 +666,13 @@ class PutSpread(OptionStrategy):
     def max_profit(self) -> float:
         """Maximum profit (at expiry if S < K_short)."""
         return self._k_long - self._k_short
+
+    def with_maturity(self, new_maturity: float) -> Self:
+        return type(self)(
+            k_long=self._k_long,
+            k_short=self._k_short,
+            maturity=new_maturity,
+        )
 
     def __repr__(self) -> str:
         return f"BearPutSpread(K_long={self._k_long}, K_short={self._k_short}, T={self._maturity})"

@@ -5,9 +5,11 @@ low-point-forward).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 
-from backend.core.interfaces import Payoff
+from backend.core.interfaces import PathPayoff
 from backend.instruments.payoffs._internals import _validate_path_array
 from backend.math_kernels.payoff_kernels import (
     asian_arithmetic_payoff_batch,
@@ -19,7 +21,8 @@ from backend.math_kernels.payoff_kernels import (
 )
 
 
-class AsianCallPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class AsianCallPayoff(PathPayoff):
     """
     Asian call payoff: max(avg(S) - K, 0).
 
@@ -37,31 +40,22 @@ class AsianCallPayoff(Payoff):
     asian_call(path)  # array([5.0])
     """
 
-    _strike: float
+    strike: float
 
-    def __init__(self, strike: float) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        self._strike = strike
-
-    @property
-    def strike(self) -> float:
-        """Strike price."""
-        return self._strike
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return True
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
 
     def __call__(self, path: np.ndarray) -> np.ndarray:
         path_arr = _validate_path_array(path)
-        return asian_arithmetic_payoff_batch(path_arr, self._strike, True)
+        return asian_arithmetic_payoff_batch(path_arr, self.strike, True)
 
     def __repr__(self) -> str:
-        return f"AsianCallPayoff(strike={self._strike})"
+        return f"AsianCallPayoff(strike={self.strike})"
 
 
-class AsianPutPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class AsianPutPayoff(PathPayoff):
     """
     Asian put payoff: max(K - avg(S), 0).
 
@@ -79,31 +73,22 @@ class AsianPutPayoff(Payoff):
     asian_put(path)  # array([5.0])
     """
 
-    _strike: float
+    strike: float
 
-    def __init__(self, strike: float) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        self._strike = strike
-
-    @property
-    def strike(self) -> float:
-        """Strike price."""
-        return self._strike
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return True
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
 
     def __call__(self, path: np.ndarray) -> np.ndarray:
         path_arr = _validate_path_array(path)
-        return asian_arithmetic_payoff_batch(path_arr, self._strike, False)
+        return asian_arithmetic_payoff_batch(path_arr, self.strike, False)
 
     def __repr__(self) -> str:
-        return f"AsianPutPayoff(strike={self._strike})"
+        return f"AsianPutPayoff(strike={self.strike})"
 
 
-class BarrierUpOutCallPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class BarrierUpOutCallPayoff(PathPayoff):
     """
     Up-and-out call payoff: knocked out if S >= barrier.
 
@@ -124,42 +109,27 @@ class BarrierUpOutCallPayoff(Payoff):
     barrier_call(path)  # array([10.0])  # max(110-100, 0)
     """
 
-    _strike: float
-    _barrier: float
+    strike: float
+    barrier: float
 
-    def __init__(self, strike: float, barrier: float) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        if barrier <= strike:
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
+        if self.barrier <= self.strike:
             raise ValueError(
-                f"Barrier must be above strike for up-out call, got barrier={barrier}, strike={strike}"
+                f"Barrier must be above strike for up-out call, got barrier={self.barrier}, strike={self.strike}"
             )
-        self._strike = strike
-        self._barrier = barrier
-
-    @property
-    def strike(self) -> float:
-        """Strike price."""
-        return self._strike
-
-    @property
-    def barrier(self) -> float:
-        """Barrier level."""
-        return self._barrier
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return True
 
     def __call__(self, path: np.ndarray) -> np.ndarray:
         path_arr = _validate_path_array(path)
-        return barrier_up_out_call_payoff_batch(path_arr, self._strike, self._barrier)
+        return barrier_up_out_call_payoff_batch(path_arr, self.strike, self.barrier)
 
     def __repr__(self) -> str:
-        return f"BarrierUpOutCallPayoff(strike={self._strike}, barrier={self._barrier})"
+        return f"BarrierUpOutCallPayoff(strike={self.strike}, barrier={self.barrier})"
 
 
-class BarrierDownOutPutPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class BarrierDownOutPutPayoff(PathPayoff):
     """
     Down-and-out put payoff: knocked out if S <= barrier.
 
@@ -180,44 +150,29 @@ class BarrierDownOutPutPayoff(Payoff):
     barrier_put(path)  # array([10.0])  # max(100-90, 0)
     """
 
-    _strike: float
-    _barrier: float
+    strike: float
+    barrier: float
 
-    def __init__(self, strike: float, barrier: float) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        if barrier >= strike:
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
+        if self.barrier >= self.strike:
             raise ValueError(
-                f"Barrier must be below strike for down-out put, got barrier={barrier}, strike={strike}"
+                f"Barrier must be below strike for down-out put, got barrier={self.barrier}, strike={self.strike}"
             )
-        self._strike = strike
-        self._barrier = barrier
-
-    @property
-    def strike(self) -> float:
-        """Strike price."""
-        return self._strike
-
-    @property
-    def barrier(self) -> float:
-        """Barrier level."""
-        return self._barrier
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return True
 
     def __call__(self, path: np.ndarray) -> np.ndarray:
         path_arr = _validate_path_array(path)
-        return barrier_down_out_put_payoff_batch(path_arr, self._strike, self._barrier)
+        return barrier_down_out_put_payoff_batch(path_arr, self.strike, self.barrier)
 
     def __repr__(self) -> str:
         return (
-            f"BarrierDownOutPutPayoff(strike={self._strike}, barrier={self._barrier})"
+            f"BarrierDownOutPutPayoff(strike={self.strike}, barrier={self.barrier})"
         )
 
 
-class LookbackFloatingCallPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class LookbackFloatingCallPayoff(PathPayoff):
     """
     Lookback call payoff (floating strike): S_T - min(S_t).
 
@@ -230,10 +185,6 @@ class LookbackFloatingCallPayoff(Payoff):
     lookback_call(path)  # array([20.0])  # 110 - 90
     """
 
-    @property
-    def is_path_dependent(self) -> bool:
-        return True
-
     def __call__(self, path: np.ndarray) -> np.ndarray:
         path_arr = _validate_path_array(path)
         return lookback_floating_payoff_batch(path_arr, True)
@@ -242,7 +193,8 @@ class LookbackFloatingCallPayoff(Payoff):
         return "LookbackFloatingCallPayoff()"
 
 
-class LookbackFloatingPutPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class LookbackFloatingPutPayoff(PathPayoff):
     """
     Lookback put payoff (floating strike): max(S_t) - S_T.
 
@@ -255,10 +207,6 @@ class LookbackFloatingPutPayoff(Payoff):
     lookback_put(path)  # array([20.0])  # 110 - 90
     """
 
-    @property
-    def is_path_dependent(self) -> bool:
-        return True
-
     def __call__(self, path: np.ndarray) -> np.ndarray:
         path_arr = _validate_path_array(path)
         return lookback_floating_payoff_batch(path_arr, False)
@@ -267,7 +215,8 @@ class LookbackFloatingPutPayoff(Payoff):
         return "LookbackFloatingPutPayoff()"
 
 
-class LookbackDiscountedCallPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class LookbackDiscountedCallPayoff(PathPayoff):
     """
     Lookback call payoff with S0/K_float discount (Globe Trotter Discounted).
 
@@ -283,10 +232,6 @@ class LookbackDiscountedCallPayoff(Payoff):
     payoff(path)  # (110-80) * (100/80) = 37.5
     """
 
-    @property
-    def is_path_dependent(self) -> bool:
-        return True
-
     def __call__(self, path: np.ndarray) -> np.ndarray:
         path_arr = _validate_path_array(path)
         return lookback_discounted_call_payoff_batch(path_arr)
@@ -295,7 +240,8 @@ class LookbackDiscountedCallPayoff(Payoff):
         return "LookbackDiscountedCallPayoff()"
 
 
-class LowPointForwardPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class LowPointForwardPayoff(PathPayoff):
     """
     Low-point forward payoff (MALP family).
 
@@ -310,10 +256,6 @@ class LowPointForwardPayoff(Payoff):
     path = np.array([[100, 80, 110]])  # min=80, S_T=110, S_0=100
     payoff(path)  # 100 * (110/80 - 1) = 37.5
     """
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return True
 
     def __call__(self, path: np.ndarray) -> np.ndarray:
         path_arr = _validate_path_array(path)

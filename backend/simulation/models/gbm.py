@@ -25,6 +25,11 @@ from typing import Any
 import numpy as np
 from numba import njit, prange
 
+from backend.rust_accel import f64 as _f64
+from backend.rust_accel import check_rng as _check_rng
+from backend.rust_accel import kernels as _rust_kernels
+from backend.rust_accel import rust_seed as _rust_seed
+
 from backend.simulation.base import BaseSimulator, SimulationResult
 
 # =============================================================================
@@ -163,11 +168,15 @@ class GBMSimulator(BaseSimulator):
     print(f"Terminal mean: ${result.terminal_mean:.2f}")
     """
 
-    def __init__(self, sigma: float, antithetic: bool = True) -> None:
+    def __init__(
+        self, sigma: float, antithetic: bool = True, rng: str = "numpy"
+    ) -> None:
         super().__init__()
         self._model_name = "Geometric Brownian Motion"
         self._sigma = sigma
         self._antithetic = antithetic
+        # "rust": in-kernel parallel RNG (fast, different stream). See backend.rust_accel.
+        self._rng = _check_rng(rng)
 
         if sigma <= 0:
             raise ValueError(f"Volatility sigma must be positive, got {sigma}")
@@ -235,12 +244,35 @@ class GBMSimulator(BaseSimulator):
                 )
                 n_paths = adjusted_paths
 
-        rng = np.random.default_rng(seed)
-        z = _draw_innovations(rng, n_paths, n_steps, self._antithetic)
-
-        start_time = time.perf_counter()
-
-        paths = _simulate_gbm_paths(s0, mu, self._sigma, t, n_paths, n_steps, z)
+        rs = _rust_kernels()
+        if rs is not None and self._rng == "rust":
+            start_time = time.perf_counter()
+            paths = rs.gbm_paths_rng(
+                float(s0),
+                float(mu),
+                float(self._sigma),
+                float(t),
+                n_paths,
+                n_steps,
+                _rust_seed(seed),
+                self._antithetic,
+            )
+        else:
+            rng = np.random.default_rng(seed)
+            z = _draw_innovations(rng, n_paths, n_steps, self._antithetic)
+            start_time = time.perf_counter()
+            if rs is None:
+                paths = _simulate_gbm_paths(s0, mu, self._sigma, t, n_paths, n_steps, z)
+            else:
+                paths = rs.gbm_paths(
+                    float(s0),
+                    float(mu),
+                    float(self._sigma),
+                    float(t),
+                    n_paths,
+                    n_steps,
+                    _f64(z),
+                )
 
         computation_time = time.perf_counter() - start_time
         time_grid = np.linspace(0, t, n_steps + 1)
@@ -302,6 +334,21 @@ class GBMSimulator(BaseSimulator):
                     UserWarning,
                 )
                 n_paths = adjusted_paths
+
+        rs = _rust_kernels()
+        if rs is not None and self._rng == "rust":
+            return np.asarray(
+                rs.gbm_terminal_rng(
+                    float(s0),
+                    float(mu),
+                    float(self._sigma),
+                    float(t),
+                    n_paths,
+                    _rust_seed(seed),
+                    self._antithetic,
+                ),
+                dtype=np.float64,
+            )
 
         # GBM has an exact log-normal terminal law: the sum of n_steps
         # Gaussian log-increments is one Gaussian log-increment of the same

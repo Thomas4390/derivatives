@@ -32,26 +32,8 @@ def render_guide_section():
         unsafe_allow_html=True,
     )
 
-    # Navigation with visual tabs
-    st.markdown(
-        """
-    <style>
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 8px;
-        background-color: #f0f2f6;
-        padding: 10px;
-        border-radius: 10px;
-    }
-    .stTabs [data-baseweb="tab"] {
-        border-radius: 8px;
-        padding: 10px 20px;
-        font-weight: 500;
-    }
-    </style>
-    """,
-        unsafe_allow_html=True,
-    )
-
+    # The pill tabs come from the app-wide CSS (config/styles.py). A local
+    # <style> here would be global to the page and reshape the main tab bar.
     tabs = st.tabs(
         [
             "Foundation",

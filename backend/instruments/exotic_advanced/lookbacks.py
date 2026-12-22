@@ -8,8 +8,10 @@ Author: Thomas Vaudescal
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field, replace
+from typing import Self
+
 from backend.core.interfaces import Instrument, Payoff
-from backend.instruments._frozen import FrozenInstrument
 from backend.core.result_types import ExerciseStyle
 from backend.instruments.payoffs import AnalyticalOnlyPayoff
 
@@ -25,7 +27,8 @@ __all__ = [
 # =============================================================================
 
 
-class PartialFloatLookbackOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class PartialFloatLookbackOption(Instrument):
     """
     Partial-time floating-strike lookback option (Heynen-Kat 1994c).
 
@@ -56,63 +59,31 @@ class PartialFloatLookbackOption(FrozenInstrument, Instrument):
         Exercise style (default EUROPEAN).
     """
 
-    __slots__ = (
-        "_t1",
-        "_maturity",
-        "_is_call",
-        "_weight",
-        "_exercise",
-        "_payoff",
-    )
+    t1: float
+    maturity: float = field()
+    is_call: bool = True
+    weight: float = 1.0
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        t1: float,
-        maturity: float,
-        is_call: bool = True,
-        weight: float = 1.0,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if not (0 < t1 <= maturity):
-            raise ValueError(f"t1 must satisfy 0 < t1 <= maturity, got {t1}")
-        if weight <= 0:
-            raise ValueError(f"weight (lambda) must be positive, got {weight}")
+    def __post_init__(self) -> None:
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if not (0 < self.t1 <= self.maturity):
+            raise ValueError(f"t1 must satisfy 0 < t1 <= maturity, got {self.t1}")
+        if self.weight <= 0:
+            raise ValueError(f"weight (lambda) must be positive, got {self.weight}")
 
-        object.__setattr__(self, "_t1", t1)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_weight", float(weight))
-        object.__setattr__(self, "_exercise", exercise)
+        object.__setattr__(self, "weight", float(self.weight))
         object.__setattr__(
             self,
             "_payoff",
             AnalyticalOnlyPayoff(
                 "PartialFloatLookbackOption",
                 "partial-time floating lookback uses the Heynen-Kat closed-form",
+                path_dependent=True,
             ),
         )
-
-    @property
-    def t1(self) -> float:
-        """End of the lookback window."""
-        return self._t1
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration T2 in years."""
-        return self._maturity
-
-    @property
-    def is_call(self) -> bool:
-        """True for call, False for put."""
-        return self._is_call
-
-    @property
-    def weight(self) -> float:
-        """Fractional-lookback factor lambda."""
-        return self._weight
 
     @property
     def payoff(self) -> Payoff:
@@ -122,42 +93,26 @@ class PartialFloatLookbackOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        opt = "call" if self._is_call else "put"
+        opt = "call" if self.is_call else "put"
         return f"partial_float_lookback_{opt}"
 
+    def with_maturity(self, new_maturity: float) -> Self:
+        if new_maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {new_maturity}")
+        new_t1 = min(self.t1, new_maturity)
+        return replace(self, t1=new_t1, maturity=new_maturity)
+
     def __repr__(self) -> str:
-        opt_type = "Call" if self._is_call else "Put"
-        wt = f", lambda={self._weight}" if self._weight != 1.0 else ""
+        opt_type = "Call" if self.is_call else "Put"
+        wt = f", lambda={self.weight}" if self.weight != 1.0 else ""
         return (
-            f"PartialFloatLookbackOption({opt_type}, t1={self._t1}, "
-            f"T2={self._maturity}{wt})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, PartialFloatLookbackOption):
-            return NotImplemented
-        return (
-            self._t1 == other._t1
-            and self._maturity == other._maturity
-            and self._is_call == other._is_call
-            and self._weight == other._weight
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._t1,
-                self._maturity,
-                self._is_call,
-                self._weight,
-                self._exercise,
-            )
+            f"PartialFloatLookbackOption({opt_type}, t1={self.t1}, "
+            f"T2={self.maturity}{wt})"
         )
 
 
@@ -166,7 +121,8 @@ class PartialFloatLookbackOption(FrozenInstrument, Instrument):
 # =============================================================================
 
 
-class PartialFixedLookbackOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class PartialFixedLookbackOption(Instrument):
     """
     Partial-time fixed-strike lookback option (Heynen-Kat 1994c).
 
@@ -196,63 +152,30 @@ class PartialFixedLookbackOption(FrozenInstrument, Instrument):
         Exercise style (default EUROPEAN).
     """
 
-    __slots__ = (
-        "_strike",
-        "_t1",
-        "_maturity",
-        "_is_call",
-        "_exercise",
-        "_payoff",
-    )
+    strike: float
+    t1: float
+    maturity: float = field()
+    is_call: bool = True
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike: float,
-        t1: float,
-        maturity: float,
-        is_call: bool = True,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if not (0 < t1 < maturity):
-            raise ValueError(f"t1 must satisfy 0 < t1 < maturity, got {t1}")
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if not (0 < self.t1 < self.maturity):
+            raise ValueError(f"t1 must satisfy 0 < t1 < maturity, got {self.t1}")
 
-        object.__setattr__(self, "_strike", strike)
-        object.__setattr__(self, "_t1", t1)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
             AnalyticalOnlyPayoff(
                 "PartialFixedLookbackOption",
                 "partial-time fixed lookback uses the Heynen-Kat closed-form",
+                path_dependent=True,
             ),
         )
-
-    @property
-    def strike(self) -> float:
-        """Fixed strike price X."""
-        return self._strike
-
-    @property
-    def t1(self) -> float:
-        """Start of the lookback window."""
-        return self._t1
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration T2 in years."""
-        return self._maturity
-
-    @property
-    def is_call(self) -> bool:
-        """True for call, False for put."""
-        return self._is_call
 
     @property
     def payoff(self) -> Payoff:
@@ -262,41 +185,29 @@ class PartialFixedLookbackOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        opt = "call" if self._is_call else "put"
+        opt = "call" if self.is_call else "put"
         return f"partial_fixed_lookback_{opt}"
 
+    def with_maturity(self, new_maturity: float) -> Self:
+        if new_maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {new_maturity}")
+        new_t1 = (
+            self.t1
+            if self.t1 < new_maturity
+            else self.t1 * (new_maturity / self.maturity)
+        )
+        return replace(self, t1=new_t1, maturity=new_maturity)
+
     def __repr__(self) -> str:
-        opt_type = "Call" if self._is_call else "Put"
+        opt_type = "Call" if self.is_call else "Put"
         return (
-            f"PartialFixedLookbackOption({opt_type}, K={self._strike}, "
-            f"t1={self._t1}, T2={self._maturity})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, PartialFixedLookbackOption):
-            return NotImplemented
-        return (
-            self._strike == other._strike
-            and self._t1 == other._t1
-            and self._maturity == other._maturity
-            and self._is_call == other._is_call
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._strike,
-                self._t1,
-                self._maturity,
-                self._is_call,
-                self._exercise,
-            )
+            f"PartialFixedLookbackOption({opt_type}, K={self.strike}, "
+            f"t1={self.t1}, T2={self.maturity})"
         )
 
 
@@ -305,7 +216,8 @@ class PartialFixedLookbackOption(FrozenInstrument, Instrument):
 # =============================================================================
 
 
-class ExtremeSpreadOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class ExtremeSpreadOption(Instrument):
     """
     Extreme-spread (and reverse extreme-spread) option on a single asset.
 
@@ -343,61 +255,28 @@ class ExtremeSpreadOption(FrozenInstrument, Instrument):
     es = ExtremeSpreadOption(t1=0.5, maturity=1.0, is_call=True)
     """
 
-    __slots__ = (
-        "_t1",
-        "_maturity",
-        "_is_call",
-        "_is_reverse",
-        "_exercise",
-        "_payoff",
-    )
+    t1: float
+    maturity: float = field()
+    is_call: bool = True
+    is_reverse: bool = False
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        t1: float,
-        maturity: float,
-        is_call: bool = True,
-        is_reverse: bool = False,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if not (0 < t1 < maturity):
-            raise ValueError(f"t1 must satisfy 0 < t1 < maturity, got {t1}")
+    def __post_init__(self) -> None:
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if not (0 < self.t1 < self.maturity):
+            raise ValueError(f"t1 must satisfy 0 < t1 < maturity, got {self.t1}")
 
-        object.__setattr__(self, "_t1", t1)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_is_reverse", is_reverse)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
             AnalyticalOnlyPayoff(
                 "ExtremeSpreadOption",
                 "extreme-spread option uses the Bermin closed-form",
+                path_dependent=True,
             ),
         )
-
-    @property
-    def t1(self) -> float:
-        """End of the first period / start of the second period."""
-        return self._t1
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration T2 in years."""
-        return self._maturity
-
-    @property
-    def is_call(self) -> bool:
-        """True for call, False for put."""
-        return self._is_call
-
-    @property
-    def is_reverse(self) -> bool:
-        """True for the reverse extreme-spread variant."""
-        return self._is_reverse
 
     @property
     def payoff(self) -> Payoff:
@@ -407,40 +286,28 @@ class ExtremeSpreadOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        opt = "call" if self._is_call else "put"
-        kind = "reverse_extreme_spread" if self._is_reverse else "extreme_spread"
+        opt = "call" if self.is_call else "put"
+        kind = "reverse_extreme_spread" if self.is_reverse else "extreme_spread"
         return f"{kind}_{opt}"
 
+    def with_maturity(self, new_maturity: float) -> Self:
+        if new_maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {new_maturity}")
+        new_t1 = (
+            self.t1
+            if self.t1 < new_maturity
+            else self.t1 * (new_maturity / self.maturity)
+        )
+        return replace(self, t1=new_t1, maturity=new_maturity)
+
     def __repr__(self) -> str:
-        opt_type = "Call" if self._is_call else "Put"
-        kind = "Reverse" if self._is_reverse else ""
+        opt_type = "Call" if self.is_call else "Put"
+        kind = "Reverse" if self.is_reverse else ""
         return (
-            f"ExtremeSpreadOption({kind}{opt_type}, t1={self._t1}, T2={self._maturity})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, ExtremeSpreadOption):
-            return NotImplemented
-        return (
-            self._t1 == other._t1
-            and self._maturity == other._maturity
-            and self._is_call == other._is_call
-            and self._is_reverse == other._is_reverse
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._t1,
-                self._maturity,
-                self._is_call,
-                self._is_reverse,
-                self._exercise,
-            )
+            f"ExtremeSpreadOption({kind}{opt_type}, t1={self.t1}, T2={self.maturity})"
         )

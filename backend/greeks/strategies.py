@@ -6,16 +6,17 @@ Strategy Pattern for pluggable Greeks computation methods.
 
 Each strategy encapsulates a specific numerical technique:
 - AnalyticGreeksStrategy: Closed-form BS Greeks (GBM + VanillaOption only)
-- NumericalGreeksStrategy: Bump-and-reprice finite difference
+- EngineGreeksStrategy: Engine-provided ``greeks()`` (``GreeksCapable``)
+- AADGreeksStrategy: Algorithmic adjoint differentiation via JAX
 - NumericalGreeksStrategy: Bump-and-reprice (universal fallback for any Priceable)
 
 Usage::
 
     calc = GreeksCalculator()
     # Auto-select best method
-    result = calc.calculate(instrument, model, market)
+    result = calc.calculate(engine, instrument, model, market)
     # Force specific method
-    result = calc.calculate(instrument, model, market, method="aad")
+    result = calc.calculate(engine, instrument, model, market, method="aad")
 
 Author: Thomas Vaudescal
 Created: 2026
@@ -23,15 +24,18 @@ Created: 2026
 
 from __future__ import annotations
 
-import logging
 from typing import Protocol
 
-from backend.core.interfaces import Model, Priceable, PricingEngine
+from backend.core.interfaces import GreeksCapable, Model, Priceable, PricingEngine
 from backend.core.market import MarketEnvironment
 from backend.core.result_types import GreeksResult, PricingCapability
-from backend.greeks.numerical import GreeksBumpConfig
+from backend.greeks.numerical import (
+    GreeksBumpConfig,
+    compute_numerical_higher_order_greeks,
+)
+from backend.utils.logging import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # =============================================================================
@@ -44,11 +48,16 @@ class GreeksStrategy(Protocol):
 
     @property
     def name(self) -> str:
-        """Strategy identifier (e.g., 'analytic', 'aad', 'numerical')."""
+        """Strategy identifier (e.g., 'analytic', 'engine', 'aad', 'numerical')."""
         ...
 
-    def can_compute(self, instrument: Priceable, model: Model) -> bool:
-        """Check if this strategy can compute Greeks for this pair."""
+    def can_compute(
+        self,
+        instrument: Priceable,
+        model: Model,
+        engine: PricingEngine | None = None,
+    ) -> bool:
+        """Check if this strategy can compute Greeks for this combination."""
         ...
 
     def compute(
@@ -80,11 +89,18 @@ class AnalyticGreeksStrategy:
     def name(self) -> str:
         return "analytic"
 
-    def can_compute(self, instrument: Priceable, model: Model) -> bool:
+    def can_compute(
+        self,
+        instrument: Priceable,
+        model: Model,
+        engine: PricingEngine | None = None,
+    ) -> bool:
         from backend.instruments.options import VanillaOption
 
         return (
-            isinstance(instrument, VanillaOption) and "sigma" in model.get_parameters()
+            isinstance(instrument, VanillaOption)
+            and PricingCapability.ANALYTICAL in model.supported_engines
+            and "sigma" in model.get_parameters()
         )
 
     def compute(
@@ -144,30 +160,37 @@ class AnalyticGreeksStrategy:
 
 
 class EngineGreeksStrategy:
-    """Use the engine's own greeks() method.
+    """Use the engine's own ``greeks()`` method (``GreeksCapable``).
 
     Applicable to engines that provide their own Greeks implementation,
-    Excludes MC engines (prefer numerical for those).
+    such as ``ExoticAnalyticEngine`` or ``FFTEngine``.
+    Excludes MC and AAD engines (handled by their dedicated strategies).
     """
 
     @property
     def name(self) -> str:
         return "engine"
 
-    def can_compute(self, instrument: Priceable, model: Model) -> bool:
-        # This strategy needs the engine to decide — always return False
-        # from can_compute and use can_compute_with_engine instead.
-        return False
+    def can_compute(
+        self,
+        instrument: Priceable,
+        model: Model,
+        engine: PricingEngine | None = None,
+    ) -> bool:
+        if engine is None:
+            return False
+        return (
+            isinstance(engine, GreeksCapable)
+            and engine.can_price(instrument, model)
+            and engine.capability != PricingCapability.MONTE_CARLO
+            and engine.capability != PricingCapability.AAD
+        )
 
     def can_compute_with_engine(
         self, instrument: Priceable, model: Model, engine: PricingEngine
     ) -> bool:
-        return (
-            hasattr(engine, "greeks")
-            and hasattr(engine, "can_price")
-            and engine.can_price(instrument, model)
-            and engine.capability != PricingCapability.MONTE_CARLO
-        )
+        """Backward-compatible wrapper delegating to ``can_compute``."""
+        return self.can_compute(instrument, model, engine)
 
     def compute(
         self,
@@ -178,7 +201,11 @@ class EngineGreeksStrategy:
         config: GreeksBumpConfig,
         include_higher_order: bool = True,
     ) -> GreeksResult:
-        engine_result = engine.greeks(instrument, model, market)  # type: ignore[attr-defined]
+        if not isinstance(engine, GreeksCapable):
+            raise TypeError(
+                f"{type(engine).__name__} does not implement GreeksCapable"
+            )
+        engine_result = engine.greeks(instrument, model, market)
         price = (
             engine_result.price
             if engine_result.price != 0.0
@@ -215,15 +242,9 @@ class EngineGreeksStrategy:
             )
 
         # Engine only provides first-order — supplement with numerical higher-order
-        from backend.greeks.calculator import GreeksCalculator
-
-        calc = GreeksCalculator(
-            spot_bump=config.spot_bump,
-            vol_bump=config.vol_bump,
-            time_bump_days=config.time_bump_days,
-            rate_bump=config.rate_bump,
+        higher = compute_numerical_higher_order_greeks(
+            engine, instrument, model, market, config
         )
-        higher = calc._numerical_higher_order_greeks(engine, instrument, model, market)
         return GreeksResult(
             price=price,
             delta=engine_result.delta,
@@ -243,6 +264,52 @@ class EngineGreeksStrategy:
 
 
 # =============================================================================
+# AAD Strategy (JAX automatic differentiation)
+# =============================================================================
+
+
+class AADGreeksStrategy:
+    """Algorithmic Adjoint Differentiation via JAX.
+
+    Applicable to any model supported by the AAD engine.
+    High precision for first and second order Greeks.
+    """
+
+    @property
+    def name(self) -> str:
+        return "aad"
+
+    def can_compute(
+        self,
+        instrument: Priceable,
+        model: Model,
+        engine: PricingEngine | None = None,
+    ) -> bool:
+        return PricingCapability.AAD in model.supported_engines
+
+    def compute(
+        self,
+        engine: PricingEngine,
+        instrument: Priceable,
+        model: Model,
+        market: MarketEnvironment,
+        config: GreeksBumpConfig,
+        include_higher_order: bool = True,
+    ) -> GreeksResult:
+        # Need an AAD engine — use passed engine if compatible, otherwise get one
+        if engine.capability != PricingCapability.AAD:
+            from backend.core.registry import EngineRegistry
+
+            engine = EngineRegistry.get_engine(
+                instrument, model, preferred=PricingCapability.AAD
+            )
+
+        return engine.greeks(  # type: ignore[attr-defined]
+            instrument, model, market, compute_higher_order=include_higher_order
+        )
+
+
+# =============================================================================
 # Numerical Strategy (Bump-and-reprice, universal fallback)
 # =============================================================================
 
@@ -250,7 +317,7 @@ class EngineGreeksStrategy:
 class NumericalGreeksStrategy:
     """Finite difference bump-and-reprice Greeks.
 
-    Universal fallback that works with ANY Priceable (vanilla,
+    Universal fallback that works with ANY Priceable (vanilla, exotic,
     structured products) and ANY model/engine combination.
     """
 
@@ -258,7 +325,12 @@ class NumericalGreeksStrategy:
     def name(self) -> str:
         return "numerical"
 
-    def can_compute(self, instrument: Priceable, model: Model) -> bool:
+    def can_compute(
+        self,
+        instrument: Priceable,
+        model: Model,
+        engine: PricingEngine | None = None,
+    ) -> bool:
         # Always available as long as we can price the instrument
         return True
 
@@ -292,16 +364,8 @@ class NumericalGreeksStrategy:
         )
 
         if include_higher_order:
-            from backend.greeks.calculator import GreeksCalculator
-
-            calc = GreeksCalculator(
-                spot_bump=config.spot_bump,
-                vol_bump=config.vol_bump,
-                time_bump_days=config.time_bump_days,
-                rate_bump=config.rate_bump,
-            )
-            higher = calc._numerical_higher_order_greeks(
-                engine, instrument, model, market
+            higher = compute_numerical_higher_order_greeks(
+                engine, instrument, model, market, config
             )
             result = GreeksResult(
                 price=price,
@@ -330,7 +394,7 @@ class NumericalGreeksStrategy:
         market: MarketEnvironment,
     ) -> GreeksResult:
         """Greeks for structured products via their dedicated engine."""
-        from backend.engines.structured_mc_engine import StructuredProductMCEngine
+        from backend.engines.structured import StructuredProductMCEngine
 
         if isinstance(engine, StructuredProductMCEngine):
             return engine.greeks(instrument, model, market)
@@ -345,5 +409,6 @@ class NumericalGreeksStrategy:
 DEFAULT_STRATEGIES: list[GreeksStrategy] = [
     AnalyticGreeksStrategy(),
     EngineGreeksStrategy(),
+    AADGreeksStrategy(),
     NumericalGreeksStrategy(),
 ]

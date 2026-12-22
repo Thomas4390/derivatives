@@ -35,6 +35,7 @@ from backend.engines.exotic_engine import (
 from backend.engines.vectorized_bs import (
     calculate_greeks_vectorized as _calculate_greeks_vectorized_numba,
 )
+from backend.engines.exotic.grid import first_order_greeks_grid
 from backend.greeks.calculator import GreeksCalculator
 from backend.instruments.exotic_advanced import (
     ArithmeticAsianOption,
@@ -519,6 +520,64 @@ def haug_factory_params(position: dict) -> dict:
     }
 
 
+def build_exotic_greeks_instrument(
+    exotic_type: str,
+    strike: float,
+    time_to_expiry: float,
+    is_call: bool,
+    *,
+    barrier: float = 0.0,
+    is_up: bool = True,
+    is_knock_in: bool = False,
+    rebate: float = 0.0,
+    payout: float = 1.0,
+    extra1: float = 0.0,
+    cap: float = 0.0,
+    params: dict | None = None,
+):
+    """Backend instrument of one exotic leg at ``time_to_expiry``.
+
+    The single seam of the Greeks paths (per cell and batched grid): maps
+    ``extra1``/``cap`` to type-specific kwargs, applies ``params`` (they win)
+    and resolves maturity-relative markers (``t1_pct``, ``avg_elapsed_pct``)
+    against ``time_to_expiry``. Factory defaults and validation errors (e.g. a
+    chooser choice time beyond maturity) are the factories' own.
+    """
+    # Map extra1 to type-specific kwargs
+    extra_kwargs = {}
+    if exotic_type == "chooser" and extra1 > 0:
+        extra_kwargs["choice_time"] = extra1
+    elif exotic_type == "power" and extra1 > 0:
+        extra_kwargs["power_n"] = extra1
+    elif exotic_type == "gap" and extra1 > 0:
+        extra_kwargs["gap_trigger"] = extra1
+    elif exotic_type == "powered" and extra1 > 0:
+        extra_kwargs["power_n"] = extra1
+    elif exotic_type == "capped_power":
+        if extra1 > 0:
+            extra_kwargs["power_n"] = extra1
+        if cap > 0:
+            extra_kwargs["cap"] = cap
+    if params:
+        extra_kwargs.update(params)
+        extra_kwargs = _resolve_pct_markers(extra_kwargs, time_to_expiry)
+
+    return _create_exotic_instrument(
+        exotic_type,
+        strike,
+        time_to_expiry,
+        is_call,
+        **{
+            "barrier": barrier,
+            "is_up": is_up,
+            "is_knock_in": is_knock_in,
+            "rebate": rebate,
+            "payout": payout,
+            **extra_kwargs,
+        },
+    )
+
+
 def calculate_exotic_all_greeks(
     spot: float,
     strike: float,
@@ -560,39 +619,19 @@ def calculate_exotic_all_greeks(
     if time_to_expiry <= 0 or volatility <= 0 or spot <= 0:
         return np.zeros(14)
 
-    # Map extra1 to type-specific kwargs
-    extra_kwargs = {}
-    if exotic_type == "chooser" and extra1 > 0:
-        extra_kwargs["choice_time"] = extra1
-    elif exotic_type == "power" and extra1 > 0:
-        extra_kwargs["power_n"] = extra1
-    elif exotic_type == "gap" and extra1 > 0:
-        extra_kwargs["gap_trigger"] = extra1
-    elif exotic_type == "powered" and extra1 > 0:
-        extra_kwargs["power_n"] = extra1
-    elif exotic_type == "capped_power":
-        if extra1 > 0:
-            extra_kwargs["power_n"] = extra1
-        if cap > 0:
-            extra_kwargs["cap"] = cap
-    if params:
-        extra_kwargs.update(params)
-        extra_kwargs = _resolve_pct_markers(extra_kwargs, time_to_expiry)
-
-    # Build backend objects
-    instrument = _create_exotic_instrument(
+    instrument = build_exotic_greeks_instrument(
         exotic_type,
         strike,
         time_to_expiry,
         is_call,
-        **{
-            "barrier": barrier,
-            "is_up": is_up,
-            "is_knock_in": is_knock_in,
-            "rebate": rebate,
-            "payout": payout,
-            **extra_kwargs,
-        },
+        barrier=barrier,
+        is_up=is_up,
+        is_knock_in=is_knock_in,
+        rebate=rebate,
+        payout=payout,
+        extra1=extra1,
+        cap=cap,
+        params=params,
     )
     model = GBMModel(sigma=volatility)
     market = MarketEnvironment(
@@ -660,25 +699,80 @@ def calculate_exotic_greeks_curve(
 ) -> np.ndarray:
     """First-order Greeks of one exotic leg over a spot grid, shape ``(n, 14)``.
 
-    Per-spot loop over :func:`calculate_exotic_all_greeks` with
-    ``include_higher_order=False`` (indices 6-13 stay 0.0 — the same contract
-    as the native kernel branch, whose higher orders are masked by
-    GREEK_AVAILABILITY anyway). This is the registry-priced path the 3D
-    surface tab already uses; it makes the 2D chain agree with it.
+    Indices 6-13 stay 0.0 (the same contract as the native kernel branch,
+    whose higher orders are masked by GREEK_AVAILABILITY anyway). Evaluated in
+    one batch by :func:`calculate_exotic_first_order_grid`, which reproduces
+    the per-spot :func:`calculate_exotic_all_greeks` values (the registry path
+    the 3D surface tab uses) and falls back to that loop for unbatched types.
     """
     spots = np.asarray(spot_range, dtype=np.float64)
     out = np.zeros((len(spots), 14))
     if time_to_expiry <= 0 or volatility <= 0:
         return out
-    for i, spot in enumerate(spots):
-        out[i] = calculate_exotic_all_greeks(
-            float(spot),
+    out[:, :6] = calculate_exotic_first_order_grid(
+        spots,
+        strike,
+        np.array([time_to_expiry]),
+        np.array([volatility]),
+        risk_free_rate,
+        option_type_int,
+        exotic_type,
+        barrier=barrier,
+        is_up=is_up,
+        is_knock_in=is_knock_in,
+        rebate=rebate,
+        payout=payout,
+        extra1=extra1,
+        cap=cap,
+        dividend_yield=dividend_yield,
+        params=params,
+    )[:, 0, :]
+    return out
+
+
+def calculate_exotic_first_order_grid(
+    spot_range: np.ndarray,
+    strike: float,
+    taus: np.ndarray,
+    sigmas: np.ndarray,
+    risk_free_rate: float,
+    option_type_int: int,
+    exotic_type: str,
+    *,
+    barrier: float = 0.0,
+    is_up: bool = True,
+    is_knock_in: bool = False,
+    rebate: float = 0.0,
+    payout: float = 1.0,
+    extra1: float = 0.0,
+    cap: float = 0.0,
+    dividend_yield: float = 0.0,
+    params: dict | None = None,
+) -> np.ndarray:
+    """Greeks 0-5 of one exotic leg over spots x columns, shape ``(n, m, 6)``.
+
+    Column ``j`` has time to expiry ``taus[j]`` and volatility ``sigmas[j]``
+    (a DTE axis varies ``taus``, an IV axis varies ``sigmas``). Cells match
+    ``calculate_exotic_all_greeks(...)[:6]``: zero for spot, maturity or
+    volatility <= 0. One instrument is built per distinct maturity, then
+    :func:`backend.engines.exotic.grid.first_order_greeks_grid` evaluates the
+    grid. Types without a batch path keep the per-cell loop.
+    """
+    spots = np.asarray(spot_range, dtype=np.float64)
+    taus = np.asarray(taus, dtype=np.float64)
+    sigmas = np.asarray(sigmas, dtype=np.float64)
+    out = np.zeros((len(spots), len(taus), 6))
+    cols = np.flatnonzero((taus > 0) & (sigmas > 0))
+    if len(cols) == 0:
+        return out
+    is_call = option_type_int == 1
+    built: dict[float, object] = {}
+    for t in np.unique(taus[cols]):
+        built[float(t)] = build_exotic_greeks_instrument(
+            exotic_type,
             strike,
-            time_to_expiry,
-            risk_free_rate,
-            volatility,
-            option_type_int,
-            exotic_type=exotic_type,
+            float(t),
+            is_call,
             barrier=barrier,
             is_up=is_up,
             is_knock_in=is_knock_in,
@@ -686,10 +780,39 @@ def calculate_exotic_greeks_curve(
             payout=payout,
             extra1=extra1,
             cap=cap,
-            dividend_yield=dividend_yield,
             params=params,
-            include_higher_order=False,
         )
+    grid = first_order_greeks_grid(
+        [built[float(taus[j])] for j in cols],
+        spots,
+        sigmas[cols],
+        risk_free_rate,
+        dividend_yield,
+    )
+    if grid is not None:
+        out[:, cols, :] = grid
+        return out
+    for i, spot in enumerate(spots):
+        for j in cols:
+            out[i, j, :] = calculate_exotic_all_greeks(
+                float(spot),
+                strike,
+                float(taus[j]),
+                risk_free_rate,
+                float(sigmas[j]),
+                option_type_int,
+                exotic_type=exotic_type,
+                barrier=barrier,
+                is_up=is_up,
+                is_knock_in=is_knock_in,
+                rebate=rebate,
+                payout=payout,
+                extra1=extra1,
+                cap=cap,
+                dividend_yield=dividend_yield,
+                params=params,
+                include_higher_order=False,
+            )[:6]
     return out
 
 

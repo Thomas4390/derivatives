@@ -14,7 +14,7 @@ from backend.core.structured_product import (
     ProductComponent,
     StructuredProduct,
 )
-from backend.engines.structured_kernels import (
+from backend.math_kernels.structured import (
     evaluate_rc_paths,
 )
 from backend.instruments.structured.components import (
@@ -56,6 +56,8 @@ class ReverseConvertible(StructuredProduct):
     barrier: float = 0.60
     barrier_monitoring: str = "continuous"
     observation_frequency: str = "quarterly"
+    decrement_mode: str = "none"
+    decrement_rate: float = 0.0
 
     def __post_init__(self) -> None:
         if self.notional_ <= 0:
@@ -118,6 +120,7 @@ class ReverseConvertible(StructuredProduct):
             continuous_monitoring=(self.barrier_monitoring == "continuous"),
             df_terminal=df_terminal,
             s0_reference=s0_reference,
+            maturity_only=(self.barrier_monitoring == "maturity"),
         )
         return {
             "pv": pv,
