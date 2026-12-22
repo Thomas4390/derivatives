@@ -20,7 +20,8 @@ import numpy as np
 import streamlit as st
 
 from backend.core.market import MarketEnvironment
-from backend.engines.structured_mc_engine import StructuredProductMCEngine
+from backend.engines.structured import StructuredProductMCEngine
+from backend.engines.structured.greeks_grid import spot_ladder_greeks
 from backend.instruments.structured.products import (
     Autocallable,
     CapitalProtectedNote,
@@ -372,12 +373,18 @@ def calculate_structured_greeks_3d_dte(
     risk_free_rate: float,
     base_iv: float,
     greek_index: int = 1,
+    dividend_yield: float | None = None,
 ) -> np.ndarray:
     """
     Calculate 3D Greek surface varying spot × DTE for structured products.
 
     Same signature as calculate_portfolio_greeks_3d_dte (called by surface_3d.py).
     Returns 2D array [len(spot_range), len(dte_range)].
+
+    ``dividend_yield`` is accepted because surface_3d.py passes it as a 7th
+    argument. The product keeps the dividend yield it was priced with
+    (``sp_config``). DTE columns that clamp to the same effective maturity
+    (the one-month observation floor) are computed once.
     """
     config = json.loads(sp_config_json)
     product_type = config["product_type"]
@@ -392,8 +399,14 @@ def calculate_structured_greeks_3d_dte(
     greek_name = GREEK_NAMES[greek_index]
     result = np.zeros((len(spot_range), len(dte_range)))
 
+    done: dict[float, np.ndarray] = {}
     for j, dte in enumerate(dte_range):
         iv_decimal = base_iv  # already decimal
+        mat = max(max(dte, 1) / 365.0, 1 / 365.0)
+        eff = _adjust_frequency_for_maturity({**product_params, "maturity": mat})["maturity"]
+        if eff in done:
+            result[:, j] = done[eff]
+            continue
         _, greeks_dict = _compute_combo(
             product_type,
             product_params,
@@ -409,6 +422,7 @@ def calculate_structured_greeks_3d_dte(
             seed,
         )
         result[:, j] = greeks_dict.get(greek_name, np.zeros(len(spot_range)))
+        done[eff] = result[:, j]
 
     return result
 
@@ -420,12 +434,14 @@ def calculate_structured_greeks_3d_iv(
     risk_free_rate: float,
     base_dte: float,
     greek_index: int = 1,
+    dividend_yield: float | None = None,
 ) -> np.ndarray:
     """
     Calculate 3D Greek surface varying spot × IV for structured products.
 
     Same signature as calculate_portfolio_greeks_3d_iv (called by surface_3d.py).
-    Returns 2D array [len(spot_range), len(iv_range)].
+    Returns 2D array [len(spot_range), len(iv_range)]. ``dividend_yield``:
+    see ``calculate_structured_greeks_3d_dte``.
     """
     config = json.loads(sp_config_json)
     product_type = config["product_type"]
@@ -521,71 +537,27 @@ def _compute_spot_greeks(
     h_r: float,
     theta_product,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Compute fair_values, prices, deltas, vegas, rhos, thetas across spot_range."""
-    n_spots = len(spot_range)
-    fair_values = np.zeros(n_spots)
-    prices = np.zeros(n_spots)
-    deltas = np.zeros(n_spots)
-    vegas = np.zeros(n_spots)
-    rhos = np.zeros(n_spots)
-    thetas = np.zeros(n_spots)
+    """Compute fair_values, prices, deltas, vegas, rhos, thetas across spot_range.
 
-    for i, s in enumerate(spot_range):
-        bumped_market = market.with_spot(s)
-        result = engine.price_structured(
-            product, model, bumped_market, s0_reference=s0_ref
-        )
-        fair_values[i] = result.fair_value
-        prices[i] = result.price
-
-        # Numerical delta
-        h = s * DEFAULT_SPOT_BUMP
-        v_up = engine.price_structured(
-            product, model, bumped_market.bump_spot(h), s0_reference=s0_ref
-        ).price
-        v_down = engine.price_structured(
-            product, model, bumped_market.bump_spot(-h), s0_reference=s0_ref
-        ).price
-        deltas[i] = (v_up - v_down) / (2 * h)
-
-        # Vega per spot
-        if model_up is not None and model_down is not None:
-            vegas[i] = (
-                (
-                    engine.price_structured(
-                        product, model_up, bumped_market, s0_reference=s0_ref
-                    ).price
-                    - engine.price_structured(
-                        product, model_down, bumped_market, s0_reference=s0_ref
-                    ).price
-                )
-                / (2 * DEFAULT_VOL_BUMP)
-                / 100
-            )
-        # Rho per spot
-        rhos[i] = (
-            (
-                engine.price_structured(
-                    product, model, bumped_market.bump_rate(h_r), s0_reference=s0_ref
-                ).price
-                - engine.price_structured(
-                    product, model, bumped_market.bump_rate(-h_r), s0_reference=s0_ref
-                ).price
-            )
-            / (2 * h_r)
-            / 100
-        )
-
-        # Theta per spot
-        if theta_product is not None:
-            thetas[i] = (
-                engine.price_structured(
-                    theta_product, model, bumped_market, s0_reference=s0_ref
-                ).price
-                - prices[i]
-            )
-
-    return fair_values, prices, deltas, vegas, rhos, thetas
+    One unit-spot simulation per bump scenario, rescaled to every spot
+    (``backend.engines.structured.greeks_grid``), instead of eight full
+    simulations per spot. Same seed, same bumps, same values to rounding.
+    """
+    g = spot_ladder_greeks(
+        engine,
+        product,
+        model,
+        market,
+        spot_range,
+        s0_ref,
+        model_up,
+        model_down,
+        h_r,
+        theta_product,
+        spot_bump=DEFAULT_SPOT_BUMP,
+        vol_bump=DEFAULT_VOL_BUMP,
+    )
+    return g["fair_value"], g["price"], g["delta"], g["vega"], g["rho"], g["theta"]
 
 
 def _compute_combo(

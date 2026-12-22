@@ -19,12 +19,22 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 if TYPE_CHECKING:
     from backend.core.result_types import StructuredProductPricingComponents
+
+
+class ComponentCategory(Enum):
+    """Valuation bucket of a :class:`ProductComponent` for PV decomposition."""
+
+    BOND_FLOOR = "bond_floor"
+    COUPON = "coupon"
+    OPTION = "option"
+    TRIGGER = "trigger"
 
 
 # =============================================================================
@@ -159,7 +169,10 @@ class EvaluationContext:
     ki_breached: np.ndarray = field(init=False)  # bool (n_paths,)
     coupon_accrued: np.ndarray = field(init=False)  # float (n_paths,)
 
-    # Phase 2 state fields
+    # Component-specific mutable scratchpads (e.g. CMI missed coupon count)
+    component_state: dict[str, np.ndarray] = field(init=False)
+
+    # Phase 2 state fields (kept as backward-compatible alias backed by component_state)
     cmi_unpaid_count: np.ndarray = field(
         init=False
     )  # int (n_paths,) — consecutive missed CMI coupons
@@ -171,6 +184,7 @@ class EvaluationContext:
         self.ki_breached = np.zeros(n_paths, dtype=bool)
         self.coupon_accrued = np.zeros(n_paths, dtype=np.float64)
         self.cmi_unpaid_count = np.zeros(n_paths, dtype=np.int64)
+        self.component_state = {"cmi_unpaid_count": self.cmi_unpaid_count}
 
     @classmethod
     def create(
@@ -200,7 +214,7 @@ class EvaluationContext:
 
     @property
     def n_paths(self) -> int:
-        return self.paths.shape[0]
+        return int(self.paths.shape[0])
 
     @property
     def n_obs(self) -> int:
@@ -208,11 +222,11 @@ class EvaluationContext:
 
     def performance_at(self, obs_idx: int) -> np.ndarray:
         """S(t_obs) / S0 for all paths at observation index obs_idx."""
-        return self.paths[:, self.obs_indices[obs_idx]] / self.s0
+        return np.asarray(self.paths[:, self.obs_indices[obs_idx]] / self.s0)
 
     def terminal_performance(self) -> np.ndarray:
         """S(T) / S0 for all paths."""
-        return self.paths[:, -1] / self.s0
+        return np.asarray(self.paths[:, -1] / self.s0)
 
 
 # =============================================================================
@@ -260,6 +274,11 @@ class ProductComponent(ABC):
     @abstractmethod
     def name(self) -> str:
         """Human-readable component name."""
+
+    @property
+    def category(self) -> ComponentCategory:
+        """PV decomposition bucket (override in bond-floor/coupon/trigger components)."""
+        return ComponentCategory.OPTION
 
     def evaluate_in_context(self, ctx: EvaluationContext) -> np.ndarray:
         """

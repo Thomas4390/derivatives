@@ -109,6 +109,17 @@ IV_BISECTION_DOWN: Final[float] = 0.9
 IV_BISECTION_UP: Final[float] = 1.1
 
 # ---------------------------------------------------------------------------
+# Characteristic-function numerical guards
+# ---------------------------------------------------------------------------
+
+# Real-part clamp applied to the jump-CF exponent before exp(): exp(700) is
+# ~1e304, just under the float64 overflow ceiling. Defensive only — for a
+# real Fourier argument the jump-CF exponent's real part is
+# -0.5·u²·σ_j² ≤ 0, so this branch is effectively unreachable; it guards
+# against pathological complex inputs without altering any valid result.
+CF_EXP_OVERFLOW_GUARD: Final[float] = 700.0
+
+# ---------------------------------------------------------------------------
 # Yield curve defaults
 # ---------------------------------------------------------------------------
 

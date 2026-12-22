@@ -51,7 +51,6 @@ sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(APP_DIR))
 
 import streamlit as st
-
 from components import glossary
 from components.live_progress import run_multi_model_with_live_progress
 from components.sidebar import render_sidebar
@@ -68,10 +67,6 @@ from services import (
     state_manager,
     synthetic_data_service,
 )
-from streamlit_app.simulation.config.styles import (  # type: ignore
-    inject_styles,
-    render_compact_header,
-)
 from tabs import (
     render_comparison,
     render_custom_model,
@@ -82,6 +77,13 @@ from tabs import (
     render_theory,
 )
 from tabs._helpers import render_tab_safe
+
+from streamlit_app.i18n import activate_translation, language_selector, t
+from streamlit_app.i18n.catalog_calibration import CALIBRATION_EN_TO_FR
+from streamlit_app.simulation.config.styles import (  # type: ignore
+    inject_styles,
+    render_compact_header,
+)
 
 # Wrap the framework-free service functions with Streamlit's data cache so
 # successive reruns reuse the same surface/returns/snapshot when arguments are
@@ -260,12 +262,14 @@ def _evaluate_slice_points_cached(
 # ======================================================================
 
 st.set_page_config(
-    page_title="Model Calibration Explorer",
+    page_title=t("Model Calibration Explorer", "Explorateur de calibration de modèles"),
     page_icon="🎯",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 inject_styles()
+language_selector()
+activate_translation(CALIBRATION_EN_TO_FR, source_lang="en")
 state_manager.init_state()
 
 results = state_manager.get("calib_results") or {}

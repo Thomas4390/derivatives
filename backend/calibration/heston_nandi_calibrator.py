@@ -40,8 +40,12 @@ from backend.calibration.base import BaseCalibrator, CalibrationResult
 from backend.calibration.lm_helpers import make_multi_starts
 from backend.calibration.market_data import OptionMarketData
 from backend.calibration.objectives import (
+    HuberObjective,
     ObjectiveStrategy,
     PriceMSEObjective,
+    RelativeMSEObjective,
+    SpreadWeightedObjective,
+    VegaWeightedObjective,
 )
 from backend.calibration.optimizers import (
     CalibrationProblem,
@@ -72,6 +76,8 @@ from backend.engines.aad.calibration.fft import JaxFFTGrids, price_call_strikes_
 from backend.engines.aad.calibration.heston_nandi_cf import heston_nandi_cf_jax
 from backend.engines.fft_engine import FFTEngine
 from backend.models.heston_nandi import HestonNandiGARCHModel
+from backend.rust_accel import f64 as _f64
+from backend.rust_accel import kernels as _rust_kernels
 from backend.utils.constants.calibration import (
     HESTON_NANDI_BOUNDS,
     HESTON_NANDI_PARAM_NAMES,
@@ -281,6 +287,35 @@ def _build_residual_fn(
 # --------------------------------------------------------------------------- #
 
 
+_STATIONARITY_MODES: dict[str, int] = {"off": 0, "soft": 1, "hard": 2}
+
+
+def _rust_hn_objective_spec(
+    objective: ObjectiveStrategy, market_data: OptionMarketData
+) -> tuple[int, float, np.ndarray] | None:
+    """Return ``(objective_kind, obj_param, weights)`` for Rust COS, or ``None``."""
+    n_q = len(market_data.quotes)
+    if isinstance(objective, PriceMSEObjective):
+        return 0, 0.0, np.ones(n_q, dtype=np.float64)
+    if isinstance(objective, VegaWeightedObjective | SpreadWeightedObjective):
+        return 0, 0.0, _f64(objective.precompute_weights(market_data))
+    if isinstance(objective, RelativeMSEObjective):
+        return (2 if objective.use_log else 1), float(objective.eps), np.ones(n_q, dtype=np.float64)
+    if isinstance(objective, HuberObjective):
+        return 3, float(objective.delta), np.ones(n_q, dtype=np.float64)
+    return None
+
+
+def _market_quote_arrays(
+    market_data: OptionMarketData,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    strikes = _f64(market_data.strikes)
+    taus = _f64(market_data.maturities)
+    is_calls = np.asarray([qt.is_call for qt in market_data.quotes], dtype=bool)
+    prices = _f64(market_data.market_prices)
+    return strikes, taus, is_calls, prices
+
+
 class HestonNandiGARCHCalibrator(BaseCalibrator):
     """Heston-Nandi GARCH surface calibrator: LM + JAX Jacobian + multi-start."""
 
@@ -345,6 +380,38 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
     def residuals(
         self, params: np.ndarray, market_data: OptionMarketData
     ) -> np.ndarray:
+        rs = _rust_kernels()
+        if rs is not None and (
+            (obj_spec := _rust_hn_objective_spec(self.objective, market_data))
+            is not None
+        ):
+            obj_kind, obj_param, weights = obj_spec
+            strikes, taus, is_calls, prices = _market_quote_arrays(market_data)
+            bounds_lo = _f64([b[0] for b in self._bounds])
+            bounds_hi = _f64([b[1] for b in self._bounds])
+            theta = _params_to_theta(
+                np.asarray(params, dtype=float), self.stationarity_mode, self._bounds
+            )
+            res, _ = rs.cos_hn_residuals_and_jac(
+                float(market_data.spot),
+                float(market_data.rate),
+                float(market_data.dividend_yield),
+                strikes,
+                taus,
+                is_calls,
+                prices,
+                weights,
+                obj_kind,
+                obj_param,
+                bounds_lo,
+                bounds_hi,
+                _STATIONARITY_MODES[self.stationarity_mode.value],
+                float(penalty_weight(self.stationarity_mode, self.stationarity_weight)),
+                _f64(theta),
+                256,
+                _SPY,
+            )
+            return np.asarray(res, dtype=np.float64)
         compiled = _build_residual_fn(
             market_data,
             self._grids,
@@ -364,15 +431,6 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
 
     def calibrate(self, market_data: OptionMarketData) -> CalibrationResult:
         t_start = time.perf_counter()
-
-        compiled = _build_residual_fn(
-            market_data,
-            self._grids,
-            self.stationarity_weight,
-            self.objective,
-            self.stationarity_mode,
-            self._bounds,
-        )
 
         # --- Initial guess from ATM IV (per-period scale) ---
         _lo = np.array([b[0] for b in self._bounds])
@@ -404,66 +462,144 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
             rng=rng,
         )
 
-        def _residual_np(x: np.ndarray) -> np.ndarray:
-            return np.asarray(compiled.residual(jnp.asarray(x)))
-
-        def _jacobian_np(x: np.ndarray) -> np.ndarray:
-            return np.asarray(compiled.jacobian(jnp.asarray(x)))
-
-        problem = CalibrationProblem(
-            x0=x0_base,
-            bounds_lo=np.full(5, -15.0),
-            bounds_hi=np.full(5, 15.0),
-            param_names=tuple(HESTON_NANDI_PARAM_NAMES),
-            residual_fn=_residual_np,
-            jacobian_fn=_jacobian_np,
-            param_mapper=lambda theta_arr: dict(
-                zip(
-                    HESTON_NANDI_PARAM_NAMES,
-                    _np_theta_to_params(
-                        theta_arr, self.stationarity_mode, self._bounds
-                    ),
-                )
-            ),
+        rs = _rust_kernels()
+        obj_spec = (
+            _rust_hn_objective_spec(self.objective, market_data)
+            if rs is not None
+            and type(self.optimizer).__name__ == "LMJaxStrategy"
+            and not getattr(self.optimizer, "use_bounds", False)
+            and not self.log_iterations
+            and self.iteration_callback is None
+            else None
         )
-
-        best = None
-        lm_infos = []
+        n_quote_residuals = len(market_data.quotes)
         all_iteration_histories: list[tuple] = []
-        for k, x0 in enumerate(starts):
-            iter_logger = (
-                IterationLogger(problem, on_snapshot=self.iteration_callback)
-                if (self.log_iterations or self.iteration_callback)
-                else None
+        if rs is not None and obj_spec is not None:
+            obj_kind, obj_param, weights = obj_spec
+            strikes, taus, is_calls, prices = _market_quote_arrays(market_data)
+            starts_arr = _f64(starts)
+            (
+                best_theta,
+                best_rss,
+                best_nfev,
+                best_start,
+                best_fun,
+                best_jac,
+                per_rss,
+                per_nfev,
+                per_status,
+            ) = rs.cos_calibrate_heston_nandi(
+                float(market_data.spot),
+                float(market_data.rate),
+                float(market_data.dividend_yield),
+                strikes,
+                taus,
+                is_calls,
+                prices,
+                weights,
+                obj_kind,
+                obj_param,
+                _f64(_lo),
+                _f64(_hi),
+                _STATIONARITY_MODES[self.stationarity_mode.value],
+                float(penalty_weight(self.stationarity_mode, self.stationarity_weight)),
+                starts_arr,
+                self.max_nfev,
+                self.ftol,
+                self.xtol,
+                self.gtol,
+                256,
+                _SPY,
             )
-            opt_res = self.optimizer.solve(
-                replace(problem, x0=x0),
-                logger=iter_logger,
-                max_nfev=self.max_nfev,
-            )
-            rss = 2.0 * float(opt_res.objective_value)
-            lm_infos.append(
+            best = {
+                "rss": float(best_rss),
+                "theta": np.asarray(best_theta, dtype=np.float64),
+                "jac": np.asarray(best_jac, dtype=np.float64),
+                "fun": np.asarray(best_fun, dtype=np.float64),
+                "nfev": int(best_nfev),
+                "start_index": int(best_start),
+                "history": (),
+            }
+            lm_infos = [
                 {
                     "start": k,
-                    "rss": rss,
-                    "nfev": opt_res.n_function_evals,
-                    "status": int(getattr(opt_res.raw_result, "status", 1)),
-                    "message": opt_res.message,
+                    "rss": float(per_rss[k]),
+                    "nfev": int(per_nfev[k]),
+                    "status": int(per_status[k]),
+                    "message": "",
                 }
+                for k in range(len(starts))
+            ]
+        else:
+            compiled = _build_residual_fn(
+                market_data,
+                self._grids,
+                self.stationarity_weight,
+                self.objective,
+                self.stationarity_mode,
+                self._bounds,
             )
-            if iter_logger is not None:
-                all_iteration_histories.append(iter_logger.history)
+            n_quote_residuals = compiled.n_quote_residuals
 
-            if best is None or rss < best["rss"]:
-                best = {
-                    "rss": rss,
-                    "theta": opt_res.x_optimal,
-                    "jac": _jacobian_np(opt_res.x_optimal),
-                    "fun": _residual_np(opt_res.x_optimal),
-                    "nfev": opt_res.n_function_evals,
-                    "start_index": k,
-                    "history": iter_logger.history if iter_logger is not None else (),
-                }
+            def _residual_np(x: np.ndarray) -> np.ndarray:
+                return np.asarray(compiled.residual(jnp.asarray(x)))
+
+            def _jacobian_np(x: np.ndarray) -> np.ndarray:
+                return np.asarray(compiled.jacobian(jnp.asarray(x)))
+
+            problem = CalibrationProblem(
+                x0=x0_base,
+                bounds_lo=np.full(5, -15.0),
+                bounds_hi=np.full(5, 15.0),
+                param_names=tuple(HESTON_NANDI_PARAM_NAMES),
+                residual_fn=_residual_np,
+                jacobian_fn=_jacobian_np,
+                param_mapper=lambda theta_arr: dict(
+                    zip(
+                        HESTON_NANDI_PARAM_NAMES,
+                        _np_theta_to_params(
+                            theta_arr, self.stationarity_mode, self._bounds
+                        ),
+                    )
+                ),
+            )
+
+            best = None
+            lm_infos = []
+            for k, x0 in enumerate(starts):
+                iter_logger = (
+                    IterationLogger(problem, on_snapshot=self.iteration_callback)
+                    if (self.log_iterations or self.iteration_callback)
+                    else None
+                )
+                opt_res = self.optimizer.solve(
+                    replace(problem, x0=x0),
+                    logger=iter_logger,
+                    max_nfev=self.max_nfev,
+                )
+                rss = 2.0 * float(opt_res.objective_value)
+                lm_infos.append(
+                    {
+                        "start": k,
+                        "rss": rss,
+                        "nfev": opt_res.n_function_evals,
+                        "status": int(getattr(opt_res.raw_result, "status", 1)),
+                        "message": opt_res.message,
+                    }
+                )
+                if iter_logger is not None:
+                    all_iteration_histories.append(iter_logger.history)
+
+                if best is None or rss < best["rss"]:
+                    best = {
+                        "rss": rss,
+                        "theta": opt_res.x_optimal,
+                        "jac": _jacobian_np(opt_res.x_optimal),
+                        "fun": _residual_np(opt_res.x_optimal),
+                        "nfev": opt_res.n_function_evals,
+                        "start_index": k,
+                        "history": iter_logger.history if iter_logger is not None else (),
+                    }
 
         # --- Build calibrated model ---
         omega, alpha, beta, gamma, h0 = (
@@ -537,8 +673,8 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
 
         if self.compute_uncertainty:
             try:
-                J_u = np.asarray(best["jac"])[: compiled.n_quote_residuals, :]
-                r_q = np.asarray(best["fun"])[: compiled.n_quote_residuals]
+                J_u = np.asarray(best["jac"])[:n_quote_residuals, :]
+                r_q = np.asarray(best["fun"])[:n_quote_residuals]
                 dpdu = _chain_rule_jacobian(
                     best["theta"], self.stationarity_mode, self._bounds
                 )

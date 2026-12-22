@@ -8,8 +8,10 @@ Author: Thomas Vaudescal
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field, replace
+from typing import Self
+
 from backend.core.interfaces import Instrument, Payoff
-from backend.instruments._frozen import FrozenInstrument
 from backend.core.result_types import ExerciseStyle
 from backend.instruments.payoffs import AnalyticalOnlyPayoff
 
@@ -27,7 +29,8 @@ __all__ = [
 # =============================================================================
 
 
-class LogContract(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class LogContract(Instrument):
     """
     Log contract (Neuberger 1994/1996) on a single asset (Haug 4.14).
 
@@ -52,22 +55,17 @@ class LogContract(FrozenInstrument, Instrument):
     lc = LogContract(strike=80.0, maturity=0.25)
     """
 
-    __slots__ = ("_strike", "_maturity", "_exercise", "_payoff")
+    strike: float
+    maturity: float = field()
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike: float,
-        maturity: float,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike <= 0:
-            raise ValueError(f"strike must be positive, got {strike}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"strike must be positive, got {self.strike}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
 
-        object.__setattr__(self, "_strike", strike)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
@@ -78,16 +76,6 @@ class LogContract(FrozenInstrument, Instrument):
         )
 
     @property
-    def strike(self) -> float:
-        """Strike X (= 1 for the log(S) contract)."""
-        return self._strike
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration T -- Instrument interface."""
-        return self._maturity
-
-    @property
     def payoff(self) -> Payoff:
         """An :class:`AnalyticalOnlyPayoff` (closed-form pricing only)."""
         return self._payoff
@@ -95,7 +83,7 @@ class LogContract(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
@@ -103,19 +91,7 @@ class LogContract(FrozenInstrument, Instrument):
         return "log_contract"
 
     def __repr__(self) -> str:
-        return f"LogContract(X={self._strike}, T={self._maturity})"
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, LogContract):
-            return NotImplemented
-        return (
-            self._strike == other._strike
-            and self._maturity == other._maturity
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash((self._strike, self._maturity, self._exercise))
+        return f"LogContract(X={self.strike}, T={self.maturity})"
 
 
 # =============================================================================
@@ -123,7 +99,8 @@ class LogContract(FrozenInstrument, Instrument):
 # =============================================================================
 
 
-class LogOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class LogOption(Instrument):
     """
     Log option (Wilmott 2000) on a single asset (Haug 4.16).
 
@@ -146,22 +123,17 @@ class LogOption(FrozenInstrument, Instrument):
     lo = LogOption(strike=100.0, maturity=0.75)
     """
 
-    __slots__ = ("_strike", "_maturity", "_exercise", "_payoff")
+    strike: float
+    maturity: float = field()
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike: float,
-        maturity: float,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike <= 0:
-            raise ValueError(f"strike must be positive, got {strike}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"strike must be positive, got {self.strike}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
 
-        object.__setattr__(self, "_strike", strike)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
@@ -172,16 +144,6 @@ class LogOption(FrozenInstrument, Instrument):
         )
 
     @property
-    def strike(self) -> float:
-        """Strike X (the option is on the log-return struck at ln(X))."""
-        return self._strike
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration T -- Instrument interface."""
-        return self._maturity
-
-    @property
     def payoff(self) -> Payoff:
         """An :class:`AnalyticalOnlyPayoff` (closed-form pricing only)."""
         return self._payoff
@@ -189,7 +151,7 @@ class LogOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
@@ -197,19 +159,7 @@ class LogOption(FrozenInstrument, Instrument):
         return "log_option"
 
     def __repr__(self) -> str:
-        return f"LogOption(X={self._strike}, T={self._maturity})"
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, LogOption):
-            return NotImplemented
-        return (
-            self._strike == other._strike
-            and self._maturity == other._maturity
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash((self._strike, self._maturity, self._exercise))
+        return f"LogOption(X={self.strike}, T={self.maturity})"
 
 
 # =============================================================================
@@ -217,7 +167,8 @@ class LogOption(FrozenInstrument, Instrument):
 # =============================================================================
 
 
-class TimeSwitchOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class TimeSwitchOption(Instrument):
     """
     Discrete time-switch option (Pechtl 1995) on a single asset (Haug 4.11).
 
@@ -254,83 +205,38 @@ class TimeSwitchOption(FrozenInstrument, Instrument):
     ts = TimeSwitchOption(strike=110.0, accrual=5.0, maturity=1.0, step=1 / 365)
     """
 
-    __slots__ = (
-        "_strike",
-        "_accrual",
-        "_maturity",
-        "_step",
-        "_is_call",
-        "_units_filled",
-        "_exercise",
-        "_payoff",
-    )
+    strike: float
+    accrual: float
+    maturity: float = field()
+    step: float
+    is_call: bool = True
+    units_filled: int = 0
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike: float,
-        accrual: float,
-        maturity: float,
-        step: float,
-        is_call: bool = True,
-        units_filled: int = 0,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike <= 0:
-            raise ValueError(f"strike must be positive, got {strike}")
-        if accrual <= 0:
-            raise ValueError(f"accrual must be positive, got {accrual}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if not (0 < step <= maturity):
-            raise ValueError(f"step must satisfy 0 < step <= maturity, got {step}")
-        if units_filled < 0:
-            raise ValueError(f"units_filled must be >= 0, got {units_filled}")
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"strike must be positive, got {self.strike}")
+        if self.accrual <= 0:
+            raise ValueError(f"accrual must be positive, got {self.accrual}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if not (0 < self.step <= self.maturity):
+            raise ValueError(
+                f"step must satisfy 0 < step <= maturity, got {self.step}"
+            )
+        if self.units_filled < 0:
+            raise ValueError(f"units_filled must be >= 0, got {self.units_filled}")
 
-        object.__setattr__(self, "_strike", strike)
-        object.__setattr__(self, "_accrual", accrual)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_step", step)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_units_filled", units_filled)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
             AnalyticalOnlyPayoff(
                 "TimeSwitchOption",
                 "time-switch uses the Pechtl/Haug 4.24-4.25 digital sum",
+                path_dependent=True,
             ),
         )
-
-    @property
-    def strike(self) -> float:
-        """Strike X."""
-        return self._strike
-
-    @property
-    def accrual(self) -> float:
-        """Accumulated amount per time unit A."""
-        return self._accrual
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration T -- Instrument interface."""
-        return self._maturity
-
-    @property
-    def step(self) -> float:
-        """Monitoring time step Delta t."""
-        return self._step
-
-    @property
-    def is_call(self) -> bool:
-        """True accrues while S > X (call), False while S < X (put)."""
-        return self._is_call
-
-    @property
-    def units_filled(self) -> int:
-        """Past time units already fulfilling the condition (m)."""
-        return self._units_filled
 
     @property
     def payoff(self) -> Payoff:
@@ -340,45 +246,25 @@ class TimeSwitchOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        opt = "call" if self._is_call else "put"
+        opt = "call" if self.is_call else "put"
         return f"time_switch_{opt}"
 
+    def with_maturity(self, new_maturity: float) -> Self:
+        if new_maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {new_maturity}")
+        new_step = min(self.step, new_maturity)
+        return replace(self, maturity=new_maturity, step=new_step)
+
     def __repr__(self) -> str:
-        opt = "Call" if self._is_call else "Put"
+        opt = "Call" if self.is_call else "Put"
         return (
-            f"TimeSwitchOption({opt}, X={self._strike}, A={self._accrual}, "
-            f"T={self._maturity}, dt={self._step}, m={self._units_filled})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, TimeSwitchOption):
-            return NotImplemented
-        return (
-            self._strike == other._strike
-            and self._accrual == other._accrual
-            and self._maturity == other._maturity
-            and self._step == other._step
-            and self._is_call == other._is_call
-            and self._units_filled == other._units_filled
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._strike,
-                self._accrual,
-                self._maturity,
-                self._step,
-                self._is_call,
-                self._units_filled,
-                self._exercise,
-            )
+            f"TimeSwitchOption({opt}, X={self.strike}, A={self.accrual}, "
+            f"T={self.maturity}, dt={self.step}, m={self.units_filled})"
         )
 
 
@@ -387,7 +273,8 @@ class TimeSwitchOption(FrozenInstrument, Instrument):
 # =============================================================================
 
 
-class SupershareOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class SupershareOption(Instrument):
     """
     Supershare option (Hakansson 1976) on a single asset (Haug 4.19.4).
 
@@ -415,29 +302,23 @@ class SupershareOption(FrozenInstrument, Instrument):
     ss = SupershareOption(lower_strike=90.0, upper_strike=110.0, maturity=0.25)
     """
 
-    __slots__ = ("_lower_strike", "_upper_strike", "_maturity", "_exercise", "_payoff")
+    lower_strike: float
+    upper_strike: float
+    maturity: float = field()
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        lower_strike: float,
-        upper_strike: float,
-        maturity: float,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if lower_strike <= 0:
-            raise ValueError(f"lower_strike must be positive, got {lower_strike}")
-        if upper_strike <= lower_strike:
+    def __post_init__(self) -> None:
+        if self.lower_strike <= 0:
+            raise ValueError(f"lower_strike must be positive, got {self.lower_strike}")
+        if self.upper_strike <= self.lower_strike:
             raise ValueError(
                 f"upper_strike must exceed lower_strike, got "
-                f"{upper_strike} <= {lower_strike}"
+                f"{self.upper_strike} <= {self.lower_strike}"
             )
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
 
-        object.__setattr__(self, "_lower_strike", lower_strike)
-        object.__setattr__(self, "_upper_strike", upper_strike)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
@@ -448,21 +329,6 @@ class SupershareOption(FrozenInstrument, Instrument):
         )
 
     @property
-    def lower_strike(self) -> float:
-        """Lower boundary X_L."""
-        return self._lower_strike
-
-    @property
-    def upper_strike(self) -> float:
-        """Upper boundary X_H."""
-        return self._upper_strike
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration T -- Instrument interface."""
-        return self._maturity
-
-    @property
     def payoff(self) -> Payoff:
         """An :class:`AnalyticalOnlyPayoff` (closed-form pricing only)."""
         return self._payoff
@@ -470,7 +336,7 @@ class SupershareOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
@@ -479,28 +345,8 @@ class SupershareOption(FrozenInstrument, Instrument):
 
     def __repr__(self) -> str:
         return (
-            f"SupershareOption(X_L={self._lower_strike}, "
-            f"X_H={self._upper_strike}, T={self._maturity})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, SupershareOption):
-            return NotImplemented
-        return (
-            self._lower_strike == other._lower_strike
-            and self._upper_strike == other._upper_strike
-            and self._maturity == other._maturity
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._lower_strike,
-                self._upper_strike,
-                self._maturity,
-                self._exercise,
-            )
+            f"SupershareOption(X_L={self.lower_strike}, "
+            f"X_H={self.upper_strike}, T={self.maturity})"
         )
 
 
@@ -509,7 +355,8 @@ class SupershareOption(FrozenInstrument, Instrument):
 # =============================================================================
 
 
-class ArithmeticAsianOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class ArithmeticAsianOption(Instrument):
     """
     Arithmetic average-rate (Asian) option (Turnbull-Wakeman 1991, Haug 4.20.2).
 
@@ -545,76 +392,38 @@ class ArithmeticAsianOption(FrozenInstrument, Instrument):
     aa = ArithmeticAsianOption(strike=95.0, maturity=0.25, average_period=0.25)
     """
 
-    __slots__ = (
-        "_strike",
-        "_maturity",
-        "_average_period",
-        "_realized_average",
-        "_is_call",
-        "_exercise",
-        "_payoff",
-    )
+    strike: float
+    maturity: float = field()
+    average_period: float
+    realized_average: float = 0.0
+    is_call: bool = True
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike: float,
-        maturity: float,
-        average_period: float,
-        realized_average: float = 0.0,
-        is_call: bool = True,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike <= 0:
-            raise ValueError(f"strike must be positive, got {strike}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if average_period <= 0:
-            raise ValueError(f"average_period must be positive, got {average_period}")
-        if average_period > maturity and realized_average <= 0:
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"strike must be positive, got {self.strike}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if self.average_period <= 0:
+            raise ValueError(
+                f"average_period must be positive, got {self.average_period}"
+            )
+        if self.average_period > self.maturity and self.realized_average <= 0:
             raise ValueError(
                 "a seasoned option (average_period > maturity) requires "
-                f"realized_average > 0, got {realized_average}"
+                f"realized_average > 0, got {self.realized_average}"
             )
 
-        object.__setattr__(self, "_strike", strike)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_average_period", average_period)
-        object.__setattr__(self, "_realized_average", realized_average)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
             AnalyticalOnlyPayoff(
                 "ArithmeticAsianOption",
                 "arithmetic Asian uses the Turnbull-Wakeman/Haug 4.97-4.98 form",
+                path_dependent=True,
             ),
         )
-
-    @property
-    def strike(self) -> float:
-        """Strike X."""
-        return self._strike
-
-    @property
-    def maturity(self) -> float:
-        """Remaining time to maturity T -- Instrument interface."""
-        return self._maturity
-
-    @property
-    def average_period(self) -> float:
-        """Length of the averaging window T2."""
-        return self._average_period
-
-    @property
-    def realized_average(self) -> float:
-        """Arithmetic average SA realized so far (0 => fresh, use spot)."""
-        return self._realized_average
-
-    @property
-    def is_call(self) -> bool:
-        """True for call, False for put."""
-        return self._is_call
 
     @property
     def payoff(self) -> Payoff:
@@ -624,41 +433,26 @@ class ArithmeticAsianOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        opt = "call" if self._is_call else "put"
+        opt = "call" if self.is_call else "put"
         return f"arithmetic_asian_{opt}"
 
-    def __repr__(self) -> str:
-        opt = "Call" if self._is_call else "Put"
-        return (
-            f"ArithmeticAsianOption({opt}, X={self._strike}, T={self._maturity}, "
-            f"T2={self._average_period}, SA={self._realized_average})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, ArithmeticAsianOption):
-            return NotImplemented
-        return (
-            self._strike == other._strike
-            and self._maturity == other._maturity
-            and self._average_period == other._average_period
-            and self._realized_average == other._realized_average
-            and self._is_call == other._is_call
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._strike,
-                self._maturity,
-                self._average_period,
-                self._realized_average,
-                self._is_call,
-                self._exercise,
+    def with_maturity(self, new_maturity: float) -> Self:
+        if new_maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {new_maturity}")
+        if self.realized_average <= 0 and self.average_period > new_maturity:
+            return replace(
+                self, maturity=new_maturity, average_period=new_maturity
             )
+        return replace(self, maturity=new_maturity)
+
+    def __repr__(self) -> str:
+        opt = "Call" if self.is_call else "Put"
+        return (
+            f"ArithmeticAsianOption({opt}, X={self.strike}, T={self.maturity}, "
+            f"T2={self.average_period}, SA={self.realized_average})"
         )

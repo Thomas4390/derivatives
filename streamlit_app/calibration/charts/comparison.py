@@ -161,7 +161,7 @@ def render_parameter_recovery_bars(
                 x=names,
                 y=errs,
                 marker=dict(color=colors[label]),
-                hovertemplate=f"<b>{label}</b><br>%{{x}}: %{{y:.2f}}%<extra></extra>",
+                hovertemplate=f"%{{y:.2f}}%<extra>{label}</extra>",
             )
         )
     # No in-figure title — the section header above the chart already labels it,
@@ -169,7 +169,7 @@ def render_parameter_recovery_bars(
     # the Pareto / loss overlays use). A log y-axis keeps the small-error bars
     # readable when one parameter (e.g. weakly-identified kappa) recovers an order
     # of magnitude worse than the others.
-    apply_lab_theme(fig, height=440)
+    apply_lab_theme(fig, height=440, hover_title="<b>%{x}</b>")
     fig.update_layout(barmode="group")
     fig.update_xaxes(title="Model Parameter")
     fig.update_yaxes(
@@ -393,6 +393,9 @@ def render_multi_pareto(
     # model, shape = solver" encoding hint that used to live in the title
     # is preserved as an ``st.caption`` rendered by the tab.
     apply_lab_theme(fig, height=440)
+    # One point per run, each at its own time: a unified box would mix runs
+    # that share no x. Each marker keeps its own tooltip.
+    fig.update_layout(hovermode="closest")
     fig.update_xaxes(title="Wall-clock Time (seconds)")
     # Drop the "(log scale, $)"/"(log scale, NLL)" suffix already baked
     # into ``y_title`` — the adaptive helper appends the actual scale.
@@ -481,7 +484,7 @@ def render_multi_overlaid_loss(
     # the duplicate title also kills the layout collision that was happening
     # with the horizontal legend: with ~16 series the legend wraps to 3-4
     # rows that climb back up into the same paper-y band as the title.
-    apply_lab_theme(fig, height=440)
+    apply_lab_theme(fig, height=440, hover_title="<b>iter %{x}</b>")
     fig.update_xaxes(title="Objective Evaluation Count")
     fig.update_yaxes(**y_kwargs)
     return fig

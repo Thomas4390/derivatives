@@ -21,6 +21,9 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+from backend.utils.constants.numerical import CF_EXP_OVERFLOW_GUARD
+from backend.utils.jump import lognormal_jump_compensator_jax
+
 
 def merton_cf_jax(
     u: jax.Array,
@@ -69,7 +72,7 @@ def merton_cf_jax(
     i = 1.0j
 
     # Jump compensator
-    k = jnp.exp(alpha_j + 0.5 * sigma_j**2) - 1.0
+    k = lognormal_jump_compensator_jax(alpha_j, sigma_j)
 
     # Risk-neutral drift (log-return drift)
     drift = r - q - 0.5 * sigma**2 - lam * k
@@ -80,8 +83,8 @@ def merton_cf_jax(
     # Jump CF exponent: clamp real part to avoid overflow
     jump_exp_raw = i * u_c * alpha_j - 0.5 * sigma_j**2 * u_c**2
     jump_exp_clamped = jnp.where(
-        jump_exp_raw.real > 700.0,
-        700.0 + jump_exp_raw.imag * 1.0j,
+        jump_exp_raw.real > CF_EXP_OVERFLOW_GUARD,
+        CF_EXP_OVERFLOW_GUARD + jump_exp_raw.imag * 1.0j,
         jump_exp_raw,
     )
     jump_cf = jnp.exp(jump_exp_clamped)

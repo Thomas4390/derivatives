@@ -14,6 +14,7 @@ Engines are the "How" - numerical methods that bridge:
 Available Engines
 -----------------
 - BSAnalyticEngine: Black-Scholes analytical pricing (GBM only)
+- ExoticAnalyticEngine: Closed-form exotic pricing (barrier, Asian geometric, digital, lookback) under GBM
 - FFTEngine: Carr-Madan FFT pricing (any model with characteristic function)
 - MonteCarloEngine: Monte Carlo simulation (any model with SDE)
 
@@ -44,12 +45,12 @@ Usage
 
 Compatibility Matrix
 --------------------
-                        | Analytical | FFT | Monte Carlo |
-    --------------------|------------|-----|-------------|
-    GBMModel            |     ✓      |  ✓  |      ✓      |
-    HestonModel         |     ✗      |  ✓  |      ✓      |
-    BatesModel          |     ✗      |  ✓  |      ✓      |
-    MertonModel         |     ✗      |  ✓  |      ✓      |
+                        | Analytical | Exotic Analytical | FFT | Monte Carlo |
+    --------------------|------------|-------------------|-----|-------------|
+    GBMModel            |     ✓      |        ✓          |  ✓  |      ✓      |
+    HestonModel         |     ✗      |        ✗          |  ✓  |      ✓      |
+    BatesModel          |     ✗      |        ✗          |  ✓  |      ✓      |
+    MertonModel         |     ✗      |        ✗          |  ✓  |      ✓      |
 
 Author: Thomas Vaudescal
 Created: 2026
@@ -58,6 +59,7 @@ Version: 2.0.0
 
 # Engine classes - import from renamed module files
 from backend.engines.analytic_engine import BSAnalyticEngine
+from backend.engines.exotic import ExoticAnalyticEngine
 from backend.engines.fft_engine import FFTEngine
 
 # Configuration classes from underlying engines
@@ -97,10 +99,13 @@ from backend.engines.vectorized_bs import (
 __all__ = [
     # Analytic engines
     "BSAnalyticEngine",
+    "ExoticAnalyticEngine",
     # Fourier engines
     "FFTEngine",
     # Monte Carlo engines
     "MonteCarloEngine",
+    # AAD engine (lazy-loaded on access so importing backend stays JAX-free)
+    "AADEngine",
     # Configuration
     "FFTConfig",
     "MCConfig",
@@ -127,6 +132,17 @@ __all__ = [
 ]
 
 __version__ = "2.0.0"
+
+
+def __getattr__(name: str):  # noqa: ANN202
+    """Lazily expose ``AADEngine`` without importing JAX on ``import backend``."""
+    if name == "AADEngine":
+        from backend.engines.aad import AADEngine
+
+        globals()["AADEngine"] = AADEngine
+        return AADEngine
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Auto-register engines with the EngineRegistry
 from backend.engines._registration import ensure_registered

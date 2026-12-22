@@ -108,7 +108,7 @@ def powered_price(
     return total
 
 
-@njit(fastmath=True, cache=True)
+@njit(cache=True)
 def capped_power_price(
     S: float,
     X: float,

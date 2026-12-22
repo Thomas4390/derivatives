@@ -1,0 +1,18 @@
+# Runtime dependencies of the 4 Streamlit apps on Community Cloud (Python 3.14).
+# scripts/sync_streamlit_mirror.sh copies this file next to each app.py of the public mirror
+# Thomas4390/derivatives. Floors are the versions locked in uv.lock and tested locally.
+numpy>=2.5.5
+scipy>=1.18.1
+numba>=0.68.1
+streamlit>=1.67.0
+plotly>=7.2.0
+pandas>=3.1.2
+pyarrow>=26.0.1
+jax[cpu]>=0.12.1
+jaxopt>=0.8.5,<0.9
+streamlit-code-editor>=0.1.22
+
+# Rust accelerators: portable abi3 manylinux_2_28 wheels, release assets of the mirror.
+# Rebuild with scripts/build_rust_wheel.sh --wheel and scripts/build_rust_accel.sh --wheel after a version bump.
+replication_kernels @ https://github.com/Thomas4390/derivatives/releases/download/rust-wheels-2026-12-22/replication_kernels-0.8.0-cp311-abi3-manylinux_2_28_x86_64.whl
+derivatives_rs @ https://github.com/Thomas4390/derivatives/releases/download/rust-wheels-2026-12-22/derivatives_rs-0.2.0-cp311-abi3-manylinux_2_28_x86_64.whl

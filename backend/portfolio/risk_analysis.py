@@ -31,6 +31,7 @@ from numba import njit
 if TYPE_CHECKING:
     from backend.portfolio.portfolio import OptionsPortfolio
 
+from backend.portfolio._arrays import positions_to_arrays
 from backend.portfolio.positions import PortfolioPosition, StockPosition
 
 # =============================================================================
@@ -176,28 +177,6 @@ def check_unlimited_risk_arrays(
 # =============================================================================
 
 
-def _positions_to_arrays(
-    positions: list[PortfolioPosition],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Convert position objects to numpy arrays for Numba functions.
-
-    Returns:
-        Tuple of (option_types, position_types, quantities)
-    """
-    n = len(positions)
-    option_types = np.zeros(n, dtype=np.float64)
-    position_types = np.zeros(n, dtype=np.float64)
-    quantities = np.zeros(n, dtype=np.float64)
-
-    for i, pos in enumerate(positions):
-        option_types[i] = 1.0 if pos.is_call else -1.0
-        position_types[i] = 1.0 if pos.is_long else -1.0
-        quantities[i] = abs(pos.quantity)
-
-    return option_types, position_types, quantities
-
-
 def check_unlimited_risk(
     positions: list[PortfolioPosition], stock: StockPosition | None = None
 ) -> tuple[bool, bool]:
@@ -215,7 +194,9 @@ def check_unlimited_risk(
         Tuple of (has_unlimited_profit, has_unlimited_loss)
     """
     # Convert positions to arrays
-    option_types, position_types, quantities = _positions_to_arrays(positions)
+    _, option_types, position_types, quantities, _ = positions_to_arrays(
+        positions, put_code=-1
+    )
 
     # Handle stock
     has_stock = stock is not None
@@ -228,7 +209,7 @@ def check_unlimited_risk(
 
 
 def check_unlimited_risk_from_portfolio(
-    portfolio: "OptionsPortfolio",
+    portfolio: OptionsPortfolio,
 ) -> tuple[bool, bool]:
     """
     Check if portfolio has unlimited profit or loss potential.
@@ -300,7 +281,7 @@ def analyze_portfolio_risk(
 
 
 def analyze_portfolio_risk_from_portfolio(
-    portfolio: "OptionsPortfolio", breakeven_result: Any, expiry_pnl: np.ndarray
+    portfolio: OptionsPortfolio, breakeven_result: Any, expiry_pnl: np.ndarray
 ) -> RiskProfile:
     """
     Perform complete risk analysis on an OptionsPortfolio.

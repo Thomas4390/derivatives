@@ -21,6 +21,8 @@ from numba import njit, prange
 from backend.models.characteristic_functions._heston_core import (
     heston_cf_with_drift,
 )
+from backend.utils.constants.numerical import CF_EXP_OVERFLOW_GUARD
+from backend.utils.jump import lognormal_jump_compensator_njit
 
 
 @njit(cache=True, fastmath=True)
@@ -86,7 +88,7 @@ def bates_characteristic_function(
     i = 1j
 
     # Jump compensator k = E[J - 1]
-    k = np.exp(alpha_j + 0.5 * sigma_j**2) - 1.0
+    k = lognormal_jump_compensator_njit(alpha_j, sigma_j)
 
     # Heston component with drift shifted to absorb the jump compensator.
     heston_part = heston_cf_with_drift(
@@ -97,9 +99,11 @@ def bates_characteristic_function(
     # For lognormal jumps: E[exp(i*u*ln(J))] = exp(i*u*alpha_j - 0.5*u^2*sigma_j^2)
     jump_exponent = i * u * alpha_j - 0.5 * (u**2) * (sigma_j**2)
 
-    # Clamp real part to prevent overflow (exp(700) ≈ 1e304)
-    if jump_exponent.real > 700:
-        jump_exponent = 700 + jump_exponent.imag * 1j
+    # Defensive overflow clamp. For a real Fourier argument the real part is
+    # -0.5*u^2*sigma_j^2 <= 0, so this branch is effectively unreachable; it
+    # only guards against pathological complex inputs (exp(700) ≈ 1e304).
+    if jump_exponent.real > CF_EXP_OVERFLOW_GUARD:
+        jump_exponent = CF_EXP_OVERFLOW_GUARD + jump_exponent.imag * 1j
 
     jump_cf = np.exp(jump_exponent)
     jump_part = np.exp(lam * t * (jump_cf - 1.0))

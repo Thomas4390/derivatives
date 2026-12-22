@@ -236,15 +236,20 @@ CUSTOM_CSS = """
         font-size: 1rem;
     }
 
-    /* ========== Tabs Styling ========== */
-    .stTabs [data-baseweb="tab-list"] {
+    /* ========== Tabs Styling ==========
+       Target the ARIA roles, not the widget library: Streamlit <= 1.53 drew
+       st.tabs with BaseWeb (data-baseweb="tab-list" / "tab"), 1.67 draws them
+       with React Aria, which drops every data-baseweb attribute. role="tablist"
+       and role="tab" exist in both DOMs. */
+    .stTabs [role="tablist"] {
         gap: 0.25rem;
         background: #f1f5f9;
         padding: 0.35rem;
         border-radius: 999px;
     }
 
-    .stTabs [data-baseweb="tab"] {
+    .stTabs [role="tab"] {
+        height: auto;
         padding: 0.65rem 1.35rem;
         border-radius: 999px;
         font-weight: 500;
@@ -254,21 +259,31 @@ CUSTOM_CSS = """
         transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
     }
 
-    .stTabs [aria-selected="true"] {
+    .stTabs [role="tab"][aria-selected="true"] {
         background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%) !important;
         color: #ffffff !important;
         box-shadow: 0 2px 8px rgba(13, 148, 136, 0.25);
+    }
+
+    /* React Aria draws the active underline inside the tab: push it down
+       by the tab-list padding so it sits on the bar's bottom edge, as the
+       BaseWeb tab-highlight did. */
+    .stTabs [role="tab"] .react-aria-SelectionIndicator {
+        bottom: -0.35rem;
     }
 
     /* ========== Sidebar Styling ========== */
     section[data-testid="stSidebar"] {
         background: #f8fafc;
         border-right: 1px solid #e2e8f0;
+    }
+
+    section[data-testid="stSidebar"][aria-expanded="true"] {
         min-width: 380px !important;
         width: 380px !important;
     }
 
-    section[data-testid="stSidebar"] > div:first-child {
+    section[data-testid="stSidebar"][aria-expanded="true"] > div:first-child {
         width: 380px !important;
     }
 
@@ -719,43 +734,54 @@ CUSTOM_CSS = """
     /* ========== Compact Header ========== */
     .compact-header {
         background: linear-gradient(135deg, #0d9488 0%, #0f766e 50%, #1a365d 100%);
-        padding: 1.25rem 1.5rem;
+        padding: 1.05rem 1.45rem;
         border-radius: 12px;
-        margin-bottom: 1.5rem;
+        margin-bottom: 0.9rem;
         display: flex;
         justify-content: space-between;
         align-items: center;
+        gap: 1rem;
         box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+    }
+
+    .compact-header-left {
+        min-width: 0;
     }
 
     .compact-header-left h1 {
         color: #ffffff;
-        font-size: 1.5rem;
+        font-size: 1.45rem;
         font-weight: 700;
         margin: 0;
         letter-spacing: -0.025em;
     }
 
+    .compact-header [data-testid="stHeaderActionElements"] {
+        display: none;
+    }
+
     .compact-header-left p {
-        color: rgba(255, 255, 255, 0.8);
-        font-size: 0.9rem;
-        margin: 0.25rem 0 0 0;
+        color: rgba(255, 255, 255, 0.85);
+        font-size: 0.88rem;
+        margin: 0.22rem 0 0 0;
     }
 
     .compact-header-badge {
-        background: rgba(255, 255, 255, 0.15);
+        background: rgba(255, 255, 255, 0.16);
         color: #fbbf24;
-        padding: 0.35rem 0.85rem;
+        padding: 0.32rem 0.82rem;
         border-radius: 9999px;
-        font-size: 0.75rem;
+        font-size: 0.72rem;
         font-weight: 600;
         text-transform: uppercase;
         letter-spacing: 0.05em;
+        white-space: nowrap;
+        flex-shrink: 0;
     }
 
     /* ========== Main Tab Navigation ==========
        The teal-filled active-tab style now lives on the generic
-       `.stTabs [aria-selected="true"]` rule above, shared by every app
+       `.stTabs [role="tab"][aria-selected="true"]` rule above, shared by every app
        (options_greeks / simulation / calibration). The old
        `.main-tabs-container` wrapper was never applied in any app.py, so
        its rules were dead code and have been removed. */

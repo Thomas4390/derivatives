@@ -17,13 +17,13 @@ sys.path.insert(0, str(app_dir))
 
 import numpy as np
 import streamlit as st
-from charts.path_explorer import render_path_explorer_chart
 from charts.greeks_charts import (
     render_colorscale_selector,
     render_greek_selector,
     render_greeks_3d_surface,
     render_greeks_with_dte_slider,
 )
+from charts.path_explorer import render_path_explorer_chart
 from charts.pnl_analysis import (
     render_3d_pnl_chart,
     render_payoff_with_distribution,
@@ -72,11 +72,11 @@ from services.consistent_pricing import (
     price_vanilla_consistent,
     pricing_method_label,
 )
-from services.pricing_service import get_available_pricing_methods
 from services.greeks_service import (
     compute_strategy_greeks_surface_model,
     compute_strategy_greeks_surface_practitioner,
 )
+from services.pricing_service import get_available_pricing_methods
 from services.simulation_runner import (
     calculate_pnl_from_paths,
     compute_hybrid_payoff_curve,
@@ -92,6 +92,8 @@ from services.simulation_service import (
 from services.structured_product_service import evaluate_structured_product_on_paths
 
 from backend.portfolio.pnl import compute_payoff_curve, find_breakeven_points
+from streamlit_app.i18n import activate_translation, language_selector, t
+from streamlit_app.i18n.catalog_simulation import SIMULATION_EN_TO_FR
 
 
 def _model_greeks_cached(model_key, params, position_arrays, spot, rate, q, time_to_expiry):
@@ -237,12 +239,17 @@ def _get_structured_product_equations(product_type: str, params: dict) -> dict:
 # ═════════════════════════════════════════════════════════════════════════
 
 st.set_page_config(
-    page_title="Monte Carlo Simulation Explorer",
+    page_title=t(
+        "Monte Carlo Simulation Explorer",
+        "Explorateur de simulation Monte-Carlo",
+    ),
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 inject_styles()
+language_selector()
+activate_translation(SIMULATION_EN_TO_FR, source_lang="en")
 
 for key, default in [
     ("simulation_result", None),
@@ -633,9 +640,26 @@ with tabs[0]:
                     ("P(Profit)", f"{risk.prob_profit:.1%}"),
                     ("Breakeven", be_str),
                     ("Expected P&L", f"${risk.mean_pnl:+,.2f}"),
-                    ("VaR 95%", f"${risk.var_95:+,.2f}", "Max loss at 95% confidence"),
+                    (
+                        "VaR 95%",
+                        f"${risk.var_95:+,.2f}",
+                        (
+                            "5th percentile of the P&L at expiry — 1 path in 20 ends "
+                            "at or below this level"
+                        ),
+                    ),
                 ]
             )
+            # A debit structure floors its loss at the premium paid. As soon as
+            # that floor is reached on more than 5% of the paths the 5th
+            # percentile IS the floor, so VaR reads exactly as the net debit —
+            # expected, not a bug. CVaR is the informative number there.
+            if np.isclose(risk.var_95, risk.max_loss, rtol=1e-9, atol=1e-6):
+                st.caption(
+                    f"The P&L floor (${risk.max_loss:,.2f}, the net debit) is hit on "
+                    f"more than 5% of the paths, so VaR 95% sits exactly on it. "
+                    f"Expected shortfall beyond it: ${risk.cvar_95:,.2f}."
+                )
         else:
             tp = result.terminal_prices
             ret = np.mean(tp / result.initial_price - 1) * 100
@@ -700,6 +724,7 @@ if has_strategy:
                     exotic_metadata=_exotic_meta_pnl if _exotic_meta_pnl else None,
                     terminal_pnl=pnl_vals,
                     terminal_breakevens=breakevens,
+                    q=sim_params.get("dividend_yield", 0.0),
                 )
 
                 st.markdown("---")
@@ -713,6 +738,7 @@ if has_strategy:
                     time_to_expiry=_pnl_T,
                     sigma0=_pnl_sigma,
                     terminal_pnl=pnl_vals,
+                    q=sim_params.get("dividend_yield", 0.0),
                 )
 
             st.markdown("---")

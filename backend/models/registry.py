@@ -23,13 +23,13 @@ Created: 2026
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any
-
-logger = logging.getLogger(__name__)
 
 from backend.core.interfaces import Model as BaseModel
 from backend.core.result_types import PricingCapability
+from backend.utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 if TYPE_CHECKING:
     from backend.simulation.base import BaseSimulator
@@ -156,7 +156,7 @@ class ModelFactory:
         model_params = {}
 
         # Known simulator options (use 'antithetic' to match GBMModel.create_simulator)
-        sim_keys = {"scheme", "antithetic", "control_variate"}
+        sim_keys = {"scheme", "antithetic", "control_variate", "rng"}
 
         for k, v in params.items():
             if k in sim_keys:
@@ -173,6 +173,10 @@ class ModelFactory:
         """
         Create pricer directly from model key and params.
 
+        Uses ``model.create_pricer()`` when available (e.g. physical GARCH
+        models), otherwise delegates to :class:`EngineRegistry` to instantiate
+        a matching :class:`PricingEngine`.
+
         Parameters
         ----------
         key : str
@@ -184,10 +188,18 @@ class ModelFactory:
 
         Returns
         -------
-        BasePricer
-            Configured pricer
+        Any
+            Configured pricer or PricingEngine
         """
-        # Separate pricer options from model params
+        # Separate pricer options from model params; never steal a parameter
+        # that belongs to the model class itself (e.g., Heston/GARCH `alpha`).
+        import inspect
+
+        model_class = self.get(key)
+        model_field_names = set(inspect.signature(model_class.__init__).parameters) - {
+            "self"
+        }
+
         pricer_opts = {}
         model_params = {}
 
@@ -195,13 +207,45 @@ class ModelFactory:
         pricer_keys = {"r", "n_paths", "n_steps", "n_fft", "alpha"}
 
         for k, v in params.items():
-            if k in pricer_keys:
+            if k in pricer_keys and k not in model_field_names:
                 pricer_opts[k] = v
             else:
                 model_params[k] = v
 
-        model = self.create(key, **model_params)
-        return model.create_pricer(method=method, **pricer_opts)
+        model = model_class(**model_params)
+        if hasattr(model, "create_pricer"):
+            if method is not None:
+                return model.create_pricer(method=method, **pricer_opts)
+            return model.create_pricer(**pricer_opts)
+
+        # Delegate to EngineRegistry for models without a custom create_pricer()
+        from backend.core.registry import EngineRegistry
+        from backend.engines import ensure_registered
+
+        ensure_registered()
+        capabilities = (
+            [method]
+            if method is not None
+            else [c for c in EngineRegistry.PRIORITY if c in model.supported_engines]
+        )
+        for cap in capabilities:
+            providers = EngineRegistry._lookup_providers(model, cap)
+            if not providers:
+                continue
+            provider = providers[0]
+            if pricer_opts and isinstance(provider, type):
+                sig = inspect.signature(provider.__init__)
+                accepted = {
+                    k: v for k, v in pricer_opts.items() if k in sig.parameters
+                }
+                if accepted:
+                    return provider(**accepted)
+            return EngineRegistry._instantiate(provider)
+
+        raise NotImplementedError(
+            f"{type(model).__name__} does not implement create_pricer() and no "
+            f"compatible engine is registered in EngineRegistry for method={method!r}."
+        )
 
     def list_models(self) -> dict[str, str]:
         """

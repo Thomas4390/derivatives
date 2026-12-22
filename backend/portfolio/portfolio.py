@@ -17,14 +17,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from backend.utils.constants.monte_carlo import (
-    DEFAULT_RATE_BUMP,
-    DEFAULT_SPOT_BUMP,
-    DEFAULT_VOL_BUMP,
-)
 from backend.core.interfaces import Model, PricingEngine
 from backend.core.market import MarketEnvironment
 from backend.core.result_types import GreeksResult
+from backend.portfolio._arrays import positions_to_arrays
 
 # Import Numba-optimized functions from portfolio.pnl
 from backend.portfolio.pnl import (
@@ -39,6 +35,11 @@ from backend.portfolio.positions import (
     PortfolioPosition,
     StockPosition,
     StructuredProductPosition,
+)
+from backend.utils.constants.monte_carlo import (
+    DEFAULT_RATE_BUMP,
+    DEFAULT_SPOT_BUMP,
+    DEFAULT_VOL_BUMP,
 )
 
 # =============================================================================
@@ -81,20 +82,34 @@ class OptionsPortfolio:
 
     @staticmethod
     def _auto_select_engine(model: Model) -> PricingEngine:
-        """Auto-select appropriate engine for the model.
+        """Auto-select appropriate engine for the model via ``EngineRegistry``.
 
-        Picks the analytic engine when the model advertises
-        :attr:`PricingCapability.ANALYTICAL`, else falls back to FFT.
-        Avoids ``isinstance(model, GBMModel)`` so adding a new analytic
-        model only requires updating its ``supported_engines`` list.
+        Delegates to :meth:`EngineRegistry.get_engine` with a representative
+        European vanilla option so capability priority (ANALYTICAL > FFT >
+        MONTE_CARLO > AAD) is defined in one place, with a graceful fallback
+        for custom unregistered models.
         """
+        from backend.core.registry import EngineRegistry
         from backend.core.result_types import PricingCapability
-        from backend.engines import BSAnalyticEngine, FFTEngine
+        from backend.engines._registration import ensure_registered
+        from backend.instruments.options import VanillaOption
 
-        if PricingCapability.ANALYTICAL in model.supported_engines:
-            return BSAnalyticEngine()
-        # FFT works with any model that has a characteristic function.
-        return FFTEngine()
+        ensure_registered()
+        probe = VanillaOption(strike=100.0, maturity=1.0, is_call=True)
+        try:
+            return EngineRegistry.get_engine(probe, model)
+        except ValueError:
+            if PricingCapability.ANALYTICAL in model.supported_engines:
+                from backend.engines.analytic_engine import BSAnalyticEngine
+
+                return BSAnalyticEngine()
+            if PricingCapability.FFT in model.supported_engines:
+                from backend.engines.fft_engine import FFTEngine
+
+                return FFTEngine()
+            from backend.engines.mc_engine import MonteCarloEngine
+
+            return MonteCarloEngine()
 
     # =========================================================================
     # Position Management
@@ -102,7 +117,7 @@ class OptionsPortfolio:
 
     def add(
         self, position: PortfolioPosition | StockPosition | StructuredProductPosition
-    ) -> "OptionsPortfolio":
+    ) -> OptionsPortfolio:
         """
         Add a position to the portfolio.
 
@@ -124,7 +139,7 @@ class OptionsPortfolio:
             self._positions.append(position)
         return self
 
-    def clear(self) -> "OptionsPortfolio":
+    def clear(self) -> OptionsPortfolio:
         """
         Remove all positions.
 
@@ -223,23 +238,7 @@ class OptionsPortfolio:
         float
             Portfolio mark-to-market value
         """
-        from backend.core.registry import EngineRegistry
-
-        total = 0.0
-
-        for pos in self._positions:
-            result = self._engine.price(pos.instrument, self._model, market)
-            total += pos.quantity * result.price
-
-        if self._stock:
-            total += self._stock.quantity * market.spot
-
-        # Structured product positions — unified via EngineRegistry
-        for sp_pos in self._structured_positions:
-            result = EngineRegistry.price(sp_pos.product, self._model, market)
-            total += sp_pos.quantity * result.price
-
-        return total
+        return self._value_with_model(market, self._model)
 
     def pnl_at_expiry(
         self, spot: float | np.ndarray, multiplier: float = 100.0
@@ -294,32 +293,8 @@ class OptionsPortfolio:
     def _positions_to_arrays(
         self,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """
-        Convert portfolio positions to numpy arrays for Numba functions.
-
-        Returns
-        -------
-        tuple
-            (strikes, option_types, position_types, quantities, premiums)
-            option_types: 1 = call, -1 = put
-            position_types: 1 = long, -1 = short
-        """
-        n_legs = len(self._positions)
-
-        strikes = np.zeros(n_legs, dtype=np.float64)
-        option_types = np.zeros(n_legs, dtype=np.float64)
-        position_types = np.zeros(n_legs, dtype=np.float64)
-        quantities = np.zeros(n_legs, dtype=np.float64)
-        premiums = np.zeros(n_legs, dtype=np.float64)
-
-        for i, pos in enumerate(self._positions):
-            strikes[i] = pos.strike
-            option_types[i] = 1.0 if pos.is_call else -1.0
-            position_types[i] = 1.0 if pos.is_long else -1.0
-            quantities[i] = abs(pos.quantity)
-            premiums[i] = pos.premium
-
-        return strikes, option_types, position_types, quantities, premiums
+        """Convert option positions to float64 arrays via the canonical helper."""
+        return positions_to_arrays(self._positions, put_code=-1)
 
     def pnl_at_expiry_fast(
         self, spot: np.ndarray, multiplier: float = 100.0
@@ -544,32 +519,55 @@ class OptionsPortfolio:
 
     def _compute_theta(self, market: MarketEnvironment) -> float:
         """
-        Compute theta via time decay.
+        Compute theta via 1-day time decay.
 
-        Approximate by creating positions with reduced maturity.
+        Preserves each option's ``exercise_style`` via ``with_maturity()``
+        and includes structured product positions so ``total_decayed`` and
+        ``v0`` cover the exact same portfolio holdings.
         """
+        from dataclasses import is_dataclass, replace
+
+        from backend.core.registry import EngineRegistry
+
         dt = 1.0 / 365.0  # 1 day
 
         v0 = self.value(market)
 
-        # Create portfolio with shorter maturities
         total_decayed = 0.0
         for pos in self._positions:
             new_maturity = max(pos.maturity - dt, 0.001)
-            from backend.instruments.options import VanillaOption
+            try:
+                decayed_instrument = pos.instrument.with_maturity(new_maturity)
+            except NotImplementedError:
+                from backend.instruments.options import VanillaOption
 
-            decayed_instrument = VanillaOption(
-                strike=pos.strike,
-                maturity=new_maturity,
-                is_call=pos.is_call,
-            )
+                decayed_instrument = VanillaOption(
+                    strike=pos.strike,
+                    maturity=new_maturity,
+                    is_call=pos.is_call,
+                    exercise=pos.instrument.exercise_style,
+                )
             result = self._engine.price(decayed_instrument, self._model, market)
             total_decayed += pos.quantity * result.price
 
         if self._stock:
             total_decayed += self._stock.quantity * market.spot
 
-        # Theta = change in value for 1 day time decay (negative)
+        for sp_pos in self._structured_positions:
+            new_maturity = max(sp_pos.product.maturity - dt, 0.001)
+            if is_dataclass(sp_pos.product) and hasattr(sp_pos.product, "maturity_"):
+                try:
+                    decayed_sp = replace(sp_pos.product, maturity_=new_maturity)
+                    sp_val = EngineRegistry.price(decayed_sp, self._model, market).price
+                except (ValueError, TypeError):
+                    sp_val = EngineRegistry.price(
+                        sp_pos.product, self._model, market
+                    ).price
+            else:
+                sp_val = EngineRegistry.price(sp_pos.product, self._model, market).price
+            total_decayed += sp_pos.quantity * sp_val
+
+        # Theta = change in value for 1 day time decay (negative for long options)
         return total_decayed - v0
 
     def _value_with_model(self, market: MarketEnvironment, model: Model) -> float:
@@ -594,6 +592,37 @@ class OptionsPortfolio:
     # Convenience Methods
     # =========================================================================
 
+    _PORTFOLIO_GREEKS: frozenset[str] = frozenset(
+        {"delta", "gamma", "theta", "vega", "rho"}
+    )
+
+    @classmethod
+    def _validate_greek_name(cls, greek: str) -> str:
+        if greek not in cls._PORTFOLIO_GREEKS:
+            raise ValueError(
+                f"Invalid Greek name {greek!r}; expected one of "
+                f"{sorted(cls._PORTFOLIO_GREEKS)}"
+            )
+        return greek
+
+    def get_greek(
+        self,
+        market: MarketEnvironment,
+        greek: str,
+        spot_bump: float = DEFAULT_SPOT_BUMP,
+        rate_bump: float = DEFAULT_RATE_BUMP,
+        vol_bump: float = DEFAULT_VOL_BUMP,
+    ) -> float:
+        """Return a single portfolio Greek, raising ``ValueError`` for unknown names."""
+        name = self._validate_greek_name(greek)
+        greeks = self.greeks(
+            market,
+            spot_bump=spot_bump,
+            rate_bump=rate_bump,
+            vol_bump=vol_bump,
+        )
+        return float(getattr(greeks, name))
+
     def calculate_greeks_surface(
         self,
         market: MarketEnvironment,
@@ -616,13 +645,19 @@ class OptionsPortfolio:
         -------
         np.ndarray
             Greek values corresponding to each spot
+
+        Raises
+        ------
+        ValueError
+            If ``greek`` is not one of the supported portfolio Greeks.
         """
+        name = self._validate_greek_name(greek)
         results = np.zeros(len(spot_range))
 
         for i, spot in enumerate(spot_range):
             bumped_market = market.with_spot(spot)
             greeks = self.greeks(bumped_market)
-            results[i] = getattr(greeks, greek, 0.0)
+            results[i] = float(getattr(greeks, name))
 
         return results
 
@@ -631,12 +666,17 @@ class OptionsPortfolio:
     # =========================================================================
 
     def __len__(self) -> int:
-        """Number of option positions."""
-        return len(self._positions)
+        """Number of option and structured product positions."""
+        return len(self._positions) + len(self._structured_positions)
 
     def __repr__(self) -> str:
-        stock_str = f", stock={self._stock.quantity}" if self._stock else ""
-        return f"OptionsPortfolio({len(self._positions)} options{stock_str}, model={self._model.name})"
+        parts = [f"{len(self._positions)} options"]
+        if self._structured_positions:
+            parts.append(f"{len(self._structured_positions)} structured")
+        if self._stock:
+            parts.append(f"stock={self._stock.quantity}")
+        parts.append(f"model={self._model.name}")
+        return f"OptionsPortfolio({', '.join(parts)})"
 
     def summary(self) -> str:
         """Generate a human-readable summary of the portfolio."""
@@ -648,6 +688,15 @@ class OptionsPortfolio:
             lines.append(
                 f"{i + 1}. {direction} {abs(pos.quantity)}x {opt_type} @ K={pos.strike:.2f} "
                 f"T={pos.maturity:.2f}y (premium={pos.premium:.2f})"
+            )
+
+        for i, sp_pos in enumerate(self._structured_positions, start=1):
+            direction = "Long" if sp_pos.is_long else "Short"
+            lines.append(
+                f"Structured {i}. {direction} {abs(sp_pos.quantity)}x "
+                f"{type(sp_pos.product).__name__} "
+                f"(notional={sp_pos.product.notional:.2f}, "
+                f"T={sp_pos.product.maturity:.2f}y, entry={sp_pos.entry_price:.2f})"
             )
 
         if self._stock:

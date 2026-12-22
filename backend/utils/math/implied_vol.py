@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 from numba import njit
 
 from backend.utils.constants.numerical import (
@@ -131,3 +132,56 @@ def implied_volatility(
     # Bracketed root, iterations exhausted: the midpoint is the best estimate
     # (the bracket has narrowed far below any practical tolerance by now).
     return 0.5 * (lo + hi)
+
+
+def implied_volatility_batch(
+    prices: np.ndarray,
+    spot: np.ndarray | float,
+    strikes: np.ndarray | float,
+    taus: np.ndarray | float,
+    rate: np.ndarray | float,
+    is_calls: np.ndarray | bool,
+    dividend_yield: float = 0.0,
+) -> np.ndarray:
+    """Vectorised ``implied_volatility`` (default ``tol``/``max_iter``).
+
+    Inputs broadcast to the shape of ``prices`` (1-D). Rust (rayon) when
+    ``derivatives_rs`` is installed, otherwise a loop of scalar calls. Same
+    bracket ``[IV_SIGMA_MIN, VOLATILITY_MAX]`` and vega floor as the scalar.
+    """
+    from backend.rust_accel import f64, kernels
+
+    arrays = np.broadcast_arrays(
+        *(
+            np.atleast_1d(np.asarray(a, dtype=np.float64))
+            for a in (prices, spot, strikes, taus, rate, is_calls)
+        )
+    )
+    flat = [f64(a.ravel()) for a in arrays]
+    rs = kernels()
+    if rs is not None:
+        return rs.implied_vol_batch(
+            *flat,
+            float(dividend_yield),
+            _IV_TOL,
+            _IV_MAX_ITER,
+            float(IV_SIGMA_MIN),
+            float(VOLATILITY_MAX),
+            float(IV_VEGA_FLOOR),
+        )
+    # Numba fallback: the scalar loop, on purpose. A parallel Numba twin costs
+    # ~0.5 s of JIT on the first call after a deploy and saves ~0.2 ms on the
+    # ~50-quote surfaces the calibration app inverts.
+    p, s, k, t, r, c = flat
+    return np.array(
+        [
+            implied_volatility(p[i], s[i], k[i], t[i], r[i], bool(c[i]), dividend_yield)
+            for i in range(p.shape[0])
+        ],
+        dtype=np.float64,
+    )
+
+
+# Defaults of the scalar ``implied_volatility`` signature, shared with Rust.
+_IV_TOL = 1e-8
+_IV_MAX_ITER = 100

@@ -14,7 +14,7 @@ from backend.core.structured_product import (
     ProductComponent,
     StructuredProduct,
 )
-from backend.engines.structured_kernels import (
+from backend.math_kernels.structured import (
     evaluate_cpn_paths,
 )
 from backend.instruments.structured.components import (
@@ -56,6 +56,8 @@ class CapitalProtectedNote(StructuredProduct):
     cap: float | None = 1.50
     observation_frequency: str = "annual"
     protection_level: float = 1.0
+    decrement_mode: str = "none"
+    decrement_rate: float = 0.0
 
     def __post_init__(self) -> None:
         if self.notional_ <= 0:

@@ -38,6 +38,7 @@ class PricingCapability(Enum):
     ANALYTICAL = auto()
     FFT = auto()
     MONTE_CARLO = auto()
+    AAD = auto()
 
 
 # =============================================================================

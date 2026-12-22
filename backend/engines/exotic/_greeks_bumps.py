@@ -18,17 +18,17 @@ Created: 2026
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import Any, cast
-
-import numpy as np
-
-from backend.core.interfaces import Model
-from backend.utils.constants.exotic import FD_SIGMA_FLOOR
+from backend.core.interfaces import Model, SDECapable, VolBumpable
 
 
 def bump_model_vol(model: Model, dv: float) -> Model | None:
     """Return ``model`` with its volatility level moved by ``dv``, or ``None``.
+
+    Delegates polymorphically to :meth:`VolBumpable.with_bumped_vol` for
+    continuous-time SDE models (GBM, Merton, Heston, Bates). Discrete-time
+    GARCH models expose path-dependent conditional variance rather than a
+    single scalar vol level for exotic vega, so this helper returns ``None``
+    for them (reporting vega = 0).
 
     Parameters
     ----------
@@ -42,21 +42,9 @@ def bump_model_vol(model: Model, dv: float) -> Model | None:
     Model or None
         Bumped model, or ``None`` if the model exposes no scalar vol level.
     """
-    # ``Model`` is an abstract base, not a recognised dataclass type, so the
-    # concrete frozen-dataclass instance is bumped via ``replace`` through ``Any``.
-    dc = cast(Any, model)
-    # GBM / Merton: scalar diffusion sigma.
-    if hasattr(model, "sigma"):
-        new_sigma = max(float(dc.sigma) + dv, FD_SIGMA_FLOOR)
+    if isinstance(model, VolBumpable) and isinstance(model, SDECapable):
         try:
-            return cast(Model, replace(dc, sigma=new_sigma))
-        except (TypeError, ValueError):
-            return None
-    # Heston / Bates: bump the vol level sqrt(v0), square back to v0.
-    if hasattr(model, "v0"):
-        vol = max(float(np.sqrt(dc.v0)) + dv, FD_SIGMA_FLOOR)
-        try:
-            return cast(Model, replace(dc, v0=vol * vol))
+            return model.with_bumped_vol(dv)
         except (TypeError, ValueError):
             return None
     return None

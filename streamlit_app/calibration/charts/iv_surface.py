@@ -529,8 +529,7 @@ def render_smile_slices(
                 line=dict(color=PALETTE[i % len(PALETTE)], width=2.2),
                 marker=dict(size=7, line=dict(width=1, color=COLORS["plot"])),
                 hovertemplate=(
-                    f"{x_hover_label}=%{{x:{x_hover_fmt}}}<br>K=$%{{customdata:.0f}}"
-                    "<br>IV=%{y:.2f}%<extra></extra>"
+                    "K=$%{customdata:.0f}<br>IV=%{y:.2f}%<extra></extra>"
                 ),
             )
         )
@@ -543,7 +542,8 @@ def render_smile_slices(
     )
     # No Plotly title — the section header rendered by the tab already
     # names the panel; a second title inside the chart would duplicate it.
-    apply_lab_theme(fig, height=420)
+    # The x value heads the unified box once, not every smile.
+    apply_lab_theme(fig, height=420, hover_title=f"<b>{x_hover_label}=%{{x:{x_hover_fmt}}}</b>")
     fig.update_xaxes(title=x_label)
     fig.update_yaxes(title="Implied Volatility σ (%)")
     fig.update_layout(
@@ -627,7 +627,7 @@ def render_smile_slices_overlay(
                     size=8, color=col, line=dict(width=1, color=COLORS["plot"])
                 ),
                 hovertemplate=(
-                    f"{reference_label}<br>{x_hover_label}=%{{x:{x_hover_fmt}}}"
+                    f"{reference_label}"
                     "<br>K=$%{customdata:.0f}<br>IV=%{y:.2f}%<extra></extra>"
                 ),
             )
@@ -642,8 +642,7 @@ def render_smile_slices_overlay(
                     showlegend=False,
                     line=dict(color=col, width=2.2, dash=dash_style),
                     hovertemplate=(
-                        f"{name}<br>{x_hover_label}=%{{x:{x_hover_fmt}}}"
-                        "<br>IV=%{y:.2f}%<extra></extra>"
+                        f"{name}<br>IV=%{{y:.2f}}%<extra></extra>"
                     ),
                 )
             )
@@ -705,7 +704,7 @@ def render_smile_slices_overlay(
     )
     # No Plotly title — the tab renders its own section header above
     # the chart, so a duplicate title inside the figure would clutter.
-    apply_lab_theme(fig, height=460)
+    apply_lab_theme(fig, height=460, hover_title=f"<b>{x_hover_label}=%{{x:{x_hover_fmt}}}</b>")
     fig.update_xaxes(title=x_label)
     fig.update_yaxes(title="Implied Volatility σ (%)")
     fig.update_layout(
@@ -1574,8 +1573,7 @@ def render_surface_fit_anatomy_animated(
                         legendgroup=legendgroup,
                         showlegend=False,
                         hovertemplate=(
-                            f"<b>{leg_label}</b><br>{disp[nm]} %{{y:.4g}}<br>"
-                            "snapshot %{x}<extra></extra>"
+                            f"<b>{leg_label}</b><br>{disp[nm]} %{{y:.4g}}<extra></extra>"
                         ),
                     ),
                     row=p_i + 1,
@@ -1704,6 +1702,7 @@ def render_surface_fit_anatomy_animated(
             f"{max_len} frames"
         ),
         margin=(0, 0, 96, 70),
+        hover_title="<b>snapshot %{x}</b>",
     )
     z_range = _z_range(
         z_market, *[rec["frames"][-1].iv_grid * 100.0 for rec in run_records]
@@ -1834,7 +1833,7 @@ def render_returns_summary(
             y=prices,
             mode="lines",
             line=dict(color=COLORS["primary"], width=1.4),
-            hovertemplate="t=%{x}<br>S=%{y:.2f}<extra></extra>",
+            hovertemplate="S=%{y:.2f}<extra></extra>",
             name="price",
         ),
         row=1,
@@ -1862,9 +1861,16 @@ def render_returns_summary(
         title=f"σ_ann = {sigma_ann:.2f}%   |   μ_ann = {mu_ann:.2f}%   |   N = {len(log_returns)}",
     )
     fig.update_layout(showlegend=False)
-    fig.update_xaxes(title="Time step t (index)", row=1, col=1)
+    fig.update_xaxes(
+        title="Time step t (index)", unifiedhovertitle={"text": "<b>t=%{x}</b>"},
+        row=1, col=1,
+    )
     fig.update_yaxes(title="Underlying price Sₜ (level)", row=1, col=1)
-    fig.update_xaxes(title="Daily log-return rₜ = ln(Sₜ / Sₜ₋₁)", row=1, col=2)
+    fig.update_xaxes(
+        title="Daily log-return rₜ = ln(Sₜ / Sₜ₋₁)",
+        unifiedhovertitle={"text": "<b>rₜ=%{x:.4f}</b>"},
+        row=1, col=2,
+    )
     fig.update_yaxes(title="Frequency (observation count)", row=1, col=2)
     # Match the subplot-title styling used in render_parameter_trajectories so
     # the multi-subplot annotations are not rendered with Plotly's default grey.

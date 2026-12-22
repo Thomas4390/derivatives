@@ -38,6 +38,8 @@ from typing import Any
 import numpy as np
 from numba import njit, prange
 
+from backend.rust_accel import f64 as _f64
+from backend.rust_accel import kernels as _rust_kernels
 from backend.simulation.base import (
     BaseSimulator,
     SimulationResult,
@@ -370,6 +372,21 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
     # Risk-neutral European pricers
     # ------------------------------------------------------------------ #
 
+    def kernel_params(self) -> tuple[float, float, float, float, float, float]:
+        """``(variant, omega, alpha, beta, gamma, h0)`` for the fused Rust pricer.
+
+        ``variant`` is 0 (garch), 1 (ngarch) or 2 (gjr_garch), as in the
+        Numba terminal kernels above.
+        """
+        return (
+            float(self._variant_code),
+            self.omega,
+            self.alpha,
+            self.beta,
+            self.gamma,
+            self.h0,
+        )
+
     def _calendar_steps(self, t: float) -> int:
         """Calendar-consistent step count ``N = round(t * steps_per_year)``."""
         return max(int(round(t * self.steps_per_year)), 1)
@@ -384,6 +401,7 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
         rng: np.random.Generator,
         antithetic: bool = True,
         noise: np.ndarray | None = None,
+        q: float = 0.0,
     ) -> np.ndarray:
         """Calendar-consistent terminal prices S(T) from a shared ``rng``.
 
@@ -397,7 +415,7 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
             np.exp(
                 self._simulate_log_terminal(
                     np.log(s0),
-                    r / self.steps_per_year,
+                    (r - q) / self.steps_per_year,
                     int(n_paths),
                     self._calendar_steps(t),
                     rng,
@@ -417,12 +435,13 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
         n_paths: int = 200_000,
         seed: int | None = None,
         antithetic: bool = True,
+        q: float = 0.0,
     ) -> float:
         """Discounted risk-neutral MC price of a European call (cross-check)."""
         rng = np.random.default_rng(seed)
         log_terminal = self._simulate_log_terminal(
             np.log(s0),
-            r / self.steps_per_year,
+            (r - q) / self.steps_per_year,
             n_paths,
             self._calendar_steps(t),
             rng,
@@ -443,6 +462,7 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
         antithetic: bool = True,
         is_call: bool = True,
         rng: np.random.Generator | None = None,
+        q: float = 0.0,
     ) -> np.ndarray:
         """Price a vector of strikes at a single maturity from one simulation.
 
@@ -453,7 +473,7 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
         if rng is None:
             rng = np.random.default_rng(seed)
         terminals = self.terminals(
-            s0, r, t, n_paths=int(n_paths), rng=rng, antithetic=antithetic
+            s0, r, t, n_paths=int(n_paths), rng=rng, antithetic=antithetic, q=q
         )
         discount = np.exp(-r * t)
         strikes = np.asarray(strikes, dtype=float)
@@ -474,6 +494,7 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
         seed: int = 0,
         antithetic: bool = True,
         is_call: bool = True,
+        q: float = 0.0,
     ) -> np.ndarray:
         """Price a strike x maturity grid; returns shape ``(n_maturities, n_strikes)``.
 
@@ -483,7 +504,43 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
         rng = np.random.default_rng(seed)
         strikes = np.asarray(strikes, dtype=float)
         maturities = np.asarray(maturities, dtype=float)
-        grid = np.empty((maturities.size, strikes.size), dtype=float)
+        n_mat, n_str = maturities.size, strikes.size
+        if n_mat == 0 or n_str == 0:
+            return np.empty((n_mat, n_str), dtype=float)
+        rs = _rust_kernels()
+        if rs is not None:
+            noises = [
+                np.ascontiguousarray(
+                    self.draw_terminal_noise(
+                        float(t), n_paths=int(n_paths), rng=rng, antithetic=antithetic
+                    ),
+                    dtype=np.float64,
+                )
+                for t in maturities
+            ]
+            params = _f64([self.kernel_params()])
+            discounts = _f64(np.exp(-r * maturities))
+            q_strikes = _f64(np.tile(strikes, n_mat))
+            q_is_call = np.full(n_mat * n_str, bool(is_call), dtype=bool)
+            q_mat = np.repeat(np.arange(n_mat, dtype=np.int64), n_str)
+            raw = np.asarray(
+                rs.garch_q_surface_prices(
+                    params,
+                    noises,
+                    int(n_paths),
+                    float(np.log(s0)),
+                    float(r - q) / self.steps_per_year,
+                    discounts,
+                    q_strikes,
+                    np.ascontiguousarray(q_is_call),
+                    np.ascontiguousarray(q_mat),
+                    _VAR_FLOOR,
+                ),
+                dtype=float,
+            )
+            return raw.reshape(n_mat, n_str)
+
+        grid = np.empty((n_mat, n_str), dtype=float)
         for i, t in enumerate(maturities):
             grid[i, :] = self.price_strikes(
                 s0,
@@ -494,6 +551,7 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
                 antithetic=antithetic,
                 is_call=is_call,
                 rng=rng,
+                q=q,
             )
         return grid
 
@@ -507,6 +565,7 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
         n_paths: int = 50_000,
         seed: int = 0,
         antithetic: bool = True,
+        q: float = 0.0,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Call **and** put grids from one simulation per maturity.
 
@@ -519,8 +578,54 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
         rng = np.random.default_rng(seed)
         strikes = np.asarray(strikes, dtype=float)
         maturities = np.asarray(maturities, dtype=float)
-        calls = np.empty((maturities.size, strikes.size), dtype=float)
-        puts = np.empty((maturities.size, strikes.size), dtype=float)
+        n_mat, n_str = maturities.size, strikes.size
+        if n_mat == 0 or n_str == 0:
+            return np.empty((n_mat, n_str), dtype=float), np.empty(
+                (n_mat, n_str), dtype=float
+            )
+        rs = _rust_kernels()
+        if rs is not None:
+            noises = [
+                np.ascontiguousarray(
+                    self.draw_terminal_noise(
+                        float(t), n_paths=int(n_paths), rng=rng, antithetic=antithetic
+                    ),
+                    dtype=np.float64,
+                )
+                for t in maturities
+            ]
+            params = _f64([self.kernel_params()])
+            discounts = _f64(np.exp(-r * maturities))
+            half_n = n_mat * n_str
+            q_strikes = _f64(np.tile(strikes, 2 * n_mat))
+            q_is_call = np.concatenate(
+                [np.ones(half_n, dtype=bool), np.zeros(half_n, dtype=bool)]
+            )
+            mat_idx = np.repeat(np.arange(n_mat, dtype=np.int64), n_str)
+            q_mat = np.concatenate([mat_idx, mat_idx])
+            raw = np.asarray(
+                rs.garch_q_surface_prices(
+                    params,
+                    noises,
+                    int(n_paths),
+                    float(np.log(s0)),
+                    float(r - q) / self.steps_per_year,
+                    discounts,
+                    q_strikes,
+                    np.ascontiguousarray(q_is_call),
+                    np.ascontiguousarray(q_mat),
+                    _VAR_FLOOR,
+                ),
+                dtype=float,
+            )
+            flat = raw.reshape(2 * half_n)
+            return (
+                flat[:half_n].reshape(n_mat, n_str).copy(),
+                flat[half_n:].reshape(n_mat, n_str).copy(),
+            )
+
+        calls = np.empty((n_mat, n_str), dtype=float)
+        puts = np.empty((n_mat, n_str), dtype=float)
         for i, t in enumerate(maturities):
             terminals = self.terminals(
                 s0,
@@ -529,6 +634,7 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
                 n_paths=int(n_paths),
                 rng=rng,
                 antithetic=antithetic,
+                q=q,
             )
             discount = np.exp(-r * float(t))
             calls[i, :] = discount * np.maximum(
@@ -622,6 +728,10 @@ class GARCHRiskNeutralSimulator(BaseSimulator, StochasticVolatilityMixin):
         if self.garch_type == "gjr_garch":
             return self.beta + self.alpha + 0.5 * self.gamma
         return self.beta + self.alpha
+
+    def is_stationary(self) -> bool:
+        """Return True iff the unconditional variance is finite (persistence < 1)."""
+        return self.persistence < 1.0
 
     def long_run_variance(self) -> float:
         """Per-period unconditional variance (``inf`` if non-stationary)."""

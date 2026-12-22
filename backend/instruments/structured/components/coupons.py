@@ -11,8 +11,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from backend.core.structured_product import EvaluationContext, ProductComponent
-from backend.engines.structured_kernels import (
+from backend.core.structured_product import (
+    ComponentCategory,
+    EvaluationContext,
+    ProductComponent,
+)
+from backend.math_kernels.structured import (
     evaluate_cmi_coupon_paths,
     evaluate_conditional_coupon_paths,
     evaluate_range_accrual_paths,
@@ -43,6 +47,10 @@ class FixedCoupon(ProductComponent):
     @property
     def name(self) -> str:
         return f"FixedCoupon({self.coupon_rate:.2%})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.COUPON
 
     def evaluate(
         self,
@@ -94,6 +102,10 @@ class ConditionalCoupon(ProductComponent):
     def name(self) -> str:
         mem_str = ", memory" if self.memory else ""
         return f"ConditionalCoupon({self.coupon_rate:.2%}, barrier={self.barrier:.0%}{mem_str})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.COUPON
 
     def evaluate(
         self,
@@ -195,6 +207,10 @@ class CMIConditionalCoupon(ProductComponent):
     def name(self) -> str:
         return f"CMIConditionalCoupon({self.coupon_rate:.2%}, barrier={self.barrier:.0%}, cppf={self.cppf}, dppf={self.dppf})"
 
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.COUPON
+
     def evaluate(
         self,
         paths: np.ndarray,
@@ -267,7 +283,8 @@ class VariableIncomeCoupon(ProductComponent):
     Variable income coupon paid based on underlying performance.
 
     At each observation: pays coupon if performance >= barrier.
-    No memory — missed coupons are lost.
+    No memory — missed coupons are lost. Delegates evaluation to
+    :class:`ConditionalCoupon` with ``memory=False``.
 
     Used in VI (Variable Income) and VIAC (Variable Income Autocallable) families.
 
@@ -285,11 +302,23 @@ class VariableIncomeCoupon(ProductComponent):
     barrier: float
     notional: float
 
+    def _as_conditional(self) -> ConditionalCoupon:
+        return ConditionalCoupon(
+            coupon_rate=self.coupon_rate,
+            barrier=self.barrier,
+            notional=self.notional,
+            memory=False,
+        )
+
     @property
     def name(self) -> str:
         return (
             f"VariableIncomeCoupon({self.coupon_rate:.2%}, barrier={self.barrier:.0%})"
         )
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.COUPON
 
     def evaluate(
         self,
@@ -298,32 +327,12 @@ class VariableIncomeCoupon(ProductComponent):
         obs_indices: np.ndarray,
         discount_factors: np.ndarray,
     ) -> np.ndarray:
-        obs_times = time_grid[obs_indices]
-        prev_times = np.concatenate([[0.0], obs_times[:-1]])
-        obs_dt = obs_times - prev_times
-
-        return evaluate_conditional_coupon_paths(
-            paths=paths,
-            obs_indices=obs_indices,
-            discount_factors=discount_factors,
-            obs_dt=obs_dt,
-            notional=self.notional,
-            coupon_rate=self.coupon_rate,
-            barrier=self.barrier,
-            memory=False,
+        return self._as_conditional().evaluate(
+            paths, time_grid, obs_indices, discount_factors
         )
 
     def evaluate_in_context(self, ctx: EvaluationContext) -> np.ndarray:
-        pv = np.zeros(ctx.n_paths)
-        for j in range(ctx.n_obs):
-            perf = ctx.performance_at(j)
-            coupon_j = self.coupon_rate * ctx.obs_dt[j] * self.notional
-            eligible = ctx.alive | (ctx.terminated_at_obs >= j)
-            above_barrier = perf >= self.barrier
-            pv += np.where(
-                eligible & above_barrier, coupon_j * ctx.discount_factors[j], 0.0
-            )
-        return pv
+        return self._as_conditional().evaluate_in_context(ctx)
 
 
 # =============================================================================
@@ -353,6 +362,10 @@ class SnowballCoupon(ProductComponent):
     def name(self) -> str:
         return f"SnowballCoupon({self.coupon_rate:.2%})"
 
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.COUPON
+
     def evaluate(
         self,
         paths: np.ndarray,
@@ -361,8 +374,7 @@ class SnowballCoupon(ProductComponent):
         discount_factors: np.ndarray,
     ) -> np.ndarray:
         # Snowball pays a fixed (path-independent) coupon at every observation;
-        # the PV is the same scalar for every path. (The previous per-observation
-        # loop built a pv array that was then discarded in favour of this np.sum.)
+        # the PV is the same scalar for every path.
         n_paths = paths.shape[0]
         obs_times = time_grid[obs_indices]
         total_pv = float(
@@ -422,6 +434,10 @@ class RangeAccrualCoupon(ProductComponent):
     @property
     def name(self) -> str:
         return f"RangeAccrualCoupon({self.coupon_rate:.2%}, [{self.lower_barrier:.0%}-{self.upper_barrier:.0%}])"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.COUPON
 
     def evaluate(
         self,

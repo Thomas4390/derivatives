@@ -16,8 +16,8 @@ Created: 2026
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 from numba import njit
@@ -93,7 +93,7 @@ def _gbm_diffusion(s: float, sigma: float) -> float:
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GBMModel(Model):
     """
     Geometric Brownian Motion (Black-Scholes) Model.
@@ -132,9 +132,23 @@ class GBMModel(Model):
             raise ValueError(f"sigma must be positive, got {self.sigma}")
 
     @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier."""
+        return "gbm"
+
+    @property
     def name(self) -> str:
         """Human-readable model name."""
         return "Geometric Brownian Motion"
+
+    @property
+    def initial_vol(self) -> float:
+        """Initial annualized volatility."""
+        return float(self.sigma)
+
+    def with_bumped_vol(self, bump: float, *, parallel_theta: bool = False) -> Self:
+        """Return a copy with ``sigma`` bumped by ``bump`` (floored at 1e-8)."""
+        return replace(self, sigma=max(self.sigma + bump, 1e-8))
 
     @property
     def supported_engines(self) -> list[PricingCapability]:
@@ -143,6 +157,7 @@ class GBMModel(Model):
             PricingCapability.ANALYTICAL,
             PricingCapability.FFT,
             PricingCapability.MONTE_CARLO,
+            PricingCapability.AAD,
         ]
 
     def get_parameters(self) -> dict[str, Any]:

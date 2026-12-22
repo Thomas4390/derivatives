@@ -52,6 +52,12 @@ def __getattr__(name: str):
         from backend.simulation.models.garch_q import GARCHRiskNeutralSimulator
 
         return GARCHRiskNeutralSimulator
+    if name == "HestonNandiGARCHSimulator":
+        from backend.simulation.models.heston_nandi_garch import (
+            HestonNandiGARCHSimulator,
+        )
+
+        return HestonNandiGARCHSimulator
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -64,4 +70,5 @@ __all__ = [
     "NGARCHSimulator",
     "GJRGARCHSimulator",
     "GARCHRiskNeutralSimulator",
+    "HestonNandiGARCHSimulator",
 ]

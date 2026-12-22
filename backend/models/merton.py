@@ -21,8 +21,8 @@ Created: 2026
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
@@ -36,13 +36,14 @@ from backend.models.characteristic_functions.merton_cf import (
     merton_cf_vectorized,
     merton_characteristic_function,
 )
+from backend.utils.jump import lognormal_jump_compensator
 
 # =============================================================================
 # MERTON MODEL
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MertonModel(Model):
     """
     Merton (1976) Jump-Diffusion Model.
@@ -102,9 +103,23 @@ class MertonModel(Model):
             raise ValueError(f"sigma_j must be non-negative, got {self.sigma_j}")
 
     @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier."""
+        return "merton"
+
+    @property
     def name(self) -> str:
         """Human-readable model name."""
         return "Merton Jump-Diffusion"
+
+    @property
+    def initial_vol(self) -> float:
+        """Initial annualized diffusion volatility."""
+        return float(self.sigma)
+
+    def with_bumped_vol(self, bump: float, *, parallel_theta: bool = False) -> Self:
+        """Return a copy with ``sigma`` bumped by ``bump`` (floored at 1e-8)."""
+        return replace(self, sigma=max(self.sigma + bump, 1e-8))
 
     @property
     def supported_engines(self) -> list[PricingCapability]:
@@ -112,6 +127,7 @@ class MertonModel(Model):
         return [
             PricingCapability.FFT,
             PricingCapability.MONTE_CARLO,
+            PricingCapability.AAD,
         ]
 
     def get_parameters(self) -> dict[str, Any]:
@@ -218,7 +234,7 @@ class MertonModel(Model):
 
         For lognormal J: k = exp(alpha_j + 0.5*sigma_j^2) - 1
         """
-        return np.exp(self.alpha_j + 0.5 * self.sigma_j**2) - 1
+        return lognormal_jump_compensator(self.alpha_j, self.sigma_j)
 
     @property
     def expected_jump_return(self) -> float:

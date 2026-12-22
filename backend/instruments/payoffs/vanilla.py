@@ -5,9 +5,11 @@ composite).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 
-from backend.core.interfaces import Payoff
+from backend.core.interfaces import CompositePayoff, Payoff, TerminalPayoff  # noqa: F401
 from backend.instruments.payoffs._internals import (
     _call_payoff,
     _digital_call_payoff,
@@ -17,7 +19,8 @@ from backend.instruments.payoffs._internals import (
 )
 
 
-class VanillaCallPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class VanillaCallPayoff(TerminalPayoff):
     """
     Vanilla call payoff: max(S - K, 0).
 
@@ -32,31 +35,22 @@ class VanillaCallPayoff(Payoff):
     call(np.array([90, 100, 110]))  # array([0, 0, 10])
     """
 
-    _strike: float
+    strike: float
 
-    def __init__(self, strike: float) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        self._strike = strike
-
-    @property
-    def strike(self) -> float:
-        """Strike price."""
-        return self._strike
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return False
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
 
     def __call__(self, spot: np.ndarray) -> np.ndarray:
         spot_arr = _validate_spot_array(spot)
-        return _call_payoff(spot_arr, self._strike)
+        return _call_payoff(spot_arr, self.strike)
 
     def __repr__(self) -> str:
-        return f"VanillaCallPayoff(strike={self._strike})"
+        return f"VanillaCallPayoff(strike={self.strike})"
 
 
-class VanillaPutPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class VanillaPutPayoff(TerminalPayoff):
     """
     Vanilla put payoff: max(K - S, 0).
 
@@ -71,31 +65,22 @@ class VanillaPutPayoff(Payoff):
     put(np.array([90, 100, 110]))  # array([10, 0, 0])
     """
 
-    _strike: float
+    strike: float
 
-    def __init__(self, strike: float) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        self._strike = strike
-
-    @property
-    def strike(self) -> float:
-        """Strike price."""
-        return self._strike
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return False
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
 
     def __call__(self, spot: np.ndarray) -> np.ndarray:
         spot_arr = _validate_spot_array(spot)
-        return _put_payoff(spot_arr, self._strike)
+        return _put_payoff(spot_arr, self.strike)
 
     def __repr__(self) -> str:
-        return f"VanillaPutPayoff(strike={self._strike})"
+        return f"VanillaPutPayoff(strike={self.strike})"
 
 
-class DigitalCallPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class DigitalCallPayoff(TerminalPayoff):
     """
     Digital (binary) call payoff: pays fixed amount if S >= K.
 
@@ -115,38 +100,25 @@ class DigitalCallPayoff(Payoff):
     digital(np.array([99, 100, 101]))  # array([0, 10, 10])
     """
 
-    _strike: float
-    _payout: float
+    strike: float
+    payout: float = 1.0
 
-    def __init__(self, strike: float, payout: float = 1.0) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        if payout <= 0:
-            raise ValueError(f"Payout must be positive, got {payout}")
-        self._strike = strike
-        self._payout = payout
-
-    @property
-    def strike(self) -> float:
-        return self._strike
-
-    @property
-    def payout(self) -> float:
-        return self._payout
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return False
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
+        if self.payout <= 0:
+            raise ValueError(f"Payout must be positive, got {self.payout}")
 
     def __call__(self, spot: np.ndarray) -> np.ndarray:
         spot_arr = _validate_spot_array(spot)
-        return _digital_call_payoff(spot_arr, self._strike, self._payout)
+        return _digital_call_payoff(spot_arr, self.strike, self.payout)
 
     def __repr__(self) -> str:
-        return f"DigitalCallPayoff(strike={self._strike}, payout={self._payout})"
+        return f"DigitalCallPayoff(strike={self.strike}, payout={self.payout})"
 
 
-class DigitalPutPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class DigitalPutPayoff(TerminalPayoff):
     """
     Digital (binary) put payoff: pays fixed amount if S < K.
 
@@ -163,38 +135,25 @@ class DigitalPutPayoff(Payoff):
     digital(np.array([99, 100, 101]))  # array([10, 0, 0])
     """
 
-    _strike: float
-    _payout: float
+    strike: float
+    payout: float = 1.0
 
-    def __init__(self, strike: float, payout: float = 1.0) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        if payout <= 0:
-            raise ValueError(f"Payout must be positive, got {payout}")
-        self._strike = strike
-        self._payout = payout
-
-    @property
-    def strike(self) -> float:
-        return self._strike
-
-    @property
-    def payout(self) -> float:
-        return self._payout
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return False
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
+        if self.payout <= 0:
+            raise ValueError(f"Payout must be positive, got {self.payout}")
 
     def __call__(self, spot: np.ndarray) -> np.ndarray:
         spot_arr = _validate_spot_array(spot)
-        return _digital_put_payoff(spot_arr, self._strike, self._payout)
+        return _digital_put_payoff(spot_arr, self.strike, self.payout)
 
     def __repr__(self) -> str:
-        return f"DigitalPutPayoff(strike={self._strike}, payout={self._payout})"
+        return f"DigitalPutPayoff(strike={self.strike}, payout={self.payout})"
 
 
-class SpotPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class SpotPayoff(TerminalPayoff):
     """
     Identity payoff: returns the terminal spot price.
 
@@ -207,10 +166,6 @@ class SpotPayoff(Payoff):
     spot(np.array([90, 100, 110]))  # array([90, 100, 110])
     """
 
-    @property
-    def is_path_dependent(self) -> bool:
-        return False
-
     def __call__(self, spot: np.ndarray) -> np.ndarray:
         return _validate_spot_array(spot).copy()
 
@@ -218,7 +173,8 @@ class SpotPayoff(Payoff):
         return "SpotPayoff()"
 
 
-class BondPayoff(Payoff):
+@dataclass(frozen=True, slots=True)
+class BondPayoff(TerminalPayoff):
     """
     Constant payoff: returns a fixed amount regardless of spot.
 
@@ -235,86 +191,11 @@ class BondPayoff(Payoff):
     bond(np.array([90, 100, 110]))  # array([100, 100, 100])
     """
 
-    _notional: float
-
-    def __init__(self, notional: float = 1.0) -> None:
-        self._notional = notional
-
-    @property
-    def notional(self) -> float:
-        return self._notional
-
-    @property
-    def is_path_dependent(self) -> bool:
-        return False
+    notional: float = 1.0
 
     def __call__(self, spot: np.ndarray) -> np.ndarray:
         spot_arr = _validate_spot_array(spot)
-        return np.full_like(spot_arr, self._notional)
+        return np.full_like(spot_arr, self.notional)
 
     def __repr__(self) -> str:
-        return f"BondPayoff(notional={self._notional})"
-
-
-class CompositePayoff(Payoff):
-    """
-    Weighted sum of payoffs for multi-leg strategies.
-
-    Used internally by strategy classes (IronCondor, Butterfly, etc.)
-    and by the portfolio algebra operators (+, -, *).
-    The engine sees this as a single payoff.
-
-    Parameters
-    ----------
-    legs : List[tuple]
-        List of (weight, Payoff) tuples.
-        Weight > 0 for long, < 0 for short.
-
-    Examples
-    --------
-    # Straddle = long call + long put
-    call = VanillaCallPayoff(strike=100)
-    put = VanillaPutPayoff(strike=100)
-    straddle = CompositePayoff([(1.0, call), (1.0, put)])
-    straddle(np.array([90, 100, 110]))  # array([10, 0, 10])
-
-    # Portfolio algebra (equivalent)
-    straddle = call + put
-    straddle(np.array([90, 100, 110]))  # array([10, 0, 10])
-    """
-
-    _legs: list[tuple[int | float, Payoff]]
-
-    def __init__(self, legs: list[tuple[int | float, Payoff]]) -> None:
-        if not legs:
-            raise ValueError("CompositePayoff requires at least one leg")
-        # __call__ evaluates every leg on one shared terminal-spot array; it has
-        # no per-leg path dispatch, so a path-dependent leg cannot be honoured.
-        # Reject it explicitly instead of silently mis-evaluating it on 1D spot.
-        if any(payoff.is_path_dependent for _, payoff in legs):
-            raise ValueError(
-                "CompositePayoff supports only terminal (spot-dependent) legs; "
-                "a path-dependent leg has no terminal-spot payoff here."
-            )
-        self._legs = legs
-
-    @property
-    def legs(self) -> list[tuple[int | float, Payoff]]:
-        """List of (weight, payoff) tuples."""
-        return self._legs
-
-    @property
-    def is_path_dependent(self) -> bool:
-        # Always terminal: path-dependent legs are rejected in __init__.
-        return False
-
-    def __call__(self, spot: np.ndarray) -> np.ndarray:
-        spot_arr = _validate_spot_array(spot)
-        result = np.zeros_like(spot_arr)
-        for weight, payoff in self._legs:
-            result += weight * payoff(spot_arr)
-        return result
-
-    def __repr__(self) -> str:
-        legs_str = ", ".join(f"{w}*{p}" for w, p in self._legs)
-        return f"CompositePayoff([{legs_str}])"
+        return f"BondPayoff(notional={self.notional})"

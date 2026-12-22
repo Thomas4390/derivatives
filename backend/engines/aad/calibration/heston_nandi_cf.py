@@ -49,6 +49,7 @@ def heston_nandi_cf_jax(
     tau: float,
     r: float,
     steps_per_year: int = HESTON_NANDI_STEPS_PER_YEAR,
+    q: float = 0.0,
 ) -> jax.Array:
     """Heston-Nandi log-return CF ``phi_X(u) = E^Q[exp(i u ln(S_T/S_0))]``.
 
@@ -65,9 +66,11 @@ def heston_nandi_cf_jax(
         Time to maturity in years. The discrete horizon is
         ``N = round(tau * steps_per_year)`` steps.
     r : float
-        Annual risk-free rate; the per-step rate is ``r / steps_per_year``.
+        Annual risk-free rate.
     steps_per_year : int
         Trading-day discretization (default 252).
+    q : float, default 0.0
+        Continuous dividend yield; per-step drift is ``(r - q) / steps_per_year``.
 
     Returns
     -------
@@ -75,7 +78,7 @@ def heston_nandi_cf_jax(
         Complex CF values, shape (N,).
     """
     n_steps = max(int(round(float(tau) * steps_per_year)), 1)
-    r_step = r / steps_per_year
+    r_step = (r - q) / steps_per_year
 
     phi = 1j * (u * 1.0 + 0.0j)  # promote to complex, phi = i u
     a0 = jnp.zeros_like(phi)

@@ -18,12 +18,13 @@ Created: 2026
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 
 import numpy as np
 
-logger = logging.getLogger(__name__)
+from backend.utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 from backend.utils.constants.monte_carlo import (
     DEFAULT_MC_PATHS,
@@ -33,8 +34,8 @@ from backend.utils.constants.monte_carlo import (
     DEFAULT_VOL_BUMP,
 )
 from backend.utils.constants.time import CALENDAR_DAYS_PER_YEAR
-from backend.core.interfaces import Instrument, Model, PricingEngine
-from backend.core.market import EnrichedMarketEnvironment, MarketEnvironment, YieldCurve
+from backend.core.interfaces import Model, Priceable, PricingEngine
+from backend.core.market import MarketEnvironment
 from backend.core.result_types import (
     ExerciseStyle,
     GreeksResult,
@@ -43,10 +44,12 @@ from backend.core.result_types import (
     StructuredProductResult,
 )
 from backend.core.structured_product import (
+    ComponentCategory,
     EvaluationContext,
     ObservationSchedule,
     StructuredProduct,
 )
+from backend.rust_accel import check_rng
 
 from typing import TYPE_CHECKING
 
@@ -79,6 +82,10 @@ class StructuredProductMCEngine(PricingEngine):
     n_steps_per_year: int = DEFAULT_MC_STEPS_PER_YEAR
     seed: int | None = None
     antithetic: bool = True
+    rng: str = "rust"
+
+    def __post_init__(self) -> None:
+        check_rng(self.rng)
 
     # =========================================================================
     # PricingEngine interface
@@ -92,32 +99,35 @@ class StructuredProductMCEngine(PricingEngine):
     def supported_exercises(self) -> list[ExerciseStyle]:
         return [ExerciseStyle.EUROPEAN]
 
-    def can_price(self, instrument: Instrument, model: Model) -> bool:
-        return isinstance(instrument, StructuredProduct)
+    def can_price(self, instrument: Priceable, model: Model) -> bool:
+        return (
+            isinstance(instrument, StructuredProduct)
+            and PricingCapability.MONTE_CARLO in model.supported_engines
+        )
 
     def price(
         self,
-        instrument: Instrument,
+        instrument: Priceable,
         model: Model,
         market: MarketEnvironment,
     ) -> PricingResult:
         """
         PricingEngine-compatible pricing entry point.
 
-        Delegates to ``price_structured()`` and wraps the result
-        in a ``PricingResult`` with structured-product metadata.
+        Delegates to ``price_structured()`` and returns the
+        :class:`StructuredProductResult` (a :class:`PricingResult` subclass
+        with ``is_structured == True`` AND backward-compatible ``metadata``).
         """
+        from dataclasses import replace
+
         if not isinstance(instrument, StructuredProduct):
             raise TypeError(
                 f"StructuredProductMCEngine requires a StructuredProduct, "
                 f"got {type(instrument).__name__}"
             )
         sp_result = self.price_structured(instrument, model, market)
-        return PricingResult(
-            price=sp_result.price,
-            engine=sp_result.engine,
-            model=sp_result.model,
-            error=sp_result.error,
+        return replace(
+            sp_result,
             metadata={
                 "fair_value": sp_result.fair_value,
                 "notional": sp_result.notional,
@@ -236,15 +246,6 @@ class StructuredProductMCEngine(PricingEngine):
         s0_reference: float = -1.0,
     ) -> dict[str, object]:
         """Generic fallback: evaluate each component via EvaluationContext."""
-        from backend.instruments.structured.components import (
-            AutocallTrigger,
-            BondFloor,
-            ConditionalCoupon,
-            FixedCoupon,
-            KnockInPut,
-            SnowballCoupon,
-        )
-
         n_paths = paths.shape[0]
 
         # Build obs_dt if not provided (backward compat)
@@ -274,13 +275,12 @@ class StructuredProductMCEngine(PricingEngine):
             contribution = comp.evaluate_in_context(ctx)
             pv += contribution
 
-            # Tag by component type for decomposition
-            if isinstance(comp, BondFloor):
+            # Polymorphic bucketing via ComponentCategory
+            category = comp.category
+            if category in (ComponentCategory.BOND_FLOOR, ComponentCategory.TRIGGER):
                 bond_floor_pv += contribution
-            elif isinstance(comp, (FixedCoupon, ConditionalCoupon, SnowballCoupon)):
+            elif category == ComponentCategory.COUPON:
                 coupon_pv += contribution
-            elif isinstance(comp, (AutocallTrigger, KnockInPut)):
-                bond_floor_pv += contribution
             else:
                 option_pv += contribution
 
@@ -335,54 +335,67 @@ class StructuredProductMCEngine(PricingEngine):
         -------
         GreeksResult
         """
-        # Pre-generate random draws once — reused by every bumped scenario
+        # Pre-generate CRN normals for GBM (fast pure-NumPy vectorised paths).
+        # For stochastic-vol / jump models (Heston, Bates, Merton, GARCH), keep
+        # z_matrix=None and rely on a fixed deterministic seed in model.create_simulator()
+        # so the true dynamics are preserved instead of collapsing to GBM.
         seed = self.seed if self.seed is not None else 42
-        n_steps = max(1, int(product.maturity * self.n_steps_per_year))
-        half = self.n_paths // 2 if self.antithetic else self.n_paths
-        rng = np.random.default_rng(seed)
-        z = rng.standard_normal((half, n_steps))
+        use_gbm_z = PricingCapability.ANALYTICAL in model.supported_engines
+        z: np.ndarray | None = None
+        if use_gbm_z:
+            n_steps = max(1, int(product.maturity * self.n_steps_per_year))
+            half = self.n_paths // 2 if self.antithetic else self.n_paths
+            rng = np.random.default_rng(seed)
+            z = rng.standard_normal((half, n_steps))
+        prev_seed = self.seed
+        if not use_gbm_z and self.seed is None:
+            self.seed = seed
 
-        # Fix the reference level to the current spot so that bumped
-        # scenarios correctly shift relative performance ratios.
-        s0_ref = market.spot
+        try:
+            # Fix the reference level to the current spot so that bumped
+            # scenarios correctly shift relative performance ratios.
+            s0_ref = market.spot
 
-        # Base price
-        v0 = self.price_structured(
-            product, model, market, s0_reference=s0_ref, z_matrix=z
-        ).price
+            # Base price
+            v0 = self.price_structured(
+                product, model, market, s0_reference=s0_ref, z_matrix=z
+            ).price
 
-        # Delta (spot bump)
-        h_s = market.spot * spot_bump
-        v_up = self.price_structured(
-            product, model, market.bump_spot(h_s), s0_reference=s0_ref, z_matrix=z
-        ).price
-        v_down = self.price_structured(
-            product, model, market.bump_spot(-h_s), s0_reference=s0_ref, z_matrix=z
-        ).price
-        delta = (v_up - v_down) / (2 * h_s)
-        gamma = (v_up - 2 * v0 + v_down) / (h_s**2)
+            # Delta (spot bump)
+            h_s = market.spot * spot_bump
+            v_up = self.price_structured(
+                product, model, market.bump_spot(h_s), s0_reference=s0_ref, z_matrix=z
+            ).price
+            v_down = self.price_structured(
+                product, model, market.bump_spot(-h_s), s0_reference=s0_ref, z_matrix=z
+            ).price
+            delta = (v_up - v_down) / (2 * h_s)
+            gamma = (v_up - 2 * v0 + v_down) / (h_s**2)
 
-        # Rho (rate bump)
-        h_r = rate_bump
-        v_r_up = self.price_structured(
-            product, model, market.bump_rate(h_r), s0_reference=s0_ref, z_matrix=z
-        ).price
-        v_r_down = self.price_structured(
-            product, model, market.bump_rate(-h_r), s0_reference=s0_ref, z_matrix=z
-        ).price
-        rho = (v_r_up - v_r_down) / (2 * h_r) / 100
+            # Rho (rate bump)
+            h_r = rate_bump
+            v_r_up = self.price_structured(
+                product, model, market.bump_rate(h_r), s0_reference=s0_ref, z_matrix=z
+            ).price
+            v_r_down = self.price_structured(
+                product, model, market.bump_rate(-h_r), s0_reference=s0_ref, z_matrix=z
+            ).price
+            rho = (v_r_up - v_r_down) / (2 * h_r) / 100
 
-        # Vega (vol bump)
-        vega = self._compute_vega(
-            product, model, market, vol_bump, s0_ref=s0_ref, z_matrix=z
-        )
+            # Vega (vol bump)
+            vega = self._compute_vega(
+                product, model, market, vol_bump, s0_ref=s0_ref, z_matrix=z
+            )
 
-        # Theta (1-day decay)
-        theta = self._compute_theta(
-            product, model, market, v0, s0_ref=s0_ref, z_matrix=z
-        )
+            # Theta (1-day decay)
+            theta = self._compute_theta(
+                product, model, market, v0, s0_ref=s0_ref, z_matrix=z
+            )
+        finally:
+            self.seed = prev_seed
 
         return GreeksResult(
+            price=v0,
             delta=delta,
             gamma=gamma,
             theta=theta,
@@ -524,7 +537,16 @@ class StructuredProductMCEngine(PricingEngine):
         if z_matrix is not None:
             return self._simulate_from_z(product, model, market, z_matrix)
         n_steps = max(1, int(product.maturity * self.n_steps_per_year))
-        simulator = model.create_simulator(antithetic=self.antithetic)
+        try:
+            simulator = model.create_simulator(antithetic=self.antithetic, rng=self.rng)
+        except TypeError:
+            try:
+                simulator = model.create_simulator(antithetic=self.antithetic)
+            except TypeError:
+                try:
+                    simulator = model.create_simulator(rng=self.rng)
+                except TypeError:
+                    simulator = model.create_simulator()
         return simulator.simulate_paths(
             s0=market.spot,
             mu=market.rate - market.dividend_yield,
@@ -555,9 +577,7 @@ class StructuredProductMCEngine(PricingEngine):
         """
         params = model.get_parameters()
         if "v0" in params or "kappa" in params:
-            import logging
-
-            logging.getLogger(__name__).warning(
+            logger.warning(
                 "CRN Greeks for structured products use GBM approximation "
                 "with sigma=sqrt(v0) for model '%s'. Stochastic volatility "
                 "dynamics are not captured in bump-and-reprice scenarios.",
@@ -644,9 +664,7 @@ class StructuredProductMCEngine(PricingEngine):
         times: np.ndarray,
     ) -> np.ndarray:
         """Get discount factors from market, using yield curve if available."""
-        if isinstance(market, EnrichedMarketEnvironment):
-            return market.discount_factors(times)
-        return np.exp(-market.rate * times)
+        return market.discount_factors(times)
 
     @staticmethod
     def _get_discount_factor(
@@ -654,9 +672,7 @@ class StructuredProductMCEngine(PricingEngine):
         t: float,
     ) -> float:
         """Get single discount factor."""
-        if isinstance(market, EnrichedMarketEnvironment):
-            return market.discount_factor(t)
-        return float(np.exp(-market.rate * t))
+        return market.discount_factor(t)
 
     def _build_result(
         self,
@@ -670,7 +686,7 @@ class StructuredProductMCEngine(PricingEngine):
         autocall_probability: float,
     ) -> StructuredProductResult:
         """Build StructuredProductResult from per-path PVs."""
-        from backend.engines.structured.kernels import aggregate_result_stats
+        from backend.math_kernels.structured import aggregate_result_stats
 
         notional = product.notional
         df_terminal = self._get_discount_factor(market, product.maturity)

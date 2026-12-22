@@ -13,7 +13,6 @@ Created: 2026
 
 from __future__ import annotations
 
-import logging
 import time
 
 import numpy as np
@@ -21,9 +20,10 @@ import numpy as np
 from backend.calibration.base import BaseCalibrator, CalibrationResult
 from backend.calibration.market_data import OptionMarketData
 from backend.models.gbm import GBMModel
+from backend.utils.logging import get_logger
 from backend.utils.math import implied_volatility
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class ImpliedVolCalibrator(BaseCalibrator):

@@ -33,8 +33,8 @@ Created: 2026
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from backend.simulation.models.heston_nandi_garch import HestonNandiGARCHSimulator
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HestonNandiGARCHModel(Model):
     """Heston-Nandi (2000) risk-neutral GARCH(1,1) option-pricing model."""
 
@@ -85,8 +85,35 @@ class HestonNandiGARCHModel(Model):
             )
 
     @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier."""
+        return "heston_nandi"
+
+    @property
     def name(self) -> str:
         return "Heston-Nandi GARCH"
+
+    @property
+    def initial_vol(self) -> float:
+        """Annualized initial volatility ``sqrt(h0 * steps_per_year)``."""
+        return float(np.sqrt(self.h0 * self.steps_per_year))
+
+    def with_bumped_vol(self, bump: float, *, parallel_theta: bool = False) -> Self:
+        """Return a copy with ``h0`` bumped in annualized vol space.
+
+        When ``parallel_theta`` is true and the process is stationary
+        (``persistence < 1``), shifts ``long_run_volatility`` by ``bump`` as well
+        and solves for the matching ``omega >= 0`` instead of scaling ``omega``
+        by ``new_h0 / h0``.
+        """
+        new_ann_vol = max(self.initial_vol + bump, 1e-6)
+        new_h0 = (new_ann_vol**2) / self.steps_per_year
+        if parallel_theta and self.is_stationary:
+            new_lr_vol = max(self.long_run_volatility + bump, 1e-6)
+            new_h_inf = (new_lr_vol**2) / self.steps_per_year
+            new_omega = max(new_h_inf * (1.0 - self.persistence) - self.alpha, 0.0)
+            return replace(self, h0=new_h0, omega=new_omega)
+        return replace(self, h0=new_h0)
 
     @property
     def supported_engines(self) -> list[PricingCapability]:

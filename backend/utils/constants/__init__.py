@@ -32,6 +32,7 @@ from backend.utils.constants.time import (
 
 # --- numerical ---
 from backend.utils.constants.numerical import (
+    CF_EXP_OVERFLOW_GUARD,
     DEFAULT_TOLERANCE,
     DEFAULT_YIELD_CURVE_TENORS,
     DIVIDEND_YIELD_MAX,
@@ -40,6 +41,10 @@ from backend.utils.constants.numerical import (
     FFT_DEFAULT_N,
     GARCH_CALIBRATION_VARIANCE_FLOOR,
     GARCH_VARIANCE_FLOOR,
+    IV_BISECTION_DOWN,
+    IV_BISECTION_UP,
+    IV_SIGMA_MIN,
+    IV_VEGA_FLOOR,
     LOG_2PI,
     MIN_MATURITY,
     PUT_CALL_PARITY_TOLERANCE,
@@ -139,6 +144,7 @@ __all__ = [
     "OBSERVATION_PERIODS",
     "TRADING_DAYS_PER_YEAR",
     # Numerical
+    "CF_EXP_OVERFLOW_GUARD",
     "DEFAULT_TOLERANCE",
     "DEFAULT_YIELD_CURVE_TENORS",
     "DIVIDEND_YIELD_MAX",
@@ -147,6 +153,10 @@ __all__ = [
     "FFT_DEFAULT_N",
     "GARCH_CALIBRATION_VARIANCE_FLOOR",
     "GARCH_VARIANCE_FLOOR",
+    "IV_BISECTION_DOWN",
+    "IV_BISECTION_UP",
+    "IV_SIGMA_MIN",
+    "IV_VEGA_FLOOR",
     "LOG_2PI",
     "MIN_MATURITY",
     "PUT_CALL_PARITY_TOLERANCE",

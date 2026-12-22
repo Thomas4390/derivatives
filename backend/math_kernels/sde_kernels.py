@@ -21,6 +21,8 @@ import math
 import numpy as np
 from numba import njit
 
+from backend.utils.jump import lognormal_jump_compensator_njit
+
 # =============================================================================
 # Generic SDE Schemes
 # =============================================================================
@@ -404,7 +406,7 @@ def merton_jump_step(
         Updated spot price
     """
     # Compensator
-    kappa = math.exp(alpha_j + 0.5 * sigma_j * sigma_j) - 1.0
+    kappa = lognormal_jump_compensator_njit(alpha_j, sigma_j)
 
     # Diffusion component
     drift = (mu - lam * kappa - 0.5 * sigma * sigma) * dt

@@ -12,8 +12,9 @@ Created: 2026
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 from backend.core.interfaces import Instrument, Payoff
-from backend.instruments._frozen import FrozenInstrument
 from backend.core.result_types import ExerciseStyle
 from backend.instruments.payoffs import (
     DigitalCallPayoff,
@@ -61,7 +62,8 @@ from backend.instruments.exotic_options import (  # noqa: F401
 # =============================================================================
 
 
-class VanillaOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class VanillaOption(Instrument):
     """
     Vanilla European/American option.
 
@@ -87,51 +89,24 @@ class VanillaOption(FrozenInstrument, Instrument):
     put = VanillaOption(strike=100, maturity=0.5, is_call=False, exercise=ExerciseStyle.AMERICAN)
     """
 
-    __slots__ = ("_strike", "_maturity", "_is_call", "_exercise", "_payoff")
+    strike: float
+    maturity: float = field()
+    is_call: bool
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike: float,
-        maturity: float,
-        is_call: bool,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
 
-        object.__setattr__(self, "_strike", strike)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_exercise", exercise)
-
-        # Cache the payoff object for immutability
-        if is_call:
-            cached_payoff = VanillaCallPayoff(strike)
-        else:
-            cached_payoff = VanillaPutPayoff(strike)
+        cached_payoff: Payoff = (
+            VanillaCallPayoff(self.strike)
+            if self.is_call
+            else VanillaPutPayoff(self.strike)
+        )
         object.__setattr__(self, "_payoff", cached_payoff)
-
-    @property
-    def strike(self) -> float:
-        """Strike price."""
-        return self._strike
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration in years."""
-        return self._maturity
-
-    @property
-    def is_call(self) -> bool:
-        """True for call, False for put."""
-        return self._is_call
-
-    @property
-    def exercise(self) -> ExerciseStyle:
-        """Exercise style."""
-        return self._exercise
 
     @property
     def payoff(self) -> Payoff:
@@ -141,31 +116,18 @@ class VanillaOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        return "call" if self._is_call else "put"
+        return "call" if self.is_call else "put"
 
     def __repr__(self) -> str:
         return (
-            f"VanillaOption({self.option_type}, K={self._strike}, "
-            f"T={self._maturity}, {self._exercise.name})"
+            f"VanillaOption({self.option_type}, K={self.strike}, "
+            f"T={self.maturity}, {self.exercise.name})"
         )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, VanillaOption):
-            return NotImplemented
-        return (
-            self._strike == other._strike
-            and self._maturity == other._maturity
-            and self._is_call == other._is_call
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash((self._strike, self._maturity, self._is_call, self._exercise))
 
 
 # =============================================================================
@@ -173,7 +135,8 @@ class VanillaOption(FrozenInstrument, Instrument):
 # =============================================================================
 
 
-class DigitalOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class DigitalOption(Instrument):
     """
     Digital (binary) option.
 
@@ -198,55 +161,27 @@ class DigitalOption(FrozenInstrument, Instrument):
     digital = DigitalOption(strike=100, maturity=0.5, is_call=True, payout=10)
     """
 
-    __slots__ = ("_strike", "_maturity", "_is_call", "_payout", "_exercise", "_payoff")
+    strike: float
+    maturity: float = field()
+    is_call: bool
+    payout: float = 1.0
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike: float,
-        maturity: float,
-        is_call: bool,
-        payout: float = 1.0,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if payout <= 0:
-            raise ValueError(f"Payout must be positive, got {payout}")
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if self.payout <= 0:
+            raise ValueError(f"Payout must be positive, got {self.payout}")
 
-        object.__setattr__(self, "_strike", strike)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_payout", payout)
-        object.__setattr__(self, "_exercise", exercise)
-
-        # Cache the payoff object for immutability
-        if is_call:
-            cached_payoff = DigitalCallPayoff(strike, payout)
-        else:
-            cached_payoff = DigitalPutPayoff(strike, payout)
+        cached_payoff: Payoff = (
+            DigitalCallPayoff(self.strike, self.payout)
+            if self.is_call
+            else DigitalPutPayoff(self.strike, self.payout)
+        )
         object.__setattr__(self, "_payoff", cached_payoff)
-
-    @property
-    def strike(self) -> float:
-        return self._strike
-
-    @property
-    def maturity(self) -> float:
-        return self._maturity
-
-    @property
-    def is_call(self) -> bool:
-        return self._is_call
-
-    @property
-    def payout(self) -> float:
-        return self._payout
-
-    @property
-    def exercise(self) -> ExerciseStyle:
-        return self._exercise
 
     @property
     def payoff(self) -> Payoff:
@@ -256,33 +191,17 @@ class DigitalOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        return "digital_call" if self._is_call else "digital_put"
+        return "digital_call" if self.is_call else "digital_put"
 
     def __repr__(self) -> str:
         return (
-            f"DigitalOption({self.option_type}, K={self._strike}, "
-            f"T={self._maturity}, payout={self._payout})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, DigitalOption):
-            return NotImplemented
-        return (
-            self._strike == other._strike
-            and self._maturity == other._maturity
-            and self._is_call == other._is_call
-            and self._payout == other._payout
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (self._strike, self._maturity, self._is_call, self._payout, self._exercise)
+            f"DigitalOption({self.option_type}, K={self.strike}, "
+            f"T={self.maturity}, payout={self.payout})"
         )
 
 

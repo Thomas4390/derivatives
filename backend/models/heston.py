@@ -24,8 +24,8 @@ Created: 2026
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 # =============================================================================
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HestonModel(Model):
     """
     Heston (1993) Stochastic Volatility Model.
@@ -115,9 +115,27 @@ class HestonModel(Model):
             raise ValueError(f"rho must be in [-1, 1], got {self.rho}")
 
     @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier."""
+        return "heston"
+
+    @property
     def name(self) -> str:
         """Human-readable model name."""
         return "Heston Stochastic Volatility"
+
+    @property
+    def initial_vol(self) -> float:
+        """Initial annualized volatility ``sqrt(v0)``."""
+        return float(np.sqrt(self.v0))
+
+    def with_bumped_vol(self, bump: float, *, parallel_theta: bool = False) -> Self:
+        """Return a copy with initial vol bumped by ``bump`` (optionally shifting ``theta``)."""
+        new_v0 = max(max(float(np.sqrt(self.v0)) + bump, 0.0) ** 2, 1e-8)
+        if parallel_theta:
+            new_theta = max(max(float(np.sqrt(self.theta)) + bump, 0.0) ** 2, 1e-8)
+            return replace(self, v0=new_v0, theta=new_theta)
+        return replace(self, v0=new_v0)
 
     @property
     def supported_engines(self) -> list[PricingCapability]:
@@ -125,6 +143,7 @@ class HestonModel(Model):
         return [
             PricingCapability.FFT,
             PricingCapability.MONTE_CARLO,
+            PricingCapability.AAD,
         ]
 
     def get_parameters(self) -> dict[str, Any]:
@@ -246,25 +265,16 @@ class HestonModel(Model):
         """
         return np.sqrt(max(v, 0.0)) * s
 
-    def variance_drift(self, v: float) -> float:
+    def variance_drift(self, v: float, s: float = 0.0, t: float = 0.0) -> float:
         """
-        Drift of the variance process.
+        Drift of the variance process: ``kappa * (theta - v)``.
 
-        dV = kappa * (theta - V) * dt + ...
-
-        Parameters
-        ----------
-        v : float
-            Current variance
-
-        Returns
-        -------
-        float
-            Variance drift
+        Optional ``s`` and ``t`` arguments match the 3-argument callable
+        expected by :class:`GenericEulerSimulator`.
         """
         return self.kappa * (self.theta - v)
 
-    def variance_diffusion(self, v: float) -> float:
+    def variance_diffusion(self, v: float, s: float = 0.0, t: float = 0.0) -> float:
         """
         Diffusion of the variance process.
 

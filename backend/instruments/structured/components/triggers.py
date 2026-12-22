@@ -11,7 +11,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from backend.core.structured_product import EvaluationContext, ProductComponent
+from backend.core.structured_product import (
+    ComponentCategory,
+    EvaluationContext,
+    ProductComponent,
+)
 
 
 # =============================================================================
@@ -41,10 +45,15 @@ class AutocallTrigger(ProductComponent):
 
     trigger_level: float
     notional: float
+    first_call_time: float = 0.0
 
     @property
     def name(self) -> str:
         return f"AutocallTrigger({self.trigger_level:.0%})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.TRIGGER
 
     def evaluate(
         self,
@@ -60,6 +69,8 @@ class AutocallTrigger(ProductComponent):
         called = np.zeros(n_paths, dtype=bool)
 
         for j in range(len(obs_indices)):
+            if time_grid[obs_indices[j]] + 1e-10 < self.first_call_time:
+                continue
             spot_j = paths[:, obs_indices[j]]
             perf = spot_j / s0
 
@@ -74,6 +85,8 @@ class AutocallTrigger(ProductComponent):
         """Evaluate autocall trigger, mutating ctx.alive and ctx.terminated_at_obs."""
         pv = np.zeros(ctx.n_paths)
         for j in range(ctx.n_obs):
+            if ctx.time_grid[ctx.obs_indices[j]] + 1e-10 < self.first_call_time:
+                continue
             perf = ctx.performance_at(j)
             trigger_now = ctx.alive & (perf >= self.trigger_level)
             pv += np.where(trigger_now, self.notional * ctx.discount_factors[j], 0.0)
@@ -108,6 +121,8 @@ class AutocallTrigger(ProductComponent):
         call_time_idx = np.full(n_paths, -1, dtype=np.int64)
 
         for j in range(len(obs_indices)):
+            if time_grid[obs_indices[j]] + 1e-10 < self.first_call_time:
+                continue
             spot_j = paths[:, obs_indices[j]]
             perf = spot_j / s0
 

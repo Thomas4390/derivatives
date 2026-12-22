@@ -26,6 +26,11 @@ Created: 2026
 from backend.core.result_types import GreeksResult
 
 # =============================================================================
+# Main Portfolio Class
+# =============================================================================
+from backend.portfolio._arrays import positions_to_arrays
+
+# =============================================================================
 # Breakeven Analysis
 # =============================================================================
 from backend.portfolio.breakeven import (
@@ -79,14 +84,11 @@ from backend.portfolio.pnl import (
     prepare_position_arrays,
     warm_up_jit,
 )
-
-# =============================================================================
-# Main Portfolio Class
-# =============================================================================
 from backend.portfolio.portfolio import OptionsPortfolio
 from backend.portfolio.positions import (
-    # Classes
+    # Protocol & Classes
     PortfolioPosition,
+    Position,
     StockPosition,
     StructuredProductPosition,
     # Factory functions
@@ -113,10 +115,12 @@ from backend.portfolio.risk_analysis import (
 __all__ = [
     # Main class
     "OptionsPortfolio",
-    # Position classes
+    # Position protocol, classes & array helper
+    "Position",
     "PortfolioPosition",
     "StockPosition",
     "StructuredProductPosition",
+    "positions_to_arrays",
     # Factory functions
     "long_call",
     "short_call",

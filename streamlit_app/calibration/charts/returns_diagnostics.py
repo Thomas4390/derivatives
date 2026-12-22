@@ -44,6 +44,10 @@ def _autocorrelation(x: np.ndarray, max_lag: int) -> np.ndarray:
     return out
 
 
+# Unified-hover header: the observation index, printed once for every trace.
+_T_HOVER_TITLE = "<b>t=%{x}</b>"
+
+
 def render_conditional_volatility(
     log_returns: np.ndarray,
     variance_series: np.ndarray,
@@ -66,7 +70,7 @@ def render_conditional_volatility(
             mode="lines",
             line=dict(color=COLORS["text_muted"], width=0.9),
             name="log-returns (%)",
-            hovertemplate="t=%{x}<br>r=%{y:.3f}%<extra></extra>",
+            hovertemplate="r=%{y:.3f}%<extra></extra>",
             yaxis="y",
         )
     )
@@ -77,7 +81,7 @@ def render_conditional_volatility(
             mode="lines",
             line=dict(color=COLORS["primary"], width=2.0),
             name="σ_t (annualised, %)",
-            hovertemplate="t=%{x}<br>σ_t=%{y:.2f}%<extra></extra>",
+            hovertemplate="σ_t=%{y:.2f}%<extra></extra>",
             yaxis="y2",
         )
     )
@@ -85,6 +89,7 @@ def render_conditional_volatility(
         fig,
         height=380,
         title="Conditional volatility · model-implied σ_t over the sample",
+        hover_title=_T_HOVER_TITLE,
     )
     fig.update_layout(
         yaxis=dict(
@@ -135,7 +140,7 @@ def render_conditional_volatility_overlay(
             mode="lines",
             line=dict(color=COLORS["text_muted"], width=0.9),
             name="log-returns (%)",
-            hovertemplate="t=%{x}<br>r=%{y:.3f}%<extra></extra>",
+            hovertemplate="r=%{y:.3f}%<extra></extra>",
             yaxis="y",
         )
     )
@@ -152,7 +157,7 @@ def render_conditional_volatility_overlay(
                 line=dict(color=style["color"], dash=style["dash"], width=2.0),
                 name=label,
                 legendgroup=label,
-                hovertemplate=f"<b>{label}</b><br>t=%{{x}}<br>σ_t=%{{y:.2f}}%<extra></extra>",
+                hovertemplate=f"<b>{label}</b> σ_t=%{{y:.2f}}%<extra></extra>",
                 yaxis="y2",
             )
         )
@@ -160,6 +165,7 @@ def render_conditional_volatility_overlay(
         fig,
         height=380,
         title="Conditional volatility · model-implied σ_t over the sample",
+        hover_title=_T_HOVER_TITLE,
     )
     fig.update_layout(
         yaxis=dict(
@@ -210,7 +216,7 @@ def render_standardised_residuals_qq(z_residuals: np.ndarray) -> go.Figure:
                 color=COLORS["info"], size=6, line=dict(color=COLORS["plot"], width=0.5)
             ),
             name="empirical",
-            hovertemplate="theory=%{x:.2f}<br>empirical=%{y:.2f}<extra></extra>",
+            hovertemplate="empirical=%{y:.2f}<extra></extra>",
         )
     )
     fig.add_trace(
@@ -226,6 +232,7 @@ def render_standardised_residuals_qq(z_residuals: np.ndarray) -> go.Figure:
         fig,
         height=380,
         title="QQ-plot · standardised residuals z_t = r_t / σ_t vs N(0, 1)",
+        hover_title="<b>theory=%{x:.2f}</b>",
     )
     fig.update_xaxes(title="Theoretical Quantiles  N(0, 1)")
     fig.update_yaxes(title="Empirical Quantiles  zₜ = rₜ / σₜ")
@@ -266,7 +273,7 @@ def render_squared_residuals_acf(
             y=acf,
             marker_color=bar_colors,
             name="ρ(z², lag)",
-            hovertemplate="lag %{x}<br>ρ=%{y:.3f}<extra></extra>",
+            hovertemplate="ρ=%{y:.3f}<extra></extra>",
             showlegend=False,
         )
     )
@@ -278,6 +285,7 @@ def render_squared_residuals_acf(
         height=320,
         title="ACF of squared standardised residuals · "
         "bars outside ±2/√T (dotted) → remaining ARCH effect",
+        hover_title="<b>lag %{x}</b>",
     )
     fig.update_xaxes(title="Lag k  (observations)", tickmode="linear", dtick=1)
     fig.update_yaxes(

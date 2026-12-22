@@ -35,7 +35,10 @@ Created: 2026
 
 from backend.simulation.base import (
     BaseSimulator,
+    FellerCapable,
+    LongRunVarianceCapable,
     SimulationResult,
+    StationarityCapable,
     StochasticVolatilityMixin,
 )
 
@@ -80,6 +83,16 @@ def __getattr__(name: str):
         from backend.simulation.models.gjr_garch import GJRGARCHSimulator
 
         return GJRGARCHSimulator
+    if name == "HestonNandiGARCHSimulator":
+        from backend.simulation.models.heston_nandi_garch import (
+            HestonNandiGARCHSimulator,
+        )
+
+        return HestonNandiGARCHSimulator
+    if name == "GARCHRiskNeutralSimulator":
+        from backend.simulation.models.garch_q import GARCHRiskNeutralSimulator
+
+        return GARCHRiskNeutralSimulator
 
     # Convenience Functions
     if name == "simulate_gbm":
@@ -148,6 +161,14 @@ def __getattr__(name: str):
         from backend.simulation.factory import create_gjr_garch
 
         return create_gjr_garch
+    if name == "create_heston_nandi":
+        from backend.simulation.factory import create_heston_nandi
+
+        return create_heston_nandi
+    if name == "create_garch_q":
+        from backend.simulation.factory import create_garch_q
+
+        return create_garch_q
     if name == "list_models":
         from backend.simulation.factory import list_models
 
@@ -211,10 +232,13 @@ def __getattr__(name: str):
 # =============================================================================
 
 __all__ = [
-    # Core classes
+    # Core classes & capability protocols
     "BaseSimulator",
     "SimulationResult",
     "StochasticVolatilityMixin",
+    "LongRunVarianceCapable",
+    "FellerCapable",
+    "StationarityCapable",
     # Enums
     "ModelType",
     "DiscretizationScheme",
@@ -227,6 +251,8 @@ __all__ = [
     "GARCHSimulator",
     "NGARCHSimulator",
     "GJRGARCHSimulator",
+    "HestonNandiGARCHSimulator",
+    "GARCHRiskNeutralSimulator",
     # Convenience functions
     "simulate_gbm",
     "simulate_heston",
@@ -245,6 +271,8 @@ __all__ = [
     "create_garch",
     "create_ngarch",
     "create_gjr_garch",
+    "create_heston_nandi",
+    "create_garch_q",
     "list_models",
     "get_model_info",
     # P&L Engine

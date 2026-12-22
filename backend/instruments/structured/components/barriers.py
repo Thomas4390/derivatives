@@ -11,8 +11,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from backend.core.structured_product import EvaluationContext, ProductComponent
-from backend.engines.structured_kernels import check_barrier_breach
+from backend.core.structured_product import (
+    ComponentCategory,
+    EvaluationContext,
+    ProductComponent,
+)
+from backend.math_kernels.structured import check_barrier_breach
 
 
 # =============================================================================
@@ -37,7 +41,8 @@ class KnockInPut(ProductComponent):
     notional : float
         Product notional.
     monitoring : str
-        'continuous' (min of path) or 'discrete' (only at observation dates).
+        'continuous' (min of path), 'discrete' (observation dates), or
+        'maturity' (European barrier checked at final maturity only).
     """
 
     barrier: float
@@ -45,16 +50,21 @@ class KnockInPut(ProductComponent):
     monitoring: str = "continuous"
 
     def __post_init__(self) -> None:
-        if not 0.0 < self.barrier < 1.0:
-            raise ValueError(f"barrier must be in (0, 1), got {self.barrier}")
-        if self.monitoring not in ("continuous", "discrete"):
+        if not 0.0 < self.barrier <= 1.0:
+            raise ValueError(f"barrier must be in (0, 1], got {self.barrier}")
+        if self.monitoring not in ("continuous", "discrete", "maturity"):
             raise ValueError(
-                f"monitoring must be 'continuous' or 'discrete', got '{self.monitoring}'"
+                "monitoring must be 'continuous', 'discrete', or 'maturity', "
+                f"got '{self.monitoring}'"
             )
 
     @property
     def name(self) -> str:
         return f"KnockInPut(barrier={self.barrier:.0%}, {self.monitoring})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
 
     def evaluate(
         self,
@@ -63,16 +73,19 @@ class KnockInPut(ProductComponent):
         obs_indices: np.ndarray,
         discount_factors: np.ndarray,
     ) -> np.ndarray:
-        breached = check_barrier_breach(
-            paths=paths,
-            barrier_fraction=self.barrier,
-            obs_indices=obs_indices,
-            continuous=(self.monitoring == "continuous"),
-            breach_below=True,
-        )
-
         s0 = paths[:, 0]
         s_t = paths[:, -1]
+        if self.monitoring == "maturity":
+            breached = s_t <= (self.barrier * s0)
+        else:
+            breached = check_barrier_breach(
+                paths=paths,
+                barrier_fraction=self.barrier,
+                obs_indices=obs_indices,
+                continuous=(self.monitoring == "continuous"),
+                breach_below=True,
+            )
+
         df_terminal = discount_factors[-1]
 
         terminal_pv = np.where(
@@ -86,11 +99,14 @@ class KnockInPut(ProductComponent):
     def evaluate_in_context(self, ctx: EvaluationContext) -> np.ndarray:
         """Evaluate knock-in put respecting ctx.alive (only non-autocalled paths get terminal payoff)."""
         s0 = ctx.s0
+        s_t = ctx.paths[:, -1]
 
         # Check barrier breach
         if self.monitoring == "continuous":
             path_min = np.min(ctx.paths, axis=1)
             breached = path_min <= (self.barrier * s0)
+        elif self.monitoring == "maturity":
+            breached = s_t <= (self.barrier * s0)
         else:
             obs_prices = ctx.paths[:, ctx.obs_indices]
             obs_min = np.min(obs_prices, axis=1)
@@ -98,7 +114,6 @@ class KnockInPut(ProductComponent):
 
         ctx.ki_breached = breached
 
-        s_t = ctx.paths[:, -1]
         terminal_perf = s_t / s0
 
         # Only alive paths (not autocalled) receive the terminal payoff
@@ -162,16 +177,18 @@ class GearedKnockInPut(ProductComponent):
     def name(self) -> str:
         return f"GearedKnockInPut(barrier={self.barrier:.0%}, gearing={self.effective_gearing:.2f})"
 
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
+
     def _check_breach(
         self, paths: np.ndarray, s0: np.ndarray, obs_indices: np.ndarray
     ) -> np.ndarray:
-        return check_barrier_breach(
-            paths=paths,
-            barrier_fraction=self.barrier,
-            obs_indices=obs_indices,
-            continuous=(self.monitoring == "continuous"),
-            breach_below=True,
-        )
+        if self.monitoring == "continuous":
+            path_min = np.min(paths, axis=1)
+        else:
+            path_min = np.min(paths[:, obs_indices], axis=1)
+        return path_min <= (self.barrier * s0)
 
     def evaluate(
         self,
@@ -248,6 +265,10 @@ class MaturityBarrierKnockInPut(ProductComponent):
     def name(self) -> str:
         return f"MaturityBarrierKnockInPut(barrier={self.barrier:.0%})"
 
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
+
     def evaluate(
         self,
         paths: np.ndarray,
@@ -308,6 +329,10 @@ class BonusDigital(ProductComponent):
     @property
     def name(self) -> str:
         return f"BonusDigital(return={self.bonus_return:.0%}, threshold={self.threshold:.0%})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
 
     def evaluate(
         self,
@@ -379,6 +404,10 @@ class TwoStepBonus(ProductComponent):
     @property
     def name(self) -> str:
         return f"TwoStepBonus(high={self.bonus_high:.0%}@{self.threshold_high:.0%}, low={self.bonus_low:.0%}@{self.threshold_low:.0%})"
+
+    @property
+    def category(self) -> ComponentCategory:
+        return ComponentCategory.OPTION
 
     def evaluate(
         self,

@@ -28,17 +28,36 @@ Author: Thomas Vaudescal
 Created: 2026
 """
 
-# Types and enums
-# Interfaces (ABCs)
+from __future__ import annotations
+
+from typing import Any
+
+# Interfaces (ABCs & capability Protocols)
 from backend.core.interfaces import (
+    CharacteristicFunctionCapable,
+    CompositePayoff,
+    GreeksCapable,
     Instrument,
+    Measure,
     Model,
+    PathPayoff,
     Payoff,
+    Priceable,
     PricingEngine,
+    SDECapable,
+    SimulatorCapable,
+    TerminalPayoff,
+    VectorizedCFMixin,
+    VolBumpable,
+    eval_cf_vectorized,
 )
 
 # Market environment
-from backend.core.market import MarketEnvironment
+from backend.core.market import (
+    EnrichedMarketEnvironment,
+    MarketEnvironment,
+    YieldCurve,
+)
 
 # Registry and pricing function
 from backend.core.registry import (
@@ -52,31 +71,61 @@ from backend.core.result_types import (
     PricingCapability,
     PricingResult,
 )
+from backend.core.structured_product import ComponentCategory
 
-# Black-Scholes formulas - imported from utils (single source of truth)
-from backend.utils import (
-    bs_delta,
-    bs_gamma,
-    bs_greeks,
-    bs_price,
-    bs_rho,
-    bs_theta,
-    bs_vega,
-    d1_d2,
-    norm_cdf,
-    norm_pdf,
+# Lazily forwarded from ``backend.utils.math`` so ``import backend.core`` stays
+# Numba-free until a Black-Scholes helper is actually accessed.
+_LAZY_BS_EXPORTS: frozenset[str] = frozenset(
+    {
+        "bs_delta",
+        "bs_gamma",
+        "bs_greeks",
+        "bs_price",
+        "bs_rho",
+        "bs_theta",
+        "bs_vega",
+        "d1_d2",
+        "norm_cdf",
+        "norm_pdf",
+    }
 )
 
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_BS_EXPORTS:
+        from backend.utils import math as _math
+
+        val = getattr(_math, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 __all__ = [
-    # Types
+    # Types & Enums
     "ExerciseStyle",
+    "Measure",
     "PricingCapability",
     "PricingResult",
     "GreeksResult",
+    "ComponentCategory",
     # Market
     "MarketEnvironment",
+    "EnrichedMarketEnvironment",
+    "YieldCurve",
+    # Protocols
+    "Priceable",
+    "CharacteristicFunctionCapable",
+    "SDECapable",
+    "SimulatorCapable",
+    "VolBumpable",
+    "GreeksCapable",
+    "VectorizedCFMixin",
+    "eval_cf_vectorized",
     # Interfaces
     "Payoff",
+    "TerminalPayoff",
+    "PathPayoff",
+    "CompositePayoff",
     "Instrument",
     "Model",
     "PricingEngine",

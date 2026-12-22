@@ -21,6 +21,9 @@ import functools
 import jax
 import jax.numpy as jnp
 
+from backend.utils.constants.numerical import CF_EXP_OVERFLOW_GUARD
+from backend.utils.jump import lognormal_jump_compensator_jax
+
 
 def heston_cf_jax(
     u: jax.Array,
@@ -149,11 +152,17 @@ def bates_cf_jax(
     u_c = u * 1.0 + 0.0j
     i = 1.0j
 
-    # E[exp(i*u*J)] where J ~ N(alpha_j, sigma_j^2)
-    jump_cf = jnp.exp(i * u_c * alpha_j - 0.5 * sigma_j**2 * u_c**2)
+    # E[exp(i*u*J)] where J ~ N(alpha_j, sigma_j^2); clamp real part to avoid overflow
+    jump_exp_raw = i * u_c * alpha_j - 0.5 * sigma_j**2 * u_c**2
+    jump_exp_clamped = jnp.where(
+        jump_exp_raw.real > CF_EXP_OVERFLOW_GUARD,
+        CF_EXP_OVERFLOW_GUARD + jump_exp_raw.imag * 1.0j,
+        jump_exp_raw,
+    )
+    jump_cf = jnp.exp(jump_exp_clamped)
 
     # Compensator: -lam * (E[exp(J)] - 1) * tau ensures martingale
-    mean_jump = jnp.exp(alpha_j + 0.5 * sigma_j**2) - 1.0
+    mean_jump = lognormal_jump_compensator_jax(alpha_j, sigma_j)
     compensator = -lam * mean_jump * i * u_c * tau
 
     # Jump contribution

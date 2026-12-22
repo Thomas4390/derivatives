@@ -535,7 +535,10 @@ def render_multi_start_loss(
 
         return empty_state_figure("No multi-start history captured for this run.")
     apply_lab_theme(
-        fig, height=460, title="Multi-start convergence  ·  best-so-far per restart"
+        fig,
+        height=460,
+        title="Multi-start convergence  ·  best-so-far per restart",
+        hover_title=_ITER_HOVER_TITLE["text"],
     )
     all_objs = (
         np.concatenate(

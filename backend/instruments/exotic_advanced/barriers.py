@@ -8,8 +8,9 @@ Author: Thomas Vaudescal
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 from backend.core.interfaces import Instrument, Payoff
-from backend.instruments._frozen import FrozenInstrument
 from backend.core.result_types import ExerciseStyle
 from backend.instruments.payoffs import AnalyticalOnlyPayoff
 
@@ -27,7 +28,8 @@ __all__ = [
 # =============================================================================
 
 
-class DoubleBarrierOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class DoubleBarrierOption(Instrument):
     """
     Double-barrier option (knock-out or knock-in) on a single asset.
 
@@ -63,95 +65,42 @@ class DoubleBarrierOption(FrozenInstrument, Instrument):
     dko = DoubleBarrierOption(100, 80, 120, 0.5, is_call=True)
     """
 
-    __slots__ = (
-        "_strike",
-        "_lower",
-        "_upper",
-        "_maturity",
-        "_is_call",
-        "_is_knock_in",
-        "_curvature",
-        "_exercise",
-        "_payoff",
-    )
+    strike: float
+    lower: float
+    upper: float
+    maturity: float = field()
+    is_call: bool = True
+    is_knock_in: bool = False
+    curvature: tuple[float, float] = (0.0, 0.0)
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike: float,
-        lower: float,
-        upper: float,
-        maturity: float,
-        is_call: bool = True,
-        is_knock_in: bool = False,
-        curvature: tuple[float, float] = (0.0, 0.0),
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        if lower <= 0:
-            raise ValueError(f"Lower barrier must be positive, got {lower}")
-        if upper <= lower:
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
+        if self.lower <= 0:
+            raise ValueError(f"Lower barrier must be positive, got {self.lower}")
+        if self.upper <= self.lower:
             raise ValueError(
-                f"Upper barrier must exceed lower, got upper={upper}, lower={lower}"
+                f"Upper barrier must exceed lower, got upper={self.upper}, lower={self.lower}"
             )
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if len(curvature) != 2:
-            raise ValueError(f"curvature must be a 2-tuple, got {curvature!r}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if len(self.curvature) != 2:
+            raise ValueError(f"curvature must be a 2-tuple, got {self.curvature!r}")
 
-        object.__setattr__(self, "_strike", strike)
-        object.__setattr__(self, "_lower", lower)
-        object.__setattr__(self, "_upper", upper)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_is_knock_in", is_knock_in)
         object.__setattr__(
-            self, "_curvature", (float(curvature[0]), float(curvature[1]))
+            self, "curvature", (float(self.curvature[0]), float(self.curvature[1]))
         )
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
             AnalyticalOnlyPayoff(
                 "DoubleBarrierOption",
                 "double-barrier uses the Ikeda-Kunitomo closed-form series",
+                path_dependent=True,
             ),
         )
-
-    @property
-    def strike(self) -> float:
-        """Strike price."""
-        return self._strike
-
-    @property
-    def lower(self) -> float:
-        """Lower barrier L."""
-        return self._lower
-
-    @property
-    def upper(self) -> float:
-        """Upper barrier U."""
-        return self._upper
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration in years."""
-        return self._maturity
-
-    @property
-    def is_call(self) -> bool:
-        """True for call, False for put."""
-        return self._is_call
-
-    @property
-    def is_knock_in(self) -> bool:
-        """True for knock-in, False for knock-out."""
-        return self._is_knock_in
-
-    @property
-    def curvature(self) -> tuple[float, float]:
-        """Boundary curvature ``(delta1, delta2)``."""
-        return self._curvature
 
     @property
     def payoff(self) -> Payoff:
@@ -161,50 +110,22 @@ class DoubleBarrierOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        knock = "in" if self._is_knock_in else "out"
-        opt = "call" if self._is_call else "put"
+        knock = "in" if self.is_knock_in else "out"
+        opt = "call" if self.is_call else "put"
         return f"double_barrier_{knock}_{opt}"
 
     def __repr__(self) -> str:
-        opt_type = "Call" if self._is_call else "Put"
-        knock = "In" if self._is_knock_in else "Out"
-        curv = f", curv={self._curvature}" if self._curvature != (0.0, 0.0) else ""
+        opt_type = "Call" if self.is_call else "Put"
+        knock = "In" if self.is_knock_in else "Out"
+        curv = f", curv={self.curvature}" if self.curvature != (0.0, 0.0) else ""
         return (
-            f"DoubleBarrierOption({knock}{opt_type}, K={self._strike}, "
-            f"L={self._lower}, U={self._upper}, T={self._maturity}{curv})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, DoubleBarrierOption):
-            return NotImplemented
-        return (
-            self._strike == other._strike
-            and self._lower == other._lower
-            and self._upper == other._upper
-            and self._maturity == other._maturity
-            and self._is_call == other._is_call
-            and self._is_knock_in == other._is_knock_in
-            and self._curvature == other._curvature
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._strike,
-                self._lower,
-                self._upper,
-                self._maturity,
-                self._is_call,
-                self._is_knock_in,
-                self._curvature,
-                self._exercise,
-            )
+            f"DoubleBarrierOption({knock}{opt_type}, K={self.strike}, "
+            f"L={self.lower}, U={self.upper}, T={self.maturity}{curv})"
         )
 
 
@@ -250,7 +171,8 @@ def DoubleBarrierKnockInPut(
 # =============================================================================
 
 
-class DiscreteBarrierOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class DiscreteBarrierOption(Instrument):
     """
     Discretely-monitored single-barrier option.
 
@@ -283,101 +205,40 @@ class DiscreteBarrierOption(FrozenInstrument, Instrument):
         Exercise style (default EUROPEAN).
     """
 
-    __slots__ = (
-        "_strike",
-        "_barrier",
-        "_maturity",
-        "_is_call",
-        "_is_up",
-        "_is_knock_in",
-        "_monitoring_points",
-        "_rebate",
-        "_exercise",
-        "_payoff",
-    )
+    strike: float
+    barrier: float
+    maturity: float = field()
+    is_call: bool = True
+    is_up: bool = True
+    is_knock_in: bool = False
+    monitoring_points: int = 252
+    rebate: float = 0.0
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike: float,
-        barrier: float,
-        maturity: float,
-        is_call: bool = True,
-        is_up: bool = True,
-        is_knock_in: bool = False,
-        monitoring_points: int = 252,
-        rebate: float = 0.0,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike <= 0:
-            raise ValueError(f"Strike must be positive, got {strike}")
-        if barrier <= 0:
-            raise ValueError(f"Barrier must be positive, got {barrier}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if monitoring_points <= 0:
+    def __post_init__(self) -> None:
+        if self.strike <= 0:
+            raise ValueError(f"Strike must be positive, got {self.strike}")
+        if self.barrier <= 0:
+            raise ValueError(f"Barrier must be positive, got {self.barrier}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if self.monitoring_points <= 0:
             raise ValueError(
-                f"monitoring_points must be positive, got {monitoring_points}"
+                f"monitoring_points must be positive, got {self.monitoring_points}"
             )
-        if rebate < 0:
-            raise ValueError(f"Rebate must be non-negative, got {rebate}")
+        if self.rebate < 0:
+            raise ValueError(f"Rebate must be non-negative, got {self.rebate}")
 
-        object.__setattr__(self, "_strike", strike)
-        object.__setattr__(self, "_barrier", barrier)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_is_up", is_up)
-        object.__setattr__(self, "_is_knock_in", is_knock_in)
-        object.__setattr__(self, "_monitoring_points", monitoring_points)
-        object.__setattr__(self, "_rebate", rebate)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
             AnalyticalOnlyPayoff(
                 "DiscreteBarrierOption",
                 "discrete barrier uses the BGK-corrected continuous formula",
+                path_dependent=True,
             ),
         )
-
-    @property
-    def strike(self) -> float:
-        """Strike price."""
-        return self._strike
-
-    @property
-    def barrier(self) -> float:
-        """Barrier level H."""
-        return self._barrier
-
-    @property
-    def maturity(self) -> float:
-        """Time to expiration in years."""
-        return self._maturity
-
-    @property
-    def is_call(self) -> bool:
-        """True for call, False for put."""
-        return self._is_call
-
-    @property
-    def is_up(self) -> bool:
-        """True for up-barrier, False for down-barrier."""
-        return self._is_up
-
-    @property
-    def is_knock_in(self) -> bool:
-        """True for knock-in, False for knock-out."""
-        return self._is_knock_in
-
-    @property
-    def monitoring_points(self) -> int:
-        """Number of equally-spaced monitoring dates."""
-        return self._monitoring_points
-
-    @property
-    def rebate(self) -> float:
-        """Rebate paid at knockout."""
-        return self._rebate
 
     @property
     def payoff(self) -> Payoff:
@@ -387,51 +248,21 @@ class DiscreteBarrierOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        direction = "up" if self._is_up else "down"
-        knock = "in" if self._is_knock_in else "out"
-        opt = "call" if self._is_call else "put"
+        direction = "up" if self.is_up else "down"
+        knock = "in" if self.is_knock_in else "out"
+        opt = "call" if self.is_call else "put"
         return f"discrete_barrier_{direction}_{knock}_{opt}"
 
     def __repr__(self) -> str:
-        opt_type = "Call" if self._is_call else "Put"
-        direction = "Up" if self._is_up else "Down"
-        knock = "In" if self._is_knock_in else "Out"
+        opt_type = "Call" if self.is_call else "Put"
+        direction = "Up" if self.is_up else "Down"
+        knock = "In" if self.is_knock_in else "Out"
         return (
-            f"DiscreteBarrierOption({direction}{knock}{opt_type}, K={self._strike}, "
-            f"H={self._barrier}, T={self._maturity}, m={self._monitoring_points})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, DiscreteBarrierOption):
-            return NotImplemented
-        return (
-            self._strike == other._strike
-            and self._barrier == other._barrier
-            and self._maturity == other._maturity
-            and self._is_call == other._is_call
-            and self._is_up == other._is_up
-            and self._is_knock_in == other._is_knock_in
-            and self._monitoring_points == other._monitoring_points
-            and self._rebate == other._rebate
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._strike,
-                self._barrier,
-                self._maturity,
-                self._is_call,
-                self._is_up,
-                self._is_knock_in,
-                self._monitoring_points,
-                self._rebate,
-                self._exercise,
-            )
+            f"DiscreteBarrierOption({direction}{knock}{opt_type}, K={self.strike}, "
+            f"H={self.barrier}, T={self.maturity}, m={self.monitoring_points})"
         )

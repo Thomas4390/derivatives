@@ -8,9 +8,12 @@ Author: Thomas Vaudescal
 Created: 2026
 """
 
+from __future__ import annotations
+
 import numpy as np
 
 from backend.utils.math import implied_volatility
+from backend.utils.math.implied_vol import implied_volatility_batch
 
 
 def compute_rmse_price(model_prices: np.ndarray, market_prices: np.ndarray) -> float:
@@ -62,22 +65,22 @@ def model_prices_to_ivs(
     is_calls: np.ndarray,
     dividend_yield: float = 0.0,
 ) -> np.ndarray:
-    """Convert model prices to implied volatilities."""
-    ivs = np.full(len(model_prices), np.nan)
-    for i in range(len(model_prices)):
-        try:
-            ivs[i] = implied_volatility(
-                price=model_prices[i],
-                spot=spot,
-                strike=strikes[i],
-                time_to_expiry=maturities[i],
-                rate=rate,
-                is_call=bool(is_calls[i]),
-                dividend_yield=dividend_yield,
-            )
-        except (ValueError, RuntimeError):
-            ivs[i] = np.nan
-    return ivs
+    """Convert model prices to implied volatilities (NaN where no root).
+
+    One batched call (Rust or parallel Numba) instead of a Python loop of
+    scalar inversions: the calibration app re-runs this per animation frame.
+    """
+    if len(model_prices) == 0:
+        return np.full(0, np.nan)
+    return implied_volatility_batch(
+        np.asarray(model_prices, dtype=np.float64),
+        spot,
+        np.asarray(strikes, dtype=np.float64),
+        np.asarray(maturities, dtype=np.float64),
+        rate,
+        np.asarray(is_calls, dtype=bool),
+        dividend_yield,
+    )
 
 
 def get_atm_iv(market_data) -> float:
@@ -88,11 +91,13 @@ def get_atm_iv(market_data) -> float:
     """
     spot = market_data.spot
     best_quote = min(market_data.quotes, key=lambda q: abs(q.strike - spot))
-    if best_quote.implied_vol is not None:
-        return best_quote.implied_vol
-    # Compute IV from price
+    quoted = best_quote.implied_vol
+    if quoted is not None and np.isfinite(quoted) and quoted > 0.0:
+        return quoted
+    # Compute IV from price (implied_volatility returns nan on failure or a
+    # no-arbitrage violation — fall back to the documented 0.20 default).
     try:
-        return implied_volatility(
+        iv = implied_volatility(
             price=best_quote.market_price,
             spot=spot,
             strike=best_quote.strike,
@@ -103,3 +108,4 @@ def get_atm_iv(market_data) -> float:
         )
     except (ValueError, RuntimeError):
         return 0.20
+    return iv if (np.isfinite(iv) and iv > 0.0) else 0.20

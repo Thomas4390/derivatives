@@ -526,8 +526,8 @@ def compute_sp_greeks(
     Returns dict with keys: spot_range, dte_values, greeks_by_dte
     (same format as compute_strategy_greeks_surface).
     """
-    from backend.core.market import MarketEnvironment
-    from backend.engines.structured_mc_engine import StructuredProductMCEngine
+    from backend.engines.structured import StructuredProductMCEngine
+    from backend.engines.structured.greeks_grid import crn_greeks_grid
     from services.pricing_service import _create_model
     from services.simulation_service import get_initial_volatility
     from services.structured_product_service import _build_product
@@ -575,31 +575,21 @@ def compute_sp_greeks(
     if not dte_values:
         dte_values = [max_dte_days]
 
+    # One CRN simulation per bump and DTE, rescaled to every spot: the same
+    # values as ``engine.greeks`` per (DTE, spot) cell, from 6 simulations per
+    # DTE instead of 8 per spot (backend.engines.structured.greeks_grid).
     greeks_by_dte = {}
-    total_iters = n_points * len(dte_values)
-    iter_count = 0
-
-    for dte in dte_values:
+    for k, dte in enumerate(dte_values):
         t_years = dte / n_steps_per_year
         adjusted_params = {**product_params, "maturity": t_years}
         adjusted_product = _build_product(product_type, adjusted_params)
-
-        dte_greeks = {name: np.zeros(n_points) for name in DISPLAY_GREEKS}
-        for i, s_i in enumerate(spot_range):
-            market = MarketEnvironment(spot=s_i, rate=rate)
-            gr = engine.greeks(adjusted_product, model, market)
-            dte_greeks["delta"][i] = gr.delta
-            dte_greeks["gamma"][i] = gr.gamma
-            dte_greeks["vega"][i] = gr.vega
-            dte_greeks["theta"][i] = gr.theta
-            dte_greeks["rho"][i] = gr.rho
-            iter_count += 1
-            if progress_callback:
-                progress_callback(
-                    iter_count / total_iters,
-                    f"MC Greeks: {iter_count}/{total_iters}",
-                )
-        greeks_by_dte[dte] = dte_greeks
+        grid = crn_greeks_grid(engine, adjusted_product, model, rate, spot_range)
+        greeks_by_dte[dte] = {name: grid[name] for name in DISPLAY_GREEKS}
+        if progress_callback:
+            progress_callback(
+                (k + 1) / len(dte_values),
+                f"MC Greeks: {(k + 1) * n_points}/{n_points * len(dte_values)}",
+            )
 
     return {
         "spot_range": spot_range,

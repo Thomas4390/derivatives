@@ -20,11 +20,9 @@ Created: 2026
 
 from __future__ import annotations
 
-import logging
 import time
 from typing import Any, Callable
 
-import jax.numpy as jnp
 import numpy as np
 
 from backend.calibration.base import BaseCalibrator, CalibrationResult
@@ -36,29 +34,23 @@ from backend.calibration.optimizers import (
     OptimizerStrategy,
 )
 from backend.calibration.uncertainty import bhhh_covariance, summary_table
-from backend.engines.aad.calibration.garch_nll import (
-    nll_garch_grad,
-    nll_garch_jit,
-    nll_gjr_grad,
-    nll_gjr_jit,
-    nll_ngarch_grad,
-    nll_ngarch_jit,
-    scores_garch_jit,
-    scores_gjr_jit,
-    scores_ngarch_jit,
-)
 from backend.models.garch import GARCHModel, GJRGARCHModel, NGARCHModel
+from backend.rust_accel import f64 as _f64
+from backend.rust_accel import kernels as _rust_kernels
 from backend.utils.constants.calibration import (
     GARCH_BOUNDS,
     GJR_BOUNDS,
     NGARCH_BOUNDS,
+)
+from backend.utils.constants.calibration import (
     VALID_GARCH_TYPES as _VALID_TYPES,
 )
 from backend.utils.constants.numerical import (
     GARCH_CALIBRATION_VARIANCE_FLOOR as _VARIANCE_FLOOR,
 )
+from backend.utils.logging import configure_root, get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 # --------------------------------------------------------------------------- #
@@ -66,10 +58,24 @@ logger = logging.getLogger(__name__)
 # --------------------------------------------------------------------------- #
 
 
+_GARCH_KIND_CODES: dict[str, int] = {"garch": 0, "ngarch": 1, "gjr_garch": 2}
+
+
 def _filter_variance(
     garch_type: str, params: np.ndarray, returns: np.ndarray
 ) -> np.ndarray:
     """Run the appropriate variance recursion and return sigma^2_t for t = 0..T."""
+    rs = _rust_kernels()
+    if rs is not None:
+        return np.asarray(
+            rs.garch_filter_variance(
+                _GARCH_KIND_CODES[garch_type],
+                _f64(params),
+                _f64(returns),
+                _VARIANCE_FLOOR,
+            ),
+            dtype=np.float64,
+        )
     omega, alpha, beta = float(params[0]), float(params[1]), float(params[2])
     T = len(returns)
     var_series = np.empty(T + 1)
@@ -178,26 +184,56 @@ class GARCHCalibrator(BaseCalibrator):
         return [box[n] for n in names]
 
     def objective(self, params: np.ndarray, market_data: HistoricalReturns) -> float:
+        rs = _rust_kernels()
+        if rs is not None:
+            return float(
+                rs.garch_mle_nll(
+                    _GARCH_KIND_CODES[self._garch_type],
+                    _f64(params),
+                    _f64(market_data.log_returns),
+                    _VARIANCE_FLOOR,
+                )
+            )
+        import jax.numpy as jnp
+
         return float(
             self._nll_jit()(jnp.asarray(params), jnp.asarray(market_data.log_returns))
         )
 
     def calibrate(self, market_data: HistoricalReturns) -> CalibrationResult:
-        returns = jnp.asarray(market_data.log_returns)
+        rs = _rust_kernels()
         sample_var = market_data.sample_variance
         annualization_factor = market_data.annualization_factor
 
         x0 = self._initial_guess(sample_var)
         bounds = self.default_bounds()
 
-        nll = self._nll_jit()
-        grad = self._grad_jit()
+        if rs is not None:
+            kind = _GARCH_KIND_CODES[self._garch_type]
+            returns_np = _f64(market_data.log_returns)
 
-        def f(x):
-            return float(nll(jnp.asarray(x), returns))
+            def f(x):
+                return float(rs.garch_mle_nll(kind, _f64(x), returns_np, _VARIANCE_FLOOR))
 
-        def g(x):
-            return np.asarray(grad(jnp.asarray(x), returns))
+            def g(x):
+                _, grad_vec = rs.garch_mle_nll_grad(
+                    kind, _f64(x), returns_np, _VARIANCE_FLOOR
+                )
+                return np.asarray(grad_vec, dtype=np.float64)
+
+            returns_jax = None
+        else:
+            import jax.numpy as jnp
+
+            returns_jax = jnp.asarray(market_data.log_returns)
+            nll = self._nll_jit()
+            grad = self._grad_jit()
+
+            def f(x):
+                return float(nll(jnp.asarray(x), returns_jax))
+
+            def g(x):
+                return np.asarray(grad(jnp.asarray(x), returns_jax))
 
         param_names = self._param_names()
         problem = CalibrationProblem(
@@ -253,7 +289,19 @@ class GARCHCalibrator(BaseCalibrator):
 
         if self.compute_uncertainty:
             try:
-                scores = np.asarray(self._scores_jit()(jnp.asarray(params), returns))
+                if rs is not None:
+                    scores = np.asarray(
+                        rs.garch_mle_scores(
+                            kind, _f64(params), returns_np, _VARIANCE_FLOOR
+                        ),
+                        dtype=np.float64,
+                    )
+                else:
+                    import jax.numpy as jnp
+
+                    scores = np.asarray(
+                        self._scores_jit()(jnp.asarray(params), returns_jax)
+                    )
                 # scores shape is (T, n_params) — the Jacobian of per-obs logL
                 unc = bhhh_covariance(scores)
                 diagnostics["uncertainty"] = summary_table(
@@ -283,6 +331,12 @@ class GARCHCalibrator(BaseCalibrator):
     # ------------------------------------------------------------------ #
 
     def _nll_jit(self) -> Callable:
+        from backend.engines.aad.calibration.garch_nll import (
+            nll_garch_jit,
+            nll_gjr_jit,
+            nll_ngarch_jit,
+        )
+
         if self._garch_type == "garch":
             return nll_garch_jit
         elif self._garch_type == "ngarch":
@@ -291,6 +345,12 @@ class GARCHCalibrator(BaseCalibrator):
             return nll_gjr_jit
 
     def _grad_jit(self) -> Callable:
+        from backend.engines.aad.calibration.garch_nll import (
+            nll_garch_grad,
+            nll_gjr_grad,
+            nll_ngarch_grad,
+        )
+
         if self._garch_type == "garch":
             return nll_garch_grad
         elif self._garch_type == "ngarch":
@@ -299,6 +359,12 @@ class GARCHCalibrator(BaseCalibrator):
             return nll_gjr_grad
 
     def _scores_jit(self) -> Callable:
+        from backend.engines.aad.calibration.garch_nll import (
+            scores_garch_jit,
+            scores_gjr_jit,
+            scores_ngarch_jit,
+        )
+
         if self._garch_type == "garch":
             return scores_garch_jit
         elif self._garch_type == "ngarch":
@@ -376,9 +442,7 @@ class GARCHCalibrator(BaseCalibrator):
 if __name__ == "__main__":
     import sys
 
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s"
-    )
+    configure_root(level="INFO")
 
     from backend.simulation.models.garch import GARCHSimulator
 

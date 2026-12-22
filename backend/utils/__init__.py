@@ -19,6 +19,10 @@ Author: Thomas Vaudescal
 Created: 2026
 """
 
+from __future__ import annotations
+
+from typing import Any
+
 # Core constants re-exported here for convenience.
 # For scaling factors (VEGA_SCALE, etc.), classification tuples (FIRST_ORDER_GREEKS, etc.),
 # and calibration bounds, import from backend.utils.constants directly.
@@ -60,40 +64,6 @@ from backend.utils.constants import (
     DEFAULT_TIME_BUMP_DAYS,
     DEFAULT_VOL_BUMP,
 )
-from backend.utils.math import (
-    SQRT_2,
-    SQRT_2PI,
-    # First-order Greeks
-    bs_delta,
-    bs_gamma,
-    bs_greeks,
-    # Black-Scholes pricing
-    bs_price,
-    bs_rho,
-    # Second-order Greeks
-    bs_second_order_greeks,
-    bs_theta,
-    # Third-order Greeks
-    bs_third_order_greeks,
-    bs_vega,
-    # Black-Scholes parameters
-    d1_d2,
-    delta_to_strike,
-    # Discount factors
-    discount_factor,
-    forward_log_moneyness,
-    forward_price,
-    # Implied volatility
-    implied_volatility,
-    # Moneyness
-    log_moneyness,
-    # Normal distribution
-    norm_cdf,
-    norm_cdf_vec,
-    norm_inv_cdf,
-    norm_pdf,
-    norm_pdf_vec,
-)
 from backend.utils.logging import (
     configure_root,
     get_logger,
@@ -125,6 +95,47 @@ from backend.utils.validation import (
     validate_vanilla_option,
     validate_volatility,
 )
+
+# Lazily forwarded from ``backend.utils.math`` on attribute access so importing
+# ``backend.utils`` (or ``backend.utils.constants.*``) never triggers Numba JIT
+# initialization.
+_LAZY_MATH_EXPORTS: frozenset[str] = frozenset(
+    {
+        "SQRT_2",
+        "SQRT_2PI",
+        "bs_delta",
+        "bs_gamma",
+        "bs_greeks",
+        "bs_price",
+        "bs_rho",
+        "bs_second_order_greeks",
+        "bs_theta",
+        "bs_third_order_greeks",
+        "bs_vega",
+        "d1_d2",
+        "delta_to_strike",
+        "discount_factor",
+        "forward_log_moneyness",
+        "forward_price",
+        "implied_volatility",
+        "log_moneyness",
+        "norm_cdf",
+        "norm_cdf_vec",
+        "norm_inv_cdf",
+        "norm_pdf",
+        "norm_pdf_vec",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_MATH_EXPORTS:
+        from backend.utils import math as _math
+
+        val = getattr(_math, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     # Time constants

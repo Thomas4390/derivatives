@@ -4,7 +4,13 @@ Engine Registration
 
 Auto-registration of engines with the EngineRegistry.
 
-This module is imported by backend/engines/__init__.py to ensure
+Registers engines under canonical ``model_id`` keys (and preserves legacy
+display-name aliases for callers inspecting ``EngineRegistry.list_engines()``).
+Multi-engine capability slots register vanilla engines before exotic engines so
+both ``EngineRegistry.get_engine()`` (via ``can_price()``) and
+``ModelRegistry.create_pricer()`` dispatch accurately.
+
+This module is imported by ``backend/engines/__init__.py`` to ensure
 all engines are registered when the engines package is imported.
 
 Author: Thomas Vaudescal
@@ -13,8 +19,34 @@ Created: 2026
 
 from __future__ import annotations
 
-from backend.core.registry import EngineRegistry
+from backend.core.registry import EngineProvider, EngineRegistry
 from backend.core.result_types import PricingCapability
+
+# Canonical model_id -> legacy display name aliases (retained for tests/callers
+# that filter EngineRegistry.list_engines() by model.name).
+_MODEL_ALIASES: dict[str, str] = {
+    "gbm": "Geometric Brownian Motion",
+    "heston": "Heston Stochastic Volatility",
+    "bates": "Bates (Heston + Jumps)",
+    "merton": "Merton Jump-Diffusion",
+    "heston_nandi": "Heston-Nandi GARCH",
+    "garch": "GARCH(1,1)",
+    "ngarch": "NGARCH (Nonlinear Asymmetric)",
+    "gjr_garch": "GJR-GARCH",
+}
+
+
+def _register_for_model(
+    model_id: str,
+    capability: PricingCapability,
+    *providers: EngineProvider,
+) -> None:
+    """Register one or more providers under ``model_id`` (and its display alias)."""
+    for provider in providers:
+        EngineRegistry.register(model_id, capability, provider)
+        legacy_name = _MODEL_ALIASES.get(model_id)
+        if legacy_name is not None:
+            EngineRegistry.register(legacy_name, capability, provider)
 
 
 def register_all_engines() -> None:
@@ -26,47 +58,79 @@ def register_all_engines() -> None:
     """
     # Import engines (deferred to avoid circular imports)
     from backend.engines.analytic_engine import BSAnalyticEngine
+    from backend.engines.exotic import (
+        ExoticAnalyticEngine,
+        ExoticFourierEngine,
+        ExoticMonteCarloEngine,
+    )
     from backend.engines.fft_engine import FFTEngine
     from backend.engines.mc_engine import MonteCarloEngine
-    from backend.engines.structured_mc_engine import StructuredProductMCEngine
+    from backend.engines.structured import StructuredProductMCEngine
 
-    # GBM Model (Geometric Brownian Motion)
-    EngineRegistry.register(
-        "Geometric Brownian Motion", PricingCapability.ANALYTICAL, BSAnalyticEngine
+    # GBM: closed-form (vanilla + exotic), FFT (vanilla + terminal exotic), MC (vanilla + exotic)
+    _register_for_model(
+        "gbm", PricingCapability.ANALYTICAL, BSAnalyticEngine, ExoticAnalyticEngine
     )
-    EngineRegistry.register(
-        "Geometric Brownian Motion", PricingCapability.FFT, FFTEngine
+    _register_for_model(
+        "gbm", PricingCapability.FFT, FFTEngine, ExoticFourierEngine
     )
-    EngineRegistry.register(
-        "Geometric Brownian Motion", PricingCapability.MONTE_CARLO, MonteCarloEngine
-    )
-    # Heston Model
-    EngineRegistry.register(
-        "Heston Stochastic Volatility", PricingCapability.FFT, FFTEngine
-    )
-    EngineRegistry.register(
-        "Heston Stochastic Volatility", PricingCapability.MONTE_CARLO, MonteCarloEngine
+    _register_for_model(
+        "gbm", PricingCapability.MONTE_CARLO, MonteCarloEngine, ExoticMonteCarloEngine
     )
 
-    # Bates Model (Heston + Jumps)
-    EngineRegistry.register("Bates (Heston + Jumps)", PricingCapability.FFT, FFTEngine)
-    EngineRegistry.register(
-        "Bates (Heston + Jumps)", PricingCapability.MONTE_CARLO, MonteCarloEngine
-    )
+    # Characteristic-function + SDE models (Heston, Bates, Merton, Heston-Nandi)
+    for model_id in ("heston", "bates", "merton", "heston_nandi"):
+        _register_for_model(
+            model_id, PricingCapability.FFT, FFTEngine, ExoticFourierEngine
+        )
+        _register_for_model(
+            model_id,
+            PricingCapability.MONTE_CARLO,
+            MonteCarloEngine,
+            ExoticMonteCarloEngine,
+        )
 
-    # Merton Jump-Diffusion Model
-    EngineRegistry.register("Merton Jump-Diffusion", PricingCapability.FFT, FFTEngine)
-    EngineRegistry.register(
-        "Merton Jump-Diffusion", PricingCapability.MONTE_CARLO, MonteCarloEngine
-    )
+    # Physical GARCH family: MonteCarloEngine does not support LRNVR vanilla
+    # pricing (they use create_pricer() / AAD), while ExoticMonteCarloEngine
+    # prices exotics via model.create_simulator().
+    for model_id in ("garch", "ngarch", "gjr_garch"):
+        _register_for_model(
+            model_id, PricingCapability.MONTE_CARLO, ExoticMonteCarloEngine
+        )
+
+    # Risk-neutral discrete GARCH models (MC-only)
+    for model_id in ("garch_q", "ngarch_q", "gjr_q"):
+        _register_for_model(
+            model_id,
+            PricingCapability.MONTE_CARLO,
+            MonteCarloEngine,
+            ExoticMonteCarloEngine,
+        )
+
+    # AAD engine (requires JAX — defer JAX import until AAD is actually requested)
+    import importlib.util
+
+    if importlib.util.find_spec("jax") is not None:
+
+        def _create_aad_engine():
+            from backend.engines.aad import AADEngine
+
+            return AADEngine()
+
+        for model_id in (
+            "gbm",
+            "heston",
+            "merton",
+            "bates",
+            "garch",
+            "ngarch",
+            "gjr_garch",
+        ):
+            _register_for_model(model_id, PricingCapability.AAD, _create_aad_engine)
 
     # Structured Product MC Engine — uses can_price() for dispatch,
     # registered as a fallback engine (not keyed by model name).
     EngineRegistry.register_fallback(StructuredProductMCEngine)
-
-    # GARCH Family Models: not registered with MonteCarloEngine because
-    # _get_terminal_simulator() only supports GBM/Heston/Bates/Merton.
-    # GARCH models have their own create_pricer() for risk-neutral MC pricing.
 
 
 # Track if registration has been done

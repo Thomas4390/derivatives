@@ -8,15 +8,18 @@ Author: Thomas Vaudescal
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field, replace
+from typing import Self
+
 from backend.core.interfaces import Instrument, Payoff
-from backend.instruments._frozen import FrozenInstrument
 from backend.core.result_types import ExerciseStyle
 from backend.instruments.payoffs import AnalyticalOnlyPayoff
 
 __all__ = ["ExtendibleOption"]
 
 
-class ExtendibleOption(FrozenInstrument, Instrument):
+@dataclass(frozen=True, slots=True)
+class ExtendibleOption(Instrument):
     """
     Extendible-maturity option (Longstaff 1990) on a single asset.
 
@@ -61,48 +64,30 @@ class ExtendibleOption(FrozenInstrument, Instrument):
     ext = ExtendibleOption(100, 105, 0.5, 0.75, extension_fee=1.0, is_call=True)
     """
 
-    __slots__ = (
-        "_strike1",
-        "_strike2",
-        "_t1",
-        "_maturity",
-        "_extension_fee",
-        "_is_call",
-        "_holder_extendible",
-        "_exercise",
-        "_payoff",
-    )
+    strike1: float
+    strike2: float
+    t1: float
+    maturity: float = field()
+    extension_fee: float = 0.0
+    is_call: bool = True
+    holder_extendible: bool = True
+    exercise: ExerciseStyle = ExerciseStyle.EUROPEAN
+    _payoff: Payoff = field(init=False, repr=False, compare=False)
 
-    def __init__(
-        self,
-        strike1: float,
-        strike2: float,
-        t1: float,
-        maturity: float,
-        extension_fee: float = 0.0,
-        is_call: bool = True,
-        holder_extendible: bool = True,
-        exercise: ExerciseStyle = ExerciseStyle.EUROPEAN,
-    ) -> None:
-        if strike1 <= 0:
-            raise ValueError(f"Initial strike must be positive, got {strike1}")
-        if strike2 <= 0:
-            raise ValueError(f"Extended strike must be positive, got {strike2}")
-        if maturity <= 0:
-            raise ValueError(f"Maturity must be positive, got {maturity}")
-        if not (0 < t1 < maturity):
-            raise ValueError(f"t1 must satisfy 0 < t1 < maturity, got {t1}")
-        if extension_fee < 0:
-            raise ValueError(f"Extension fee must be non-negative, got {extension_fee}")
+    def __post_init__(self) -> None:
+        if self.strike1 <= 0:
+            raise ValueError(f"Initial strike must be positive, got {self.strike1}")
+        if self.strike2 <= 0:
+            raise ValueError(f"Extended strike must be positive, got {self.strike2}")
+        if self.maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {self.maturity}")
+        if not (0 < self.t1 < self.maturity):
+            raise ValueError(f"t1 must satisfy 0 < t1 < maturity, got {self.t1}")
+        if self.extension_fee < 0:
+            raise ValueError(
+                f"Extension fee must be non-negative, got {self.extension_fee}"
+            )
 
-        object.__setattr__(self, "_strike1", strike1)
-        object.__setattr__(self, "_strike2", strike2)
-        object.__setattr__(self, "_t1", t1)
-        object.__setattr__(self, "_maturity", maturity)
-        object.__setattr__(self, "_extension_fee", extension_fee)
-        object.__setattr__(self, "_is_call", is_call)
-        object.__setattr__(self, "_holder_extendible", holder_extendible)
-        object.__setattr__(self, "_exercise", exercise)
         object.__setattr__(
             self,
             "_payoff",
@@ -113,41 +98,6 @@ class ExtendibleOption(FrozenInstrument, Instrument):
         )
 
     @property
-    def strike1(self) -> float:
-        """Initial strike X1."""
-        return self._strike1
-
-    @property
-    def strike2(self) -> float:
-        """Extended strike X2."""
-        return self._strike2
-
-    @property
-    def t1(self) -> float:
-        """Initial expiry."""
-        return self._t1
-
-    @property
-    def maturity(self) -> float:
-        """Extended expiry T2 -- Instrument interface."""
-        return self._maturity
-
-    @property
-    def extension_fee(self) -> float:
-        """Holder extension fee A (ignored for the writer variant)."""
-        return self._extension_fee
-
-    @property
-    def is_call(self) -> bool:
-        """True for call, False for put."""
-        return self._is_call
-
-    @property
-    def holder_extendible(self) -> bool:
-        """True for holder-extendible, False for writer-extendible."""
-        return self._holder_extendible
-
-    @property
     def payoff(self) -> Payoff:
         """An :class:`AnalyticalOnlyPayoff` (closed-form pricing only)."""
         return self._payoff
@@ -155,48 +105,30 @@ class ExtendibleOption(FrozenInstrument, Instrument):
     @property
     def exercise_style(self) -> ExerciseStyle:
         """Exercise style (Instrument interface)."""
-        return self._exercise
+        return self.exercise
 
     @property
     def option_type(self) -> str:
         """String representation of option type."""
-        style = "holder" if self._holder_extendible else "writer"
-        opt = "call" if self._is_call else "put"
+        style = "holder" if self.holder_extendible else "writer"
+        opt = "call" if self.is_call else "put"
         return f"extendible_{style}_{opt}"
 
+    def with_maturity(self, new_maturity: float) -> Self:
+        if new_maturity <= 0:
+            raise ValueError(f"Maturity must be positive, got {new_maturity}")
+        new_t1 = (
+            self.t1
+            if self.t1 < new_maturity
+            else self.t1 * (new_maturity / self.maturity)
+        )
+        return replace(self, t1=new_t1, maturity=new_maturity)
+
     def __repr__(self) -> str:
-        style = "Holder" if self._holder_extendible else "Writer"
-        opt = "Call" if self._is_call else "Put"
+        style = "Holder" if self.holder_extendible else "Writer"
+        opt = "Call" if self.is_call else "Put"
         return (
-            f"ExtendibleOption({style}{opt}, X1={self._strike1}, "
-            f"X2={self._strike2}, t1={self._t1}, T2={self._maturity}, "
-            f"A={self._extension_fee})"
-        )
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, ExtendibleOption):
-            return NotImplemented
-        return (
-            self._strike1 == other._strike1
-            and self._strike2 == other._strike2
-            and self._t1 == other._t1
-            and self._maturity == other._maturity
-            and self._extension_fee == other._extension_fee
-            and self._is_call == other._is_call
-            and self._holder_extendible == other._holder_extendible
-            and self._exercise == other._exercise
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self._strike1,
-                self._strike2,
-                self._t1,
-                self._maturity,
-                self._extension_fee,
-                self._is_call,
-                self._holder_extendible,
-                self._exercise,
-            )
+            f"ExtendibleOption({style}{opt}, X1={self.strike1}, "
+            f"X2={self.strike2}, t1={self.t1}, T2={self.maturity}, "
+            f"A={self.extension_fee})"
         )

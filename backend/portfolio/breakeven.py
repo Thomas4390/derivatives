@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-# Import Numba-optimized functions from portfolio.pnl (moved from simulation)
+from backend.portfolio._arrays import positions_to_arrays
 from backend.portfolio.pnl import (
     compute_payoff_curve as _compute_payoff_curve_numba,
 )
@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 # =============================================================================
 
 
-@dataclass
+@dataclass(frozen=True)
 class BreakevenResult:
     """
     Container for breakeven analysis results.
@@ -122,47 +122,6 @@ class BreakevenResult:
 
 
 # =============================================================================
-# POSITION TO ARRAY CONVERSION (for Numba functions)
-# =============================================================================
-
-
-def _positions_to_arrays(
-    positions: list[PortfolioPosition],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Convert portfolio positions to numpy arrays for Numba functions.
-
-    Parameters
-    ----------
-    positions : List[PortfolioPosition]
-        List of option positions
-
-    Returns
-    -------
-    tuple
-        (strikes, option_types, position_types, quantities, premiums)
-        option_types: 1.0 = call, -1.0 = put
-        position_types: 1.0 = long, -1.0 = short
-    """
-    n_legs = len(positions)
-
-    strikes = np.zeros(n_legs, dtype=np.float64)
-    option_types = np.zeros(n_legs, dtype=np.float64)
-    position_types = np.zeros(n_legs, dtype=np.float64)
-    quantities = np.zeros(n_legs, dtype=np.float64)
-    premiums = np.zeros(n_legs, dtype=np.float64)
-
-    for i, pos in enumerate(positions):
-        strikes[i] = pos.strike
-        option_types[i] = 1.0 if pos.is_call else -1.0
-        position_types[i] = 1.0 if pos.is_long else -1.0
-        quantities[i] = abs(pos.quantity)
-        premiums[i] = pos.premium
-
-    return strikes, option_types, position_types, quantities, premiums
-
-
-# =============================================================================
 # P&L CALCULATION (Numba-optimized)
 # =============================================================================
 
@@ -195,8 +154,8 @@ def calculate_portfolio_pnl_at_expiry(
         return 0.0
 
     # Convert to arrays for Numba
-    strikes, option_types, position_types, quantities, premiums = _positions_to_arrays(
-        positions
+    strikes, option_types, position_types, quantities, premiums = positions_to_arrays(
+        positions, put_code=-1
     )
 
     # Stock parameters
@@ -316,7 +275,7 @@ class BreakevenCalculator:
 
     def calculate_from_portfolio(
         self,
-        portfolio: "OptionsPortfolio",
+        portfolio: OptionsPortfolio,
         spot_min: float | None = None,
         spot_max: float | None = None,
     ) -> BreakevenResult:
@@ -360,7 +319,7 @@ class BreakevenCalculator:
 
         # Convert positions to arrays for Numba
         strikes, option_types, position_types, quantities, premiums = (
-            _positions_to_arrays(positions)
+            positions_to_arrays(positions, put_code=-1)
         )
 
         # Stock parameters
@@ -488,7 +447,7 @@ def find_breakevens(
 
 
 def find_breakevens_from_portfolio(
-    portfolio: "OptionsPortfolio",
+    portfolio: OptionsPortfolio,
     spot_min: float = 0.1,
     spot_max: float = 1000.0,
     precision: int = 10000,

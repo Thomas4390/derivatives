@@ -27,6 +27,7 @@ from backend.engines.vectorized_bs import (
     calculate_all_greeks as _calculate_all_greeks,
 )
 from backend.utils.constants.greeks import (
+    NUM_GREEKS,
     GREEK_CHARM,
     GREEK_COLOR,
     GREEK_DELTA,
@@ -42,6 +43,8 @@ from backend.utils.constants.greeks import (
     GREEK_VOLGA,
     GREEK_ZOMMA,
 )
+from backend.rust_accel import f64 as _f64
+from backend.rust_accel import kernels as _rust_kernels
 from backend.utils.constants.time import DAYS_PER_YEAR
 
 
@@ -55,7 +58,7 @@ from backend.utils.constants.time import DAYS_PER_YEAR
 
 
 @njit(fastmath=True, cache=True, parallel=True)
-def portfolio_greeks_surface_dte(
+def _portfolio_greeks_surface_dte_numba(
     strikes: np.ndarray,
     option_types: np.ndarray,
     position_types: np.ndarray,
@@ -129,7 +132,7 @@ def portfolio_greeks_surface_dte(
 
 
 @njit(fastmath=True, cache=True, parallel=True)
-def portfolio_greeks_surface_iv(
+def _portfolio_greeks_surface_iv_numba(
     strikes: np.ndarray,
     option_types: np.ndarray,
     position_types: np.ndarray,
@@ -201,7 +204,7 @@ def portfolio_greeks_surface_iv(
 
 
 @njit(fastmath=True, cache=True, parallel=True)
-def single_option_greeks_surface_strike(
+def _single_option_greeks_surface_strike_numba(
     spot_range: np.ndarray,
     strike_range: np.ndarray,
     dte: float,
@@ -269,6 +272,143 @@ def single_option_greeks_surface_strike(
 # =============================================================================
 # CONVENIENCE FUNCTIONS
 # =============================================================================
+
+
+# =============================================================================
+# PUBLIC ENTRY POINTS (Rust when available, Numba otherwise)
+# =============================================================================
+
+
+def _check_greek_index(greek_index: int) -> None:
+    """Reject an out-of-range index (Numba would read past the 14-slot array)."""
+    if not 0 <= int(greek_index) < NUM_GREEKS:
+        raise ValueError(f"greek_index must be in [0, {NUM_GREEKS}), got {greek_index}")
+
+
+def portfolio_greeks_surface_dte(
+    strikes: np.ndarray,
+    option_types: np.ndarray,
+    position_types: np.ndarray,
+    quantities: np.ndarray,
+    spot_range: np.ndarray,
+    dte_range: np.ndarray,
+    risk_free_rate: float,
+    volatility: float,
+    greek_index: int = 1,
+    dividend_yield: float = 0.0,
+) -> np.ndarray:
+    """Portfolio Greek over (spot, DTE). See ``_portfolio_greeks_surface_dte_numba``."""
+    _check_greek_index(greek_index)
+    rs = _rust_kernels()
+    if rs is None:
+        return _portfolio_greeks_surface_dte_numba(
+            strikes,
+            option_types,
+            position_types,
+            quantities,
+            spot_range,
+            dte_range,
+            risk_free_rate,
+            volatility,
+            greek_index,
+            dividend_yield,
+        )
+    return rs.portfolio_greeks_surface_dte(
+        _f64(strikes),
+        _f64(option_types),
+        _f64(position_types),
+        _f64(quantities),
+        _f64(spot_range),
+        _f64(dte_range),
+        float(risk_free_rate),
+        float(volatility),
+        int(greek_index),
+        float(dividend_yield),
+    )
+
+
+def portfolio_greeks_surface_iv(
+    strikes: np.ndarray,
+    option_types: np.ndarray,
+    position_types: np.ndarray,
+    quantities: np.ndarray,
+    spot_range: np.ndarray,
+    iv_range: np.ndarray,
+    risk_free_rate: float,
+    base_dte: float,
+    greek_index: int = 1,
+    dividend_yield: float = 0.0,
+) -> np.ndarray:
+    """Portfolio Greek over (spot, IV). See ``_portfolio_greeks_surface_iv_numba``."""
+    _check_greek_index(greek_index)
+    rs = _rust_kernels()
+    if rs is None:
+        return _portfolio_greeks_surface_iv_numba(
+            strikes,
+            option_types,
+            position_types,
+            quantities,
+            spot_range,
+            iv_range,
+            risk_free_rate,
+            base_dte,
+            greek_index,
+            dividend_yield,
+        )
+    return rs.portfolio_greeks_surface_iv(
+        _f64(strikes),
+        _f64(option_types),
+        _f64(position_types),
+        _f64(quantities),
+        _f64(spot_range),
+        _f64(iv_range),
+        float(risk_free_rate),
+        float(base_dte),
+        int(greek_index),
+        float(dividend_yield),
+    )
+
+
+def single_option_greeks_surface_strike(
+    spot_range: np.ndarray,
+    strike_range: np.ndarray,
+    dte: float,
+    risk_free_rate: float,
+    volatility: float,
+    option_type: int,
+    position_type: int,
+    quantity: int,
+    greek_index: int = 1,
+    dividend_yield: float = 0.0,
+) -> np.ndarray:
+    """Single-option Greek over (spot, strike). See ``_single_option_greeks_surface_strike_numba``."""
+    _check_greek_index(greek_index)
+    rs = _rust_kernels()
+    if rs is None:
+        return _single_option_greeks_surface_strike_numba(
+            spot_range,
+            strike_range,
+            dte,
+            risk_free_rate,
+            volatility,
+            option_type,
+            position_type,
+            quantity,
+            greek_index,
+            dividend_yield,
+        )
+    return rs.single_option_greeks_surface_strike(
+        _f64(spot_range),
+        _f64(strike_range),
+        float(dte),
+        float(risk_free_rate),
+        float(volatility),
+        int(option_type),
+        float(position_type),
+        float(quantity),
+        int(greek_index),
+        float(dividend_yield),
+    )
 
 
 def get_greek_name(greek_index: int) -> str:

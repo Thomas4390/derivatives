@@ -29,10 +29,33 @@ import math
 
 from numba import njit
 
-from backend.engines.exotic.barrier import _bs_vanilla_price
+
+@njit(cache=True)
+def _ncdf_strict(x: float) -> float:
+    return 0.5 * math.erfc(-x / math.sqrt(2.0))
 
 
-@njit(fastmath=True, cache=True)
+@njit(cache=True)
+def _bs_vanilla_price(
+    S: float, K: float, T: float, r: float, q: float, sigma: float, is_call: bool
+) -> float:
+    """Strict IEEE-754 Black-Scholes price without ``fastmath`` reassociation."""
+    if T <= 0.0:
+        return max(S - K, 0.0) if is_call else max(K - S, 0.0)
+    if sigma <= 0.0:
+        fwd = S * math.exp((r - q) * T)
+        return math.exp(-r * T) * (max(fwd - K, 0.0) if is_call else max(K - fwd, 0.0))
+    srt = sigma * math.sqrt(T)
+    d1 = (math.log(S / K) + (r - q + 0.5 * sigma * sigma) * T) / srt
+    d2 = d1 - srt
+    df_q = math.exp(-q * T)
+    df_r = math.exp(-r * T)
+    if is_call:
+        return S * df_q * _ncdf_strict(d1) - K * df_r * _ncdf_strict(d2)
+    return K * df_r * _ncdf_strict(-d2) - S * df_q * _ncdf_strict(-d1)
+
+
+@njit(cache=True)
 def asian_arithmetic_tw_price(
     S: float,
     SA: float,
@@ -104,9 +127,10 @@ def asian_arithmetic_tw_price(
             v2 * t1
         ) * (1.0 + v2 * dtt) / (v2 * v2 * dtt * dtt)
     else:
+        dtt2 = dtt * dtt
         m2 = 2.0 * math.exp((2.0 * b + v2) * T) / (
-            (b + v2) * (2.0 * b + v2) * dtt * dtt
-        ) + 2.0 * math.exp((2.0 * b + v2) * t1) / (b * dtt * dtt) * (
+            (b + v2) * (2.0 * b + v2) * dtt2
+        ) + 2.0 * math.exp((2.0 * b + v2) * t1) / (b * dtt2) * (
             1.0 / (2.0 * b + v2) - math.exp(b * dtt) / (b + v2)
         )
 

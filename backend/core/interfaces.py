@@ -2,10 +2,14 @@
 Core Interfaces
 ===============
 
-Abstract base classes defining the three pillars of the pricing architecture:
-- Instrument (the "What"): Financial contracts and payoffs
+Abstract base classes and capability protocols defining the three pillars
+of the pricing architecture:
+- Instrument & Payoff (the "What"): Financial contracts and payoffs
 - Model (the "Physics"): Stochastic dynamics
-- Engine (the "How"): Numerical methods
+- PricingEngine (the "How"): Numerical methods
+
+This module has **zero** upward dependencies on ``backend.instruments``,
+``backend.models``, or ``backend.engines``.
 
 Author: Thomas Vaudescal
 Created: 2026
@@ -14,10 +18,21 @@ Created: 2026
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
+from dataclasses import is_dataclass, replace
 from enum import Enum
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from backend.core.market import MarketEnvironment
+    from backend.core.result_types import (
+        ExerciseStyle,
+        GreeksResult,
+        PricingCapability,
+        PricingResult,
+    )
 
 
 # =============================================================================
@@ -41,7 +56,7 @@ class Measure(Enum):
 
 
 # =============================================================================
-# PROTOCOL: Priceable (shared structural type)
+# CAPABILITY PROTOCOLS (structural, @runtime_checkable)
 # =============================================================================
 
 
@@ -58,27 +73,18 @@ class Priceable(Protocol):
     def maturity(self) -> float: ...
 
 
-# =============================================================================
-# CAPABILITY PROTOCOLS (for Model optional features)
-# =============================================================================
-
-
 @runtime_checkable
 class CharacteristicFunctionCapable(Protocol):
-    """Model that supports FFT pricing via characteristic function."""
+    """Model that supports Fourier/FFT pricing via characteristic function."""
 
     def characteristic_function(
         self, u: complex, s0: float, t: float, r: float, q: float = 0.0
     ) -> complex: ...
 
-    def characteristic_function_vectorized(
-        self, u: np.ndarray, s0: float, t: float, r: float, q: float = 0.0
-    ) -> np.ndarray: ...
-
 
 @runtime_checkable
 class SDECapable(Protocol):
-    """Model that supports Monte Carlo via SDE discretization."""
+    """Model that exposes continuous-time SDE drift and diffusion."""
 
     def drift(self, s: float, v: float, t: float, r: float, q: float) -> float: ...
 
@@ -87,21 +93,101 @@ class SDECapable(Protocol):
 
 @runtime_checkable
 class SimulatorCapable(Protocol):
-    """Model that can create its own optimized simulator."""
+    """Model that can create a Monte Carlo simulator."""
 
     def create_simulator(self, **kwargs: Any) -> Any: ...
 
 
-from backend.core.market import MarketEnvironment
+@runtime_checkable
+class VolBumpable(Protocol):
+    """Model whose initial volatility can be inspected and bumped."""
+
+    @property
+    def initial_vol(self) -> float: ...
+
+    def with_bumped_vol(self, bump: float, *, parallel_theta: bool = False) -> Self: ...
+
+
+@runtime_checkable
+class GreeksCapable(Protocol):
+    """Engine capable of computing Greeks directly alongside pricing."""
+
+    def greeks(
+        self,
+        instrument: Priceable,
+        model: Model,
+        market: MarketEnvironment,
+    ) -> GreeksResult: ...
+
+
+class VectorizedCFMixin:
+    """Default ``characteristic_function_vectorized`` delegating to scalar CF."""
+
+    __slots__ = ()
+
+    def characteristic_function_vectorized(
+        self, u: np.ndarray, s0: float, t: float, r: float, q: float = 0.0
+    ) -> np.ndarray:
+        return eval_cf_vectorized(self, u, s0, t, r, q)
+
+
+def eval_cf_vectorized(
+    model: Any,
+    u: np.ndarray,
+    s0: float,
+    t: float,
+    r: float,
+    q: float = 0.0,
+) -> np.ndarray:
+    """Evaluate a model's characteristic function across an array ``u``.
+
+    Uses ``model.characteristic_function_vectorized`` when defined (fast path
+    for built-in Numba/vectorized models), falling back transparently to
+    ``model.characteristic_function`` (vectorized if accepted, else elementwise)
+    for custom user-defined ``Model`` subclasses.
+    """
+    vec_fn = getattr(model, "characteristic_function_vectorized", None)
+    if (
+        vec_fn is not None
+        and getattr(vec_fn, "__func__", None)
+        is not VectorizedCFMixin.characteristic_function_vectorized
+    ):
+        return np.asarray(vec_fn(u, s0, t, r, q), dtype=np.complex128)
+    try:
+        out = np.asarray(model.characteristic_function(u, s0, t, r, q), dtype=np.complex128)
+        if out.shape == u.shape:
+            return out
+    except (TypeError, ValueError):
+        pass
+    return np.array(
+        [model.characteristic_function(complex(ui), s0, t, r, q) for ui in u],
+        dtype=np.complex128,
+    )
+
+
+# Runtime imports after Protocol/Enum declarations to avoid circular init
+# when ``backend.core.market`` or ``backend.core.result_types`` load first.
+from backend.core.market import MarketEnvironment as _MarketEnvironment  # noqa: F401
 from backend.core.result_types import (
     ExerciseStyle,
     PricingCapability,
     PricingResult,
 )
 
+
 # =============================================================================
 # PILLAR 1: PAYOFF (The Contract Terms)
 # =============================================================================
+
+
+def _validate_terminal_spots(spot: np.ndarray | float) -> np.ndarray:
+    """Validate 1D terminal spot array without importing ``instruments``."""
+    spot_arr = np.atleast_1d(np.asarray(spot, dtype=np.float64))
+    if np.any(~np.isfinite(spot_arr)):
+        raise ValueError("Spot prices must be finite (no NaN or Inf)")
+    if np.any(spot_arr < 0):
+        raise ValueError("Spot prices must be non-negative")
+    return spot_arr
 
 
 class Payoff(ABC):
@@ -113,46 +199,36 @@ class Payoff(ABC):
     - Stochastic dynamics
     - Pricing method
 
-    Examples
-    --------
-    call = VanillaCallPayoff(strike=100)
-    call(np.array([90, 100, 110]))  # array([ 0.,  0., 10.])
+    Subclasses should inherit from :class:`TerminalPayoff` (1D terminal spot)
+    or :class:`PathPayoff` (2D price paths).
     """
+
+    __slots__ = ()
 
     @abstractmethod
     def __call__(self, spot: np.ndarray) -> np.ndarray:
-        """
-        Evaluate payoff at terminal spot prices.
-
-        Parameters
-        ----------
-        spot : np.ndarray
-            Terminal spot prices (can be 1D array)
-
-        Returns
-        -------
-        np.ndarray
-            Payoff values at each spot price
-        """
-        pass
+        """Evaluate payoff on terminal spot prices (or paths for PathPayoff)."""
 
     @property
     @abstractmethod
     def is_path_dependent(self) -> bool:
         """Whether payoff depends on full path (vs terminal only)."""
-        pass
+
+    @property
+    def is_callable_payoff(self) -> bool:
+        """Whether ``__call__`` evaluates a real payoff (False for markers)."""
+        return True
+
+    def _as_legs(self) -> tuple[tuple[float, Payoff], ...]:
+        """Return this payoff as weighted legs for portfolio algebra."""
+        return ((1.0, self),)
 
     # ----- Portfolio algebra operators -----
 
     def __add__(self, other: object) -> Any:
-        """Payoff + Payoff → CompositePayoff."""
+        """Payoff + Payoff -> CompositePayoff."""
         if isinstance(other, Payoff):
-            CompositePayoff = _composite_payoff_cls()
-            left = self._legs if isinstance(self, CompositePayoff) else [(1.0, self)]
-            right = (
-                other._legs if isinstance(other, CompositePayoff) else [(1.0, other)]
-            )
-            return CompositePayoff(list(left) + list(right))
+            return CompositePayoff(list(self._as_legs()) + list(other._as_legs()))
         return NotImplemented
 
     def __radd__(self, other: object) -> Any:
@@ -161,54 +237,115 @@ class Payoff(ABC):
         return NotImplemented
 
     def __sub__(self, other: object) -> Any:
-        """Payoff - Payoff → CompositePayoff."""
+        """Payoff - Payoff -> CompositePayoff."""
         if isinstance(other, Payoff):
-            CompositePayoff = _composite_payoff_cls()
-            left = self._legs if isinstance(self, CompositePayoff) else [(1.0, self)]
-            right = [
-                (-weight, payoff)
-                for weight, payoff in (
-                    other._legs
-                    if isinstance(other, CompositePayoff)
-                    else [(1.0, other)]
-                )
-            ]
-            return CompositePayoff(list(left) + right)
+            neg_right = [(-w, p) for w, p in other._as_legs()]
+            return CompositePayoff(list(self._as_legs()) + neg_right)
         return NotImplemented
 
     def __mul__(self, scalar: object) -> Any:
-        """scalar * Payoff → CompositePayoff."""
-        if isinstance(scalar, (int, float)):
-            CompositePayoff = _composite_payoff_cls()
-            if isinstance(self, CompositePayoff):
-                return CompositePayoff(
-                    [(weight * scalar, payoff) for weight, payoff in self._legs]
-                )
-            return CompositePayoff([(float(scalar), self)])
+        """Payoff * scalar -> CompositePayoff."""
+        if isinstance(scalar, (int, float)) and not isinstance(scalar, bool):
+            s = float(scalar)
+            return CompositePayoff([(w * s, p) for w, p in self._as_legs()])
         return NotImplemented
 
     def __rmul__(self, scalar: object) -> Any:
-        """Payoff * scalar → CompositePayoff."""
+        """scalar * Payoff -> CompositePayoff."""
         return self.__mul__(scalar)
 
     def __neg__(self) -> Payoff:
-        """-Payoff → CompositePayoff with weight -1."""
-        return self.__mul__(-1.0)
+        """-Payoff -> CompositePayoff with weight -1."""
+        return CompositePayoff([(-w, p) for w, p in self._as_legs()])
 
 
-# Module-level cache for the CompositePayoff class. We cannot import it at
-# module load time because backend.instruments.payoffs depends on Payoff defined
-# above (circular import). The first algebra operation memoizes the class.
-_COMPOSITE_PAYOFF_CLS: type | None = None
+class TerminalPayoff(Payoff):
+    """Payoff evaluated solely on terminal spot prices ``S_T`` (1D array)."""
+
+    __slots__ = ()
+
+    @property
+    def is_path_dependent(self) -> bool:
+        return False
 
 
-def _composite_payoff_cls() -> type:
-    global _COMPOSITE_PAYOFF_CLS
-    if _COMPOSITE_PAYOFF_CLS is None:
-        from backend.instruments.payoffs import CompositePayoff
+class PathPayoff(Payoff):
+    """Payoff evaluated on simulated price paths ``(n_paths, n_steps + 1)``."""
 
-        _COMPOSITE_PAYOFF_CLS = CompositePayoff
-    return _COMPOSITE_PAYOFF_CLS
+    __slots__ = ()
+
+    @property
+    def is_path_dependent(self) -> bool:
+        return True
+
+    def evaluate_paths(self, paths: np.ndarray) -> np.ndarray:
+        """Explicit 2D-path evaluation alias for ``__call__``."""
+        return self(paths)
+
+
+class CompositePayoff(TerminalPayoff):
+    """
+    Immutable weighted sum of terminal payoffs for multi-leg strategies.
+
+    Defined in ``backend.core`` so :class:`Payoff` algebra has zero upward
+    dependency on ``backend.instruments``. Re-exported from
+    ``backend.instruments.payoffs``.
+    """
+
+    __slots__ = ("_legs",)
+    _legs: tuple[tuple[float, Payoff], ...]
+
+    def __init__(self, legs: Iterable[tuple[int | float, Payoff]]) -> None:
+        normalized = tuple((float(w), p) for w, p in legs)
+        if not normalized:
+            raise ValueError("CompositePayoff requires at least one leg")
+        if any(p.is_path_dependent for _, p in normalized):
+            raise ValueError(
+                "CompositePayoff supports only terminal (spot-dependent) legs; "
+                "a path-dependent leg has no terminal-spot payoff here."
+            )
+        if any(not p.is_callable_payoff for _, p in normalized):
+            raise ValueError(
+                "CompositePayoff cannot combine non-callable analytical-only marker payoffs."
+            )
+        object.__setattr__(self, "_legs", normalized)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError(
+            f"CompositePayoff is immutable; cannot set attribute {name!r}"
+        )
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(
+            f"CompositePayoff is immutable; cannot delete attribute {name!r}"
+        )
+
+    def _as_legs(self) -> tuple[tuple[float, Payoff], ...]:
+        return self._legs
+
+    @property
+    def legs(self) -> tuple[tuple[float, Payoff], ...]:
+        """Immutable tuple of ``(weight, payoff)`` pairs."""
+        return self._legs
+
+    def __call__(self, spot: np.ndarray) -> np.ndarray:
+        spot_arr = _validate_terminal_spots(spot)
+        result = np.zeros_like(spot_arr)
+        for weight, payoff in self._legs:
+            result += weight * payoff(spot_arr)
+        return result
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, CompositePayoff):
+            return NotImplemented
+        return self._legs == other._legs
+
+    def __hash__(self) -> int:
+        return hash(self._legs)
+
+    def __repr__(self) -> str:
+        legs_str = ", ".join(f"{w}*{p}" for w, p in self._legs)
+        return f"CompositePayoff([{legs_str}])"
 
 
 # =============================================================================
@@ -221,30 +358,24 @@ class Instrument(ABC):
     Financial contract = Payoff + Exercise Style + Maturity.
 
     Instruments are IMMUTABLE after construction.
-
-    Examples
-    --------
-    option = VanillaOption(strike=100, maturity=0.5, is_call=True)
-    option.payoff(np.array([90, 100, 110]))  # array([ 0.,  0., 10.])
     """
+
+    __slots__ = ()
 
     @property
     @abstractmethod
     def payoff(self) -> Payoff:
         """The payoff function."""
-        pass
 
     @property
     @abstractmethod
     def exercise_style(self) -> ExerciseStyle:
         """When the payoff can be triggered."""
-        pass
 
     @property
     @abstractmethod
     def maturity(self) -> float:
         """Time to expiration in years."""
-        pass
 
     @property
     def is_european(self) -> bool:
@@ -261,6 +392,23 @@ class Instrument(ABC):
         """True if Bermudan exercise."""
         return self.exercise_style == ExerciseStyle.BERMUDAN
 
+    def with_maturity(self, new_maturity: float) -> Self:
+        """Return a copy of this instrument with ``maturity`` set to ``new_maturity``.
+
+        Used by finite-difference theta/charm/color/veta calculators so they
+        work polymorphically across every instrument without ``isinstance``
+        chains. Dataclass instruments inherit this automatically via
+        ``dataclasses.replace``; non-dataclass subclasses should override.
+        """
+        inst: Any = self
+        if is_dataclass(inst):
+            replace_fn: Any = replace
+            out: Self = replace_fn(inst, maturity=new_maturity)
+            return out
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement with_maturity()"
+        )
+
 
 # =============================================================================
 # PILLAR 2: MODEL (The "Physics")
@@ -275,168 +423,41 @@ class Model(ABC):
     - What a "Call" or "Put" is
     - How to price an option
 
-    Models are IMMUTABLE after construction (params frozen).
+    Models are IMMUTABLE after construction (frozen dataclasses).
 
-    Examples
-    --------
-    model = GBMModel(sigma=0.20)
-    model.characteristic_function(u=1.0, s0=100, t=0.5, r=0.05)
+    Optional capabilities are advertised structurally via the
+    ``@runtime_checkable`` protocols above:
+    - :class:`CharacteristicFunctionCapable`
+    - :class:`SDECapable`
+    - :class:`SimulatorCapable`
+    - :class:`VolBumpable`
     """
+
+    __slots__ = ()
+
+    @property
+    def model_id(self) -> str:
+        """Canonical lowercase model identifier used by registries.
+
+        Distinct from the human-readable display ``name``. Concrete models
+        override this with a stable key (e.g. ``'gbm'``, ``'heston'``,
+        ``'bates'``, ``'heston_nandi'``).
+        """
+        return self.name.lower().replace(" ", "_")
 
     @property
     @abstractmethod
     def name(self) -> str:
         """Human-readable model name."""
-        pass
 
     @property
     @abstractmethod
     def supported_engines(self) -> list[PricingCapability]:
         """Which pricing methods this model supports."""
-        pass
 
     @abstractmethod
     def get_parameters(self) -> dict[str, Any]:
         """Return model parameters as dictionary."""
-        pass
-
-    def characteristic_function(
-        self, u: complex, s0: float, t: float, r: float, q: float = 0.0
-    ) -> complex:
-        """
-        Characteristic function phi(u) = E^Q[exp(i*u*ln(S_T))].
-
-        Override in models that support FFT pricing.
-
-        Parameters
-        ----------
-        u : complex
-            Fourier transform variable
-        s0 : float
-            Initial spot price
-        t : float
-            Time to maturity
-        r : float
-            Risk-free rate
-        q : float
-            Dividend yield
-
-        Returns
-        -------
-        complex
-            Value of characteristic function at u
-        """
-        raise NotImplementedError(f"{self.name} has no characteristic function")
-
-    def characteristic_function_vectorized(
-        self, u: np.ndarray, s0: float, t: float, r: float, q: float = 0.0
-    ) -> np.ndarray:
-        """
-        Vectorized characteristic function for FFT pricing.
-
-        Override in models that support efficient FFT pricing.
-        Default implementation delegates to characteristic_function(),
-        which typically works because numpy operations vectorize naturally.
-
-        Parameters
-        ----------
-        u : np.ndarray
-            Array of Fourier transform variables
-        s0 : float
-            Initial spot price
-        t : float
-            Time to maturity
-        r : float
-            Risk-free rate
-        q : float
-            Dividend yield
-
-        Returns
-        -------
-        np.ndarray
-            Array of characteristic function values
-        """
-        return np.asarray(self.characteristic_function(u, s0, t, r, q))
-
-    def drift(self, s: float, v: float, t: float, r: float, q: float) -> float:
-        """
-        Drift coefficient for SDE discretization.
-
-        Override in models that support Monte Carlo.
-
-        Parameters
-        ----------
-        s : float
-            Current spot price
-        v : float
-            Current variance state. For stochastic volatility models (Heston,
-            Bates), this is the instantaneous variance v_t. For GBM/Merton,
-            this is sigma^2 (constant variance). Named 'v' for brevity in
-            SDE discretization code.
-        t : float
-            Current time
-        r : float
-            Risk-free rate
-        q : float
-            Dividend yield
-
-        Returns
-        -------
-        float
-            Drift value
-        """
-        raise NotImplementedError(f"{self.name} has no SDE drift")
-
-    def diffusion(self, s: float, v: float, t: float) -> float:
-        """
-        Diffusion coefficient for SDE discretization.
-
-        Parameters
-        ----------
-        s : float
-            Current spot price
-        v : float
-            Current variance state. For stochastic volatility models (Heston,
-            Bates), this is the instantaneous variance v_t. For GBM/Merton,
-            this is sigma^2 (constant variance). Named 'v' for brevity in
-            SDE discretization code.
-        t : float
-            Current time
-
-        Returns
-        -------
-        float
-            Diffusion value
-        """
-        raise NotImplementedError(f"{self.name} has no SDE diffusion")
-
-    def create_simulator(self, **kwargs: Any) -> Any:
-        """
-        Create a simulator for Monte Carlo pricing.
-
-        This method provides a clean bridge between Model parameters
-        and the simulation infrastructure. Each model knows how to
-        create its own simulator with the correct parameters.
-
-        Parameters
-        ----------
-        **kwargs
-            Simulator-specific parameters (e.g., antithetic, scheme)
-
-        Returns
-        -------
-        BaseSimulator
-            Configured simulator instance
-
-        Raises
-        ------
-        NotImplementedError
-            If the model does not support Monte Carlo simulation
-        """
-        raise NotImplementedError(
-            f"{self.name} does not support Monte Carlo simulation. "
-            "Implement create_simulator() to enable MC pricing."
-        )
 
 
 # =============================================================================
@@ -449,72 +470,36 @@ class PricingEngine(ABC):
     Numerical method for option valuation.
 
     The Engine is the ONLY component that bridges:
-    - Instrument (asks: what's the payoff? what's the strike?)
-    - Model (asks: what's the characteristic function? what's the SDE?)
+    - Priceable contract (Instrument or StructuredProduct)
+    - Model (stochastic dynamics)
+    - MarketEnvironment (market conditions)
 
     Engines are STATELESS calculators.
-
-    Examples
-    --------
-    engine = BSAnalyticEngine()
-    result = engine.price(option, model, market)
-    print(result.price)
     """
 
     @property
     @abstractmethod
     def capability(self) -> PricingCapability:
         """What type of engine this is."""
-        pass
 
     @property
     @abstractmethod
     def supported_exercises(self) -> list[ExerciseStyle]:
         """Which exercise styles this engine can handle."""
-        pass
 
     @abstractmethod
     def price(
         self,
-        instrument: Instrument,
+        instrument: Priceable,
         model: Model,
         market: MarketEnvironment,
     ) -> PricingResult:
-        """
-        Price an instrument under a model.
+        """Price a contract under a model and market environment."""
 
-        Parameters
-        ----------
-        instrument : Instrument
-            The financial contract to price
-        model : Model
-            The stochastic model for dynamics
-        market : MarketEnvironment
-            Current market conditions (spot, rate, dividend)
-
-        Returns
-        -------
-        PricingResult
-            Price and optional metadata
-        """
-        pass
-
-    def can_price(self, instrument: Instrument, model: Model) -> bool:
-        """
-        Check if this engine can price the given instrument/model pair.
-
-        Parameters
-        ----------
-        instrument : Instrument
-            The financial contract
-        model : Model
-            The stochastic model
-
-        Returns
-        -------
-        bool
-            True if this engine can handle the combination
-        """
+    def can_price(self, instrument: Priceable, model: Model) -> bool:
+        """Check if this engine can price the given contract/model pair."""
+        if not isinstance(instrument, Instrument):
+            return False
         return (
             self.capability in model.supported_engines
             and instrument.exercise_style in self.supported_exercises

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -340,16 +340,42 @@ class BaseSimulator(ABC):
 
 
 # =============================================================================
-# Mixin for Stochastic Volatility Models
+# Capability Protocols & Mixin for Stochastic Volatility Models
 # =============================================================================
+
+
+@runtime_checkable
+class LongRunVarianceCapable(Protocol):
+    """Simulator exposing theoretical long-run variance and volatility."""
+
+    def long_run_variance(self) -> float: ...
+
+    def long_run_volatility(self) -> float: ...
+
+
+@runtime_checkable
+class FellerCapable(Protocol):
+    """CIR-variance simulator exposing the Feller positivity condition."""
+
+    def feller_condition_satisfied(self) -> bool: ...
+
+
+@runtime_checkable
+class StationarityCapable(Protocol):
+    """Discrete-time GARCH simulator exposing variance stationarity."""
+
+    def is_stationary(self) -> bool: ...
 
 
 class StochasticVolatilityMixin:
     """
-    Mixin providing additional methods for stochastic volatility models.
+    Backward-compatible mixin for stochastic volatility simulators.
 
     Models that output volatility paths (Heston, Bates, GARCH variants)
-    should inherit from this mixin in addition to BaseSimulator.
+    inherit from this mixin in addition to BaseSimulator. Prefer checking
+    the narrower capability protocols :class:`LongRunVarianceCapable`,
+    :class:`FellerCapable` (CIR-type variance), and :class:`StationarityCapable`
+    (GARCH-family variance) for new code.
     """
 
     def long_run_variance(self) -> float:
@@ -372,13 +398,14 @@ class StochasticVolatilityMixin:
         float
             Long-run volatility (σ_∞)
         """
-        return np.sqrt(self.long_run_variance())
+        return float(np.sqrt(self.long_run_variance()))
 
     def feller_condition_satisfied(self) -> bool:
         """
         Check if the Feller condition is satisfied (for CIR-type variance).
 
         The Feller condition (2*kappa*theta > alpha^2) ensures variance stays positive.
+        GARCH simulators should implement :meth:`is_stationary` instead.
 
         Returns
         -------

@@ -370,7 +370,7 @@ def _rn_terminals(
 
     sim_params = _extract_model_params(model_key, params)
     n_steps = max(int(round(maturity * 252)), 50)
-    simulator = create_simulator(model_key, **sim_params)
+    simulator = create_simulator(model_key, rng="rust", **sim_params)
     result = simulator.simulate_paths(
         s0=spot, mu=rate - q, t=maturity, n_paths=n_paths, n_steps=n_steps, seed=seed
     )
@@ -818,8 +818,7 @@ def _exotic_leg_value_curve(
     """
     try:
         from backend.core.market import MarketEnvironment
-        from backend.engines.exotic._fourier_terminal import ExoticFourierEngine
-        from backend.engines.exotic.mc_engine import ExoticMonteCarloEngine
+        from backend.engines.exotic import ExoticFourierEngine, ExoticMonteCarloEngine
         from services.pricing_service import _create_model
         from streamlit_app.simulation.utils.exotic_loader import (
             get_exotic_instrument_fn,

@@ -36,6 +36,10 @@ from typing import Any
 import numpy as np
 from numba import njit, prange
 
+from backend.rust_accel import check_rng as _check_rng
+from backend.rust_accel import f64 as _f64
+from backend.rust_accel import kernels as _rust_kernels
+from backend.rust_accel import rust_seed as _rust_seed
 from backend.simulation.base import (
     BaseSimulator,
     SimulationResult,
@@ -202,9 +206,17 @@ class NGARCHSimulator(BaseSimulator, StochasticVolatilityMixin):
     """
 
     def __init__(
-        self, sigma0: float, omega: float, alpha: float, beta: float, gamma: float
+        self,
+        sigma0: float,
+        omega: float,
+        alpha: float,
+        beta: float,
+        gamma: float,
+        rng: str = "numpy",
     ) -> None:
         super().__init__()
+        # "rust": in-kernel parallel RNG (fast, different stream from NumPy).
+        self._rng = _check_rng(rng)
         self._model_name = "NGARCH (Nonlinear Asymmetric)"
         self._sigma0 = sigma0
         self._omega = omega
@@ -278,9 +290,13 @@ class NGARCHSimulator(BaseSimulator, StochasticVolatilityMixin):
         """Returns the theoretical long-run volatility."""
         return np.sqrt(self.long_run_variance())
 
-    def feller_condition_satisfied(self) -> bool:
-        """Returns whether process is stationary."""
+    def is_stationary(self) -> bool:
+        """Return whether the NGARCH process is stationary."""
         return self.persistence < 1
+
+    def feller_condition_satisfied(self) -> bool:
+        """Deprecated alias for :meth:`is_stationary` (kept for compatibility)."""
+        return self.is_stationary()
 
     def news_impact_curve(self, z_range: np.ndarray) -> np.ndarray:
         """
@@ -321,24 +337,53 @@ class NGARCHSimulator(BaseSimulator, StochasticVolatilityMixin):
         """
         self.validate_inputs(s0, mu, t, n_paths, n_steps)
 
-        rng = np.random.default_rng(seed)
-        z_noise = rng.standard_normal((n_paths, n_steps))
-
-        start_time = time.perf_counter()
-
-        price_paths, vol_paths = _simulate_ngarch_paths(
-            s0,
-            mu,
-            self._sigma0,
-            self._omega,
-            self._alpha,
-            self._beta,
-            self._theta,
-            t,
+        rs = _rust_kernels()
+        params = (
+            float(s0),
+            float(mu),
+            float(self._sigma0),
+            float(self._omega),
+            float(self._alpha),
+            float(self._beta),
+            float(self._theta),
+            float(t),
             n_paths,
             n_steps,
-            z_noise,
         )
+        if rs is not None and self._rng == "rust":
+            start_time = time.perf_counter()
+            price_paths, vol_paths = rs.garch_paths_rng(
+                2,
+                *params,
+                _rust_seed(seed),
+                _VARIANCE_FLOOR,
+            )
+        else:
+            rng = np.random.default_rng(seed)
+            z_noise = rng.standard_normal((n_paths, n_steps))
+            start_time = time.perf_counter()
+            if rs is not None:
+                # Rust twin of the Numba kernel (same noise, same recursion).
+                price_paths, vol_paths = rs.garch_paths(
+                    2,
+                    *params,
+                    _f64(z_noise),
+                    _VARIANCE_FLOOR,
+                )
+            else:
+                price_paths, vol_paths = _simulate_ngarch_paths(
+                    s0,
+                    mu,
+                    self._sigma0,
+                    self._omega,
+                    self._alpha,
+                    self._beta,
+                    self._theta,
+                    t,
+                    n_paths,
+                    n_steps,
+                    z_noise,
+                )
 
         computation_time = time.perf_counter() - start_time
         time_grid = np.linspace(0, t, n_steps + 1)
@@ -372,6 +417,27 @@ class NGARCHSimulator(BaseSimulator, StochasticVolatilityMixin):
             Terminal prices, shape (n_paths,)
         """
         self.validate_inputs(s0, mu, t, n_paths, n_steps)
+
+        rs = _rust_kernels()
+        if rs is not None and self._rng == "rust":
+            return np.asarray(
+                rs.garch_terminal_rng(
+                    2,
+                    float(s0),
+                    float(mu),
+                    float(self._sigma0),
+                    float(self._omega),
+                    float(self._alpha),
+                    float(self._beta),
+                    float(self._theta),
+                    float(t),
+                    n_paths,
+                    n_steps,
+                    _rust_seed(seed),
+                    _VARIANCE_FLOOR,
+                ),
+                dtype=np.float64,
+            )
 
         rng = np.random.default_rng(seed)
         z_noise = rng.standard_normal((n_paths, n_steps))

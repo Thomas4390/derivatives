@@ -56,7 +56,10 @@ from backend.utils.math.greeks_higher_order import (  # noqa: F401
     bs_second_order_greeks,
     bs_third_order_greeks,
 )
-from backend.utils.math.implied_vol import implied_volatility  # noqa: F401
+from backend.utils.math.implied_vol import (  # noqa: F401
+    implied_volatility,
+    implied_volatility_batch,
+)
 
 __all__ = [
     "SQRT_2",
@@ -82,6 +85,7 @@ __all__ = [
     "bs_second_order_greeks",
     "bs_third_order_greeks",
     "implied_volatility",
+    "implied_volatility_batch",
     "discount_factor",
     "forward_price",
     "log_moneyness",
