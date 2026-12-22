@@ -1,93 +1,30 @@
-# Derivatives Course 📊
+# Derivatives — Streamlit apps
 
-Interactive educational material for learning financial derivatives.
+Public deployment mirror of four interactive Streamlit applications on financial derivatives,
+served on Streamlit Community Cloud. The code under `streamlit_app/`, `backend/` and `.streamlit/`
+is synced from the development repository: do not edit it here.
 
-## 📁 Repository Structure
-```
-derivatives/
-├── data/              # Market data and examples
-├── notebooks/         # Jupyter notebooks for learning
-├── backend/           # Business logic and calculations
-├── streamlit_apps/    # Interactive Streamlit applications
-└── docs/              # Additional documentation
-```
+| App | Entrypoint | Live |
+|---|---|---|
+| Options & Greeks | `streamlit_app/options_greeks/app.py` | https://thomas4390-derivatives-streamlit-appoptions-greeksapp-9zgylk.streamlit.app/ |
+| Calibration (Heston, Bates, Merton, GARCH) | `streamlit_app/calibration/app.py` | https://derivatives-7z5frsqdg9b9crkzrduynn.streamlit.app/ |
+| Monte-Carlo simulation | `streamlit_app/simulation/app.py` | https://derivatives-rtus5u2zumfxvfmnwepscu.streamlit.app/ |
+| Structured-note replication | `streamlit_app/replication/app.py` | https://thomas4390-derivatives-replication.streamlit.app/ |
 
-## 🚀 Quick Start
+## Run locally
 
-### Installation
 ```bash
-# Clone the repository
-git clone git@github.com:Thomas4390/derivatives.git
-cd derivatives
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
+git clone https://github.com/Thomas4390/derivatives.git && cd derivatives
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+streamlit run streamlit_app/replication/app.py   # or any entrypoint above
 ```
 
-### Launch Streamlit Applications
+Each app reads the `requirements.txt` next to its `app.py`. They pin the Rust accelerators
+`replication_kernels` and `derivatives_rs` as portable Linux x86-64 wheels from the
+[releases](https://github.com/Thomas4390/derivatives/releases). On other platforms, drop those two
+lines: the apps fall back to their Numba kernels.
 
-Each application can be launched independently:
-```bash
-# Options & Greeks
-streamlit run streamlit_app/options_greeks/app.py
-
-# Volatility Surface
-streamlit run streamlit_apps/volatility_surface/app.py
-
-# Strategy Builder
-streamlit run streamlit_apps/strategy_builder/app.py
-
-# Monte Carlo Simulator
-streamlit run streamlit_apps/monte_carlo_simulator/app.py
-```
-
-## 📚 Course Content
-
-### 1. Educational Notebooks (`notebooks/`)
-
-Self-contained Jupyter notebooks
-
-### 2. Interactive Applications (`streamlit_apps/`)
-
-**Architecture**: Each app has its frontend (Streamlit UI) separated from backend (business logic)
-
-### 3. Backend (`backend/`)
-
-Reusable business logic
-
-### 4. Data (`data/`)
-
-- **raw/**: Raw market data (should not be modified)
-- **processed/**: Cleaned and prepared data
-- **examples/**: Small datasets for tutorials
-
-## 🛠️ Technologies
-
-- **Python 3.9+**
-- **NumPy/Pandas**: Numerical computing
-- **Matplotlib/Plotly**: Visualizations
-- **Streamlit**: Interactive web applications
-- **Jupyter**: Educational notebooks
-- **SciPy**: Scientific computing
-
-## 📖 Usage Guide
-
-### For Students
-
-1. Start with **notebooks** in suggested order
-2. Explore **Streamlit applications** to visualize concepts
-3. Experiment with parameters to build intuition
-
-### For Instructors
-
-- Notebooks can be modified for lectures
-- Streamlit apps are customizable in each `streamlit_apps/*/pages/` directory
-- Backend is modular and extensible
-
-## 📝 License
+## License
 
 [MIT License](LICENSE) - Free for educational use
