@@ -12,12 +12,14 @@ variance), distilled to three complementary pedagogical charts:
    footprint, and the evolution of the total residual. Under 2D smile models a
    collapsed display menu also offers the animated K × T residual map and the
    3D before/after relief.
-2. **Spot value & delta profile (``hedge_profile_chart``)**: compares the sold
-   note against the constructed hedge from 50 % to 130 % of spot to expose
-   local delta neutrality vs. global convexity (gamma) risk near barriers.
-3. **Cost-residual frontier & portfolio path (``hedge_sweep_chart``)**: places
-   the stepwise trajectory of the active book directly on the optimiser's
-   bid-ask cost vs. residual frontier (with the challenge zone in manual mode).
+2. **4-Greek balance & spot profile (``hedge_profile_chart``)**: pairs the
+   standardized P&L-equivalent balance at ``S0`` (Delta, Gamma, Vega, Theta in
+   % of notional) with a switchable spot profile (Gamma, Delta, Vega, Value)
+   comparing the sold note against the constructed hedge.
+3. **Book architecture & shield survival (``hedge_sweep_chart``)**: displays
+   the ``K × T`` bubble map over the optional 2D note vega backdrop alongside
+   the shield survival staircase over ``t in [0, T]``, keeping the optimizer
+   cost-residual frontier accessible as a secondary display view.
 
 Each chart ships with its « Comment lire » tooltip, a live computed « Exemple »
 line, its table-view twin, and a dedicated pedagogical guide card, closed by
@@ -51,7 +53,6 @@ from streamlit_app.replication.charts import viz
 from streamlit_app.replication.charts.hedge import (
     CHALLENGE_MAX_OPTIONS,
     POSITIONS_FORMATS,
-    PROFILE_FORMATS,
     SWEEP_FORMATS,
     Criterion,
     challenge_checks,
@@ -59,13 +60,22 @@ from streamlit_app.replication.charts.hedge import (
     frontier_book_example,
     pick_corrige,
     positions_table,
-    profile_example,
-    profile_figure,
-    profile_table,
     residual_reduction,
     sweep_example,
     sweep_figure,
     sweep_table,
+)
+from streamlit_app.replication.charts.hedge_diagnostics import (
+    ARCH_VIEWS,
+    GREEK_PROFILE_METRICS,
+    HEDGE_ARCH_FORMATS,
+    HEDGE_GREEKS_FORMATS,
+    hedge_architecture_example,
+    hedge_architecture_figure,
+    hedge_architecture_table,
+    hedge_greeks_profile_example,
+    hedge_greeks_profile_figure,
+    hedge_greeks_profile_table,
 )
 from streamlit_app.replication.charts.hedge_stepwise import (
     STEPWISE_FORMATS,
@@ -113,7 +123,7 @@ from streamlit_app.replication.components.view_toggle import (
 )
 from streamlit_app.replication.components.viewpoint import note_sign, sign_label
 from streamlit_app.replication.config.styles import section_header_html
-from streamlit_app.replication.services import backtest
+from streamlit_app.replication.services import backtest, hedge_diagnostics
 from streamlit_app.replication.services.resources import get_market
 from streamlit_app.replication.services.sensitivities import Sensitivities
 from streamlit_app.replication.services.state import ReplicationState, fingerprint
@@ -670,21 +680,34 @@ def _positions(hp: HedgePortfolio, title: str = "Positions") -> None:
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
-def _spot_profile(
+def _greeks_diagnostic(
     key: str,
     _ts: TermSheet,
     _hp: HedgePortfolio,
     model: str,
-) -> backtest.HedgeSpotProfile:
-    """Spot value and delta profile of note vs. hedge, memoised per portfolio."""
+) -> hedge_diagnostics.HedgeGreeksDiagnostic:
+    """4-Greek balance at S0 and spot Greek profiles, memoised per portfolio."""
     del key
-    return backtest.hedge_spot_profile(_ts, get_market(), _hp, model)
+    return hedge_diagnostics.hedge_greeks_diagnostic(_ts, get_market(), _hp, model)
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def _architecture(
+    key: str,
+    _ts: TermSheet,
+    _hp: HedgePortfolio,
+    model: str,
+    _sens: Sensitivities,
+) -> hedge_diagnostics.HedgeArchitecture:
+    """K × T book architecture and shield survival calendar."""
+    del key
+    return hedge_diagnostics.hedge_architecture(_ts, get_market(), _hp, model, _sens)
 
 
 def _profile_section(
     result: HedgeResult, ts_key: str, *, neutralize_delta: bool
 ) -> None:
-    """Chart 2: Spot value and delta profile (note vs. constructed hedge)."""
+    """Chart 2: 4-Greek P&L balance at S0 and switchable spot profile."""
     ts, hp = result.term_sheet, result.portfolio
     hp_key = fingerprint(
         ts_key,
@@ -694,23 +717,37 @@ def _profile_section(
         float(hp.underlying_qty),
     )
     st.markdown(
-        section_header_html("📈", "Profil spot, delta et risque de gamma"),
+        section_header_html("📈", "Bilan des Grecs et profil de couverture selon le spot"),
         unsafe_allow_html=True,
     )
-    with st.spinner(f"Profil valeur et delta sous {result.model}…"):
-        profile = _spot_profile(hp_key, ts, hp, result.model)
+    metric = (
+        st.segmented_control(
+            "Profil spot affiché",
+            list(GREEK_PROFILE_METRICS),
+            default=GREEK_PROFILE_METRICS[0],
+            key=_KEY + "profile_metric",
+            help="Métrique tracée en bas selon le spot (Gamma, Delta, Vega ou "
+            "Valeur rebasée). Le bilan des 4 Grecs en S₀ reste affiché en haut.",
+        )
+        or GREEK_PROFILE_METRICS[0]
+    )
+    with st.spinner(f"Bilan des Grecs et profil spot sous {result.model}…"):
+        diag = _greeks_diagnostic(hp_key, ts, hp, result.model)
     plot_chart(
-        profile_figure(profile, ts),
+        hedge_greeks_profile_figure(diag, ts, metric=metric),
         key=_KEY + "profile_chart",
-        example=profile_example(profile),
+        example=hedge_greeks_profile_example(diag, metric=metric),
         **viz.STREAMLIT_CHART_KWARGS,
     )
-    table_view(profile_table(profile), formats=PROFILE_FORMATS)
+    table_view(hedge_greeks_profile_table(diag), formats=HEDGE_GREEKS_FORMATS)
     st.caption(
-        "Valeurs rebasées en S₀ (% du nominal) et delta (% / pt), en orientation "
-        "réplication. Les pointillés marquent les strikes des options du book."
+        "En haut\u202f: impacts P&L étalons en S₀ (% du nominal, signe du desk, "
+        "Note + Couverture = Résiduel net). En bas\u202f: profil spot en orientation "
+        "réplication (losanges noirs aux strikes du book)."
     )
-    render_profile_guide(ts, neutralize_delta=neutralize_delta, mode=result.mode)
+    render_profile_guide(
+        ts, neutralize_delta=neutralize_delta, mode=result.mode, metric=metric
+    )
 
 
 def _sweep_weights(
@@ -737,18 +774,58 @@ def _cost_frontier(
     opt_cost: float,
     opt_max: int,
 ) -> None:
-    """Chart 3: Cost-residual frontier with the stepwise trajectory of the book."""
+    """Chart 3: Book architecture & shield survival (secondary: cost-residual frontier)."""
     st.markdown(
-        section_header_html("⚖️", "Frontière coût contre résidu"),
+        section_header_html("🗺️", "Architecture du book et survie du bouclier"),
         unsafe_allow_html=True,
     )
+    with st.expander("⚙️ Paramètres d’affichage de l’architecture", expanded=False):
+        view = (
+            st.segmented_control(
+                "Vue de l’architecture",
+                list(ARCH_VIEWS),
+                default=ARCH_VIEWS[0],
+                key=_KEY + "arch_view",
+                label_visibility="collapsed",
+                help="Carte K × T et calendrier de survie par défaut, ou frontière "
+                "coût–résidu de l’optimiseur.",
+            )
+            or ARCH_VIEWS[0]
+        )
+
+    ts, hp = result.term_sheet, result.portfolio
+    if view == ARCH_VIEWS[0]:
+        arch_key = fingerprint(
+            ts_key,
+            result.model,
+            hp.instruments,
+            tuple(float(q) for q in hp.quantities),
+            float(hp.underlying_qty),
+            sens.bucket_vega,
+        )
+        arch = _architecture(arch_key, ts, hp, result.model, sens)
+        plot_chart(
+            hedge_architecture_figure(arch, ts),
+            key=_KEY + "sweep_chart",
+            example=hedge_architecture_example(arch, ts),
+            **viz.STREAMLIT_CHART_KWARGS,
+        )
+        table_view(hedge_architecture_table(arch), formats=HEDGE_ARCH_FORMATS)
+        st.caption(
+            "À gauche\u202f: positionnement K × T des options actives (taille "
+            "proportionnelle au poids en vega, fond discret du vega de la note "
+            "sous modèles à smile 2D). À droite\u202f: part du bouclier vega "
+            "encore vivante au fil du temps face aux dates clés de la note."
+        )
+        render_frontier_guide(result.mode, view=view)
+        return
+
     is_manual = result.mode == "manual"
     is_buckets = result.mode == "buckets"
     w_ref = result.cost_weight if is_buckets else opt_cost
     w0, w1, weights = _sweep_weights(w_ref, include_challenge=is_manual)
     cap = CHALLENGE_MAX_OPTIONS if is_manual else opt_max
     ridge = opt_ridge if is_manual else result.ridge
-    ts = result.term_sheet
     args = (
         fingerprint(ts_key, result.model, sens.bucket_vega),
         ts,
@@ -778,7 +855,7 @@ def _cost_frontier(
         if is_buckets
         else frontier_book_example(
             df,
-            book_cost=float(result.portfolio.cost),
+            book_cost=float(hp.cost),
             book_residual=float(steps[-1].residual_ratio),
             n_options=max(len(steps) - 1, 0),
             mode=result.mode,
@@ -791,7 +868,7 @@ def _cost_frontier(
         **viz.STREAMLIT_CHART_KWARGS,
     )
     table_view(sweep_table(df), formats=SWEEP_FORMATS)
-    render_frontier_guide(result.mode)
+    render_frontier_guide(result.mode, view=view)
 
 
 # --- challenge and corrigé (hand-built mode) --------------------------------------

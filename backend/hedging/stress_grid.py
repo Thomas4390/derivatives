@@ -51,6 +51,11 @@ from backend.hedging.backtest import (
     grid_steps,
     kernel_model,
 )
+from backend.hedging.dynamic_stress import (
+    DynamicStressGridValues,
+    dynamic_stress_grid,
+    stress_elapsed_steps,
+)
 from backend.hedging.optimizer import HedgePortfolio
 from backend.market.synthetic import SyntheticMarket
 from backend.models.gbm import GBMModel
@@ -65,7 +70,13 @@ from backend.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-__all__ = ["StressGridValues", "stress_grid"]
+__all__ = [
+    "DynamicStressGridValues",
+    "StressGridValues",
+    "dynamic_stress_grid",
+    "stress_elapsed_steps",
+    "stress_grid",
+]
 
 
 @dataclasses.dataclass(frozen=True)

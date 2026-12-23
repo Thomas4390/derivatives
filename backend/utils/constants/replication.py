@@ -354,6 +354,9 @@ STRESS_GRID_N: Final[int] = 9
 # 4 096 paths took 2.8 to 4.1 s cold on 2 threads for the 5-year CPN under
 # Heston (load 26 to 35), 2 048 take 1.6 s (Task 15b report).
 STRESS_GRID_PATHS: Final[int] = 2_048
+# Time-animated 3D combined stress grid in the Backtester tab.
+STRESS_ANIM_MAX_FRAMES: Final[int] = 14
+STRESS_ANIM_PATHS: Final[int] = 2_048
 
 # --- A1 issuer funding ---
 

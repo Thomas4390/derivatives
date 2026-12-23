@@ -734,29 +734,31 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
     ),
     "hedge_profile_chart": (
         _entry(
-            "Valeur rebasée en S₀",
-            "Variation de valeur V(S) − V(S₀) de la note vendue et de sa "
-            "couverture par rapport au spot initial, en pourcentage du nominal.",
-            f"Le panneau du haut compare les deux courbes de 50{NNBSP}% à "
-            f"130{NNBSP}% de S₀ afin de vérifier que la couverture suit les "
-            "mouvements de la note.",
+            "Bilan des 4 Grecs en S₀ (chocs étalons)",
+            f"Impacts P&L comparables en pourcentage du nominal à S₀ pour "
+            f"Delta (+5{NNBSP}% spot), Gamma (±10{NNBSP}% spot), Vega (+5 pts "
+            "vol) et Theta (1 mois), en signe du desk.",
+            "Le panneau supérieur affiche Note vendue, Couverture et Résiduel "
+            "net (Note + Couverture = Net) sur une échelle unique afin de "
+            "repérer immédiatement le risque résiduel dominant.",
         ),
         _entry(
-            "Neutralité en delta (tangence en S₀)",
-            "Égalité des deltas entre la note vendue et le book de couverture "
-            "au spot initial S₀, obtenue en ajustant la jambe en sous-jacent.",
-            f"Les deux courbes sont tangentes en S = 100{NNBSP}% en haut et "
-            "se croisent exactement au même niveau sur le panneau Delta en "
-            "bas.",
+            "Arbitrage Gamma–Theta (convexité contre portage)",
+            "Relation fondamentale selon laquelle acheter de la convexité "
+            "(gamma positif) protège contre les grands écarts de spot mais "
+            "coûte du portage temporel (theta négatif) chaque mois.",
+            "Comparer les barres Gamma et Theta en haut révèle si le book "
+            "paie ou encaisse du portage temporel pour amortir la courbure "
+            "de la note structurée.",
         ),
         _entry(
-            "Écart résiduel et risque de gamma",
-            "Divergence de courbure entre une note exotique (barrières, "
-            "rappel, plafond) et un book statique d’options vanilles lorsque "
-            "le spot s’éloigne de S₀.",
-            "La zone ombrée entre les courbes visualise ce gamma non couvert. "
-            "Plus l’écart de delta s’ouvre en bas vers les seuils, plus "
-            "l’écart de valeur se creuse en haut.",
+            "Profil spot commutable (Gamma, Delta, Vega, Valeur)",
+            "Coupe selon le niveau du sous-jacent comparant la note vendue et "
+            "la couverture construite sur le Gamma, le Delta, le Vega (vanna) "
+            "ou la valeur rebasée V(S) − V(S₀).",
+            "Le panneau inférieur suit la métrique choisie au-dessus du "
+            "graphique. La zone ombrée entre les deux courbes visualise "
+            "l’écart résiduel qui s’ouvre loin de S₀.",
         ),
         _entry(
             "Strikes du book (losanges noirs)",
@@ -766,99 +768,120 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "de la couverture face aux seuils clés de la fiche produit.",
         ),
         _entry(
-            "Note vendue contre couverture construite",
-            "Mise en regard du passif vendu par le desk et du portefeuille "
-            "répliquant (vanilles et sous-jacent) sous le modèle actif.",
-            "Un écart faible sur une large plage de spot signale une "
-            "réplication solide, alors qu’un décrochage brutal près d’une "
-            "barrière annonce un fort besoin de rebalancement.",
+            "Neutralité locale en S₀ contre risque de barrière",
+            "Annulation du Delta et du Vega au spot initial S₀, qui ne "
+            "garantit pas l’alignement des sensibilités lorsque le spot se "
+            "rapproche d’une barrière ou d’un plafond.",
+            "Même quand la barre Delta en haut vaut zéro, un écart marqué sur "
+            "le profil Gamma ou Vega près d’un seuil indique où la couverture "
+            "décrochera en cas de mouvement brusque.",
         ),
     ),
     "hedge_sweep_chart": (
         _entry(
+            "Carte du book (K × T) et poids en vega",
+            "Positionnement de chaque option active par strike (% du spot) et "
+            "échéance (années), avec un diamètre proportionnel à sa "
+            "contribution au bouclier vega.",
+            "Sur le panneau gauche, sarcelle désigne un achat, orange une "
+            "vente, un cercle un call et un losange un put. Sous modèles à "
+            "smile 2D, le fond discret situe le vega de la note.",
+        ),
+        _entry(
+            "Escalier de survie du bouclier vega",
+            "Courbe en marches mesurant, pour chaque instant t entre 0 et T, "
+            "la fraction du poids vega initial encore portée par des options "
+            "non expirées.",
+            f"Sur le panneau droit, l’escalier part de 100{NNBSP}% en t = 0 "
+            "et recule à chaque échéance de vanille, révélant les périodes où "
+            "la note reste partiellement ou totalement nue.",
+        ),
+        _entry(
+            "Décalage de maturité et calendrier de la note",
+            "Écart entre les échéances des vanilles choisies pour couvrir les "
+            "buckets et le calendrier réel de la note (dates d’observation, "
+            "premier rappel et maturité finale T).",
+            "Les repères verticaux pointillés et la zone grisée avant le "
+            "premier rappel montrent si les options expirent trop tôt avant T "
+            "ou risquent de survivre à un rappel anticipé.",
+        ),
+        _entry(
+            "Frontière efficace coût–résidu (vue secondaire)",
+            "Courbe de Pareto regroupant les portefeuilles de l’optimiseur "
+            "qui atteignent le plus faible résiduel de vega pour chaque "
+            "niveau de coût en demi-fourchettes.",
+            "Accessible dans les paramètres d’affichage de l’architecture, "
+            "elle situe le book courant face aux portefeuilles optimaux et au "
+            f"cadre du défi manuel (coût sous 0,30{NNBSP}%, résiduel sous "
+            f"30{NNBSP}%).",
+        ),
+        _entry(
             "Coût de mise en place (demi-fourchettes)",
             "Coût de transaction supporté à l’ouverture du book, somme des "
-            "demi-fourchettes achat-vente pondérées par la quantité absolue de "
-            "chaque option négociée.",
-            "L’axe horizontal exprime ce coût en pourcentage du nominal. Se "
-            "déplacer vers la gauche économise de la marge commerciale.",
-        ),
-        _entry(
-            "Résiduel de vega (% de la norme)",
-            "Part du risque de vega par bucket qui demeure non neutralisée "
-            "par le portefeuille d’options retenu.",
-            "L’axe vertical mesure ce risque résiduel. Descendre vers le bas "
-            "améliore la neutralisation des buckets de volatilité.",
-        ),
-        _entry(
-            "Frontière efficace de l’optimiseur",
-            "Courbe de Pareto regroupant les portefeuilles non dominés qui "
-            "atteignent le plus faible résiduel pour chaque niveau de coût.",
-            "Tout point situé au-dessus et à droite de la courbe violette est "
-            f"dominé{NNBSP}: on peut obtenir à la fois moins de résidu et un coût "
-            "inférieur.",
-        ),
-        _entry(
-            "Poids du coût",
-            "Coefficient qui pondère la pénalité de coût de transaction dans "
-            "l’objectif de l’optimiseur face à la réduction du résiduel.",
-            "Chaque point de la frontière correspond à un poids du coût "
-            f"différent{NNBSP}: l’augmenter réduit le nombre d’options et le coût au "
-            "prix d’un résiduel légèrement supérieur.",
-        ),
-        _entry(
-            "Trajectoire du book actif et zone du défi",
-            "Suite des positions ajoutées (de 0 option jusqu’au losange "
-            "orange du book courant) comparée à l’objectif du défi manuel.",
-            "Les points numérotés suivent l’efficacité de chaque ajout. En "
-            "mode manuel, le cadre en bas à gauche délimite la zone du défi "
-            f"(coût sous 0,30{NNBSP}% et résiduel sous 30{NNBSP}%).",
+            "demi-fourchettes achat-vente pondérées par la quantité absolue "
+            "de chaque option négociée.",
+            "Indiqué au survol de chaque bulle et dans le tableau des lignes, "
+            "ce coût pèse directement sur la marge d’émission et guide "
+            "l’arbitrage sur la frontière coût–résidu.",
         ),
     ),
     # --- Tab 5: Backtester (3 charts) --------------------------------------------
     "backtest_stress_surface_chart": (
         _entry(
-            "Stress combiné spot × vol à t = 0",
-            "Choc instantané à la date d’émission combinant un saut du spot "
-            "et un déplacement parallèle de la volatilité implicite, mesuré en "
-            "P&L net du desk (% du nominal).",
-            "Les deux reliefs (Avant note seule, Après book couvert) partagent "
-            "la même échelle centrée sur zéro (rouge = perte, bleu = gain) "
-            "pour apprécier immédiatement la réduction des pertes.",
+            "Stress combiné 3D animé dans le temps",
+            "Choc simultané du spot et de la volatilité implicite évalué à "
+            "plusieurs instants t jusqu’à l’échéance, sur la note seule et le "
+            "book couvert (% du nominal).",
+            "Les deux surfaces 3D partagent une échelle verticale et des "
+            "couleurs verrouillées (rouge = perte du desk, bleu = gain) sur "
+            "toute l’animation afin de suivre la perte de résistance.",
         ),
         _entry(
-            "Plateau central et rupture aux extrêmes",
-            "Profil typique d’une couverture calibrée sur les sensibilités "
-            f"locales{NNBSP}: neutre autour de l’origine mais sensible aux chocs "
-            "extrêmes.",
-            "Un centre pâle et plat confirme la neutralité locale en delta et "
-            "vega, tandis que les coins rouges aux extrêmes révèlent où la "
-            "couverture statique cède.",
+            "Dissipation du bouclier au choc actif",
+            "Courbe inférieure mesurant, au scénario de crise actif, "
+            "l’évolution du P&L net couvert face à la note seule au fil du "
+            "temps écoulé t.",
+            "À t = 0, le book couvert amortit le choc. À mesure que le temps "
+            "avance, le marqueur sarcelle suit la convergence progressive de "
+            "la courbe couverte vers la note seule.",
         ),
         _entry(
-            "Gamma et vanna résiduels",
-            f"Sensibilités d’ordre deux qui subsistent après couverture{NNBSP}: le "
-            "gamma gouverne la courbure face aux grands sauts de spot et le "
-            "vanna le couplage entre saut de spot et choc de volatilité.",
-            "La courbure le long de l’axe Saut du spot traduit le gamma "
-            "résiduel, et la pente dans les coins krach (baisse du spot + "
-            "hausse de vol) expose le vanna résiduel.",
+            "Expiration des vanilles courtes (Tₘ ≤ t)",
+            "Extinction définitive d’une option du book dès que le temps "
+            "écoulé atteint sa maturité Tₘ, retirant immédiatement sa "
+            "protection contre les chocs ultérieurs.",
+            "Les traits verticaux pointillés («\u00a0exp. N opt.\u00a0») "
+            "localisent chaque palier de dissipation sur la courbe du bas et "
+            "expliquent les décrochages soudains du relief couvert.",
         ),
         _entry(
-            "Scénario de crise actif (point noir)",
-            "Point de choc (saut du spot, Δσ) piloté par les boutons de crise "
-            "et les curseurs de la barre latérale.",
-            "Le marqueur noir se déplace en direct sur les deux surfaces pour "
-            "comparer le P&L de la note seule à celui du book couvert sur la "
-            "crise testée.",
+            "Régime de barrière KI (intacte contre touchée)",
+            "Bascule entre une barrière KI encore intacte en cours de vie et "
+            "un état où la barrière a déjà été franchie, transformant le put "
+            "barrière en put vanille activé.",
+            "Accessible dans les paramètres d’affichage du stress sur les "
+            "notes à barrière continue ou discrète, ce sélecteur montre la "
+            "rupture de tenue du hedge statique après touche KI.",
+            kinds=("phoenix", "reverse_convertible"),
         ),
         _entry(
-            "Chocs isolés (Δσ = 0 et saut = 0)",
-            "Coupes passant par l’origine permettant de dissocier un saut pur "
-            "du spot à vol fixe d’un choc pur de volatilité à spot fixe.",
-            "La vue Chocs isolés (ou les axes zéro sur les contours) identifie "
-            "si la perte résiduelle provient surtout du directionnel ou de la "
-            "volatilité.",
+            "Convexité autour du plancher et du plafond",
+            "Variation de la courbure d’un billet à capital protégé entre le "
+            "strike initial (gamma positif) et le plafond éventuel (gamma "
+            "négatif) au fil du temps restant.",
+            "À mesure que l’échéance approche, les pentes autour du plancher "
+            "et du plafond se raidissent sur le relief 3D, testant la tenue "
+            "des calls statiques du book.",
+            kinds=("capital_protected",),
+        ),
+        _entry(
+            "Scénario actif, contours 2D et chocs isolés",
+            "Point de crise (saut du spot, Δσ) piloté depuis la barre "
+            "latérale et vues alternatives en courbes de niveau 2D ou en "
+            "coupes par facteur isolé à t = 0.",
+            "Le point noir suit le scénario choisi sur les deux surfaces 3D, "
+            "tandis que les vues Contours et Chocs isolés séparent le risque "
+            "directionnel du risque de volatilité.",
         ),
     ),
     "backtest_hist_chart": (
@@ -1022,6 +1045,7 @@ def _dynamic_note(term: str, ts: TermSheet) -> str | None:
         "Put down-and-in / Put vanille activé",
         "Barrière KI (◆) et mode de suivi",
         "Falaise de la barrière KI",
+        "Régime de barrière KI (intacte contre touchée)",
     ):
         return (
             f"Note active{NNBSP}: barrière KI à {fr_pct_trim(ts.ki_barrier)} "
@@ -1054,6 +1078,7 @@ def _dynamic_note(term: str, ts: TermSheet) -> str | None:
         "Call ATM et call plafond",
         "Plancher garanti et plafond de participation",
         "Plancher de protection et plafond",
+        "Convexité autour du plancher et du plafond",
     ):
         return (
             f"Note active{NNBSP}: protection à "
@@ -1072,7 +1097,11 @@ def _dynamic_note(term: str, ts: TermSheet) -> str | None:
         "Événements de trajectoire (✓, ✗, ◆, ★)",
     ):
         return f"Note active{NNBSP}: {_thresholds_clause(ts)}."
-    if term in ("Surface de valeur V(S, τ)", "Point d’émission (S₀, T)"):
+    if term in (
+        "Surface de valeur V(S, τ)",
+        "Point d’émission (S₀, T)",
+        "Décalage de maturité et calendrier de la note",
+    ):
         return f"Note active{NNBSP}: maturité initiale {mat}."
     if term == "Contribution Δ Options":
         return f"Note active{NNBSP}: {_thresholds_clause(ts)}."

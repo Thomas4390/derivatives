@@ -11,10 +11,12 @@ Structured, student-facing explanations paired with the three charts of the
 2. Chart 1 guide (stepwise bucket vega & residual evolution): why bucketed vega
    matters, how each added option reshapes the profile, and how to read the
    residual curve across models.
-3. Chart 2 guide (spot profile & delta): local delta neutrality vs. global
-   convexity (gamma) risk near barriers and triggers.
-4. Chart 3 guide (cost-residual frontier & book path): bid-ask friction,
-   efficiency frontier analogy, and manual vs. optimizer trade-offs.
+3. Chart 2 guide (4-Greek P&L balance & spot profile): standardized P&L shocks
+   at S0, Gamma/Theta carry trade-off, and spot profiles (Gamma, Delta, Vega,
+   Value) near barriers and triggers.
+4. Chart 3 guide (book architecture & shield survival, or cost-residual
+   frontier): K × T positioning, shield expiry calendar mismatch, bridge to
+   Backtester's dynamic 3D stress, and secondary bid-ask efficiency frontier.
 
 Every displayed string obeys French typography (no semicolons, narrow no-break
 spaces before ``:``, ``%``, ``?``, ``!``, typographic apostrophes).
@@ -198,81 +200,106 @@ def render_stepwise_guide(
 
 
 def render_profile_guide(
-    ts: TermSheet, neutralize_delta: bool, *, mode: str = "buckets"
+    ts: TermSheet,
+    neutralize_delta: bool,
+    *,
+    mode: str = "buckets",
+    metric: str = "Gamma",
 ) -> None:
-    """Pedagogical card below Chart 2 (spot value & delta profile)."""
+    """Pedagogical card below Chart 2 (4-Greek P&L balance & spot profile)."""
     if ts.kind == "capital_protected":
         if ts.cap is not None:
             barrier_note = (
-                "Sur un billet à capital protégé plafonné, la courbure change autour "
-                "du strike de départ et du plafond de participation. Des calls placés "
-                "près de ces deux niveaux reproduisent l’inflexion de la note."
+                "Sur un billet à capital protégé plafonné, la convexité change "
+                "de signe entre le strike initial (gamma positif) et le plafond "
+                "(gamma négatif). Les calls placés près de ces niveaux modèlent "
+                "ce profil de gamma et son coût de theta."
             )
         else:
             barrier_note = (
                 "Sur un billet à capital protégé sans plafond, la courbure se "
-                f"concentre autour du strike de départ (100{NNBSP}%). Un call placé "
-                "près de ce niveau reproduit l’inflexion haussière de la note."
+                f"concentre autour du strike de départ (100{NNBSP}%). Des calls "
+                "acheteurs compensent le gamma et le vega en contrepartie d’un "
+                "theta négatif sur les options."
             )
     elif ts.kind == "reverse_convertible":
         barrier_note = (
-            "À l’approche de la barrière KI, la valeur de la note chute plus "
-            "vite et le delta se raidit. Placer un put près de ce niveau courbe "
-            "la couverture pour limiter l’écart de convexité à la baisse."
+            "À l’approche de la barrière KI, la falaise du put activant "
+            "engendre un pic de gamma et un basculement de vega. Placer des "
+            "puts près de ce seuil courbe la couverture face à un choc baissier."
         )
     else:
         barrier_note = (
-            "Sur un Phénix, deux zones créent une forte convexité"
+            "Sur un Phénix, deux zones concentrent la convexité"
             f"{NNBSP}: la barrière KI à la baisse (risque en capital) et le "
-            "seuil de rappel à la hausse (extinction anticipée de la note). Les "
-            "losanges noirs situent les strikes choisis face à ces deux seuils."
+            "seuil de rappel à la hausse (extinction anticipée). Les losanges "
+            "noirs situent vos strikes face à ces deux zones critiques."
         )
 
     if mode == "variance":
-        delta_note = (
-            "En mode variance minimale, la régression ajuste le sous-jacent et les "
-            "vanilles pour réduire la dispersion globale du P&L sur toute la "
-            f"distribution, sans imposer une tangence locale exacte en S₀ (100{NNBSP}%). "
-            "Un léger écart de delta au départ est donc normal."
+        balance_note = (
+            "Les 4 barres du haut mettent Delta (+5"
+            f"{NNBSP}% S), Gamma (±10{NNBSP}% S), Vega (+5 pts σ) et Theta "
+            "(1 mois) sur la même échelle en\u202f% du nominal (Note + "
+            "Couverture = Net). En variance minimale, la régression vise le "
+            "P&L global sans forcer un delta nul en S₀."
         )
     elif neutralize_delta:
-        delta_note = (
-            "Avec la neutralisation du delta active, les deux courbes de valeur "
-            "sont tangentes en S₀ (100"
-            f"{NNBSP}%) et les deux courbes de delta s’y croisent. L’écart qui "
-            "s’ouvre dès que le spot s’éloigne vient uniquement du gamma et des "
-            "ordres supérieurs."
+        balance_note = (
+            "Les 4 barres du haut mettent Delta (+5"
+            f"{NNBSP}% S), Gamma (±10{NNBSP}% S), Vega (+5 pts σ) et Theta "
+            "(1 mois) sur la même échelle en\u202f% du nominal (Note + "
+            "Couverture = Net). Le sous-jacent annule la barre Delta en S₀, "
+            "révélant le gamma résiduel et le portage mensuel (Theta)."
         )
     else:
-        delta_note = (
-            "La neutralisation automatique du delta est désactivée. Un écart "
-            "de pente dès S₀ (100"
-            f"{NNBSP}%) signale une exposition directionnelle immédiate, avant "
-            "même que le risque de gamma n’intervienne."
+        balance_note = (
+            "Les 4 barres du haut mettent Delta (+5"
+            f"{NNBSP}% S), Gamma (±10{NNBSP}% S), Vega (+5 pts σ) et Theta "
+            "(1 mois) sur la même échelle en\u202f% du nominal. La "
+            "neutralisation automatique du delta est coupée, laissant une "
+            "exposition directionnelle immédiate en S₀."
         )
 
-    cols = (
-        ("Neutralité locale contre couverture globale", delta_note),
-        ("Lire le risque de gamma", barrier_note),
-        (
-            "Comment utiliser ce graphique",
-            (
-                "La zone ombrée en haut mesure le résultat instantané non couvert si le "
-                "sous-jacent saute brusquement. En bas, l’écart entre les deux "
-                "courbes de delta indique la quantité de sous-jacent qu’il faudra "
-                "acheter ou vendre pour rebalancer le book."
-            ),
+    metric_notes: dict[str, str] = {
+        "Gamma": (
+            "La courbe du bas trace le Gamma selon le spot. Un écart marqué "
+            "près d’une barrière indique où le delta du book décrochera vite "
+            "si le marché accélère."
         ),
+        "Delta": (
+            "La courbe du bas trace le Delta selon le spot. L’écart entre "
+            "Note vendue et Couverture construite indique la quantité de "
+            "sous-jacent à traiter pour rebalancer le book."
+        ),
+        "Vega": (
+            "La courbe du bas trace le Vega selon le spot (effet vanna). Même "
+            "si le vega est annulé en S₀, une baisse vers la barrière KI peut "
+            "rouvrir une forte exposition à la volatilité."
+        ),
+        "Valeur": (
+            "La courbe du bas compare la variation de valeur V(S) − V(S₀). La "
+            "zone ombrée mesure le P&L instantané non couvert si le spot saute "
+            "sans variation de volatilité."
+        ),
+    }
+    profile_col = metric_notes.get(metric, metric_notes["Gamma"])
+
+    cols = (
+        ("Bilan des 4 Grecs en S₀", balance_note),
+        ("Zones de convexité et arbitrage Gamma–Theta", barrier_note),
+        (f"Lire le profil spot ({metric})", profile_col),
     )
     takeaway = (
         "Point clé pour le desk"
-        f"{NNBSP}: le sous-jacent a une courbe de valeur parfaitement droite "
-        "(gamma nul). Seules les options apportent la courbure nécessaire pour "
-        "suivre une note structurée au-delà d’un voisinage étroit de S₀."
+        f"{NNBSP}: neutraliser Delta et Vega en S₀ ne supprime ni le risque "
+        "de convexité (Gamma) ni le portage temporel (Theta). Acheter de la "
+        "convexité protège contre les grands mouvements mais se paie chaque "
+        "mois en Theta."
     )
     st.markdown(
         _card_html(
-            "Guide de lecture · Profil spot, delta et risque de gamma",
+            "Guide de lecture · Bilan des Grecs et profil spot",
             cols,
             takeaway,
         ),
@@ -280,73 +307,138 @@ def render_profile_guide(
     )
 
 
-def render_frontier_guide(mode: str) -> None:
-    """Pedagogical card below Chart 3 (cost-residual frontier & book path)."""
-    if mode == "manual":
-        mode_col = (
-            "Votre parcours dans le plan coût–résidu",
+def render_frontier_guide(
+    mode: str, *, view: str = "Architecture & survie"
+) -> None:
+    """Pedagogical card below Chart 3 (architecture & survival, or frontier)."""
+    if view == "Frontière coût–résidu":
+        if mode == "manual":
+            mode_col = (
+                "Votre parcours dans le plan coût–résidu",
+                (
+                    "Votre trajectoire sarcelle part de (0"
+                    f"{NNBSP}%, 100{NNBSP}%) et progresse à chaque position ajoutée "
+                    "(1, 2, 3…). Une bonne option fait chuter le résidu presque "
+                    "verticalement pour un faible coût, vers la zone verte du défi."
+                ),
+            )
+        elif mode == "variance":
+            mode_col = (
+                "Pourquoi la variance minimale s’écarte de la frontière",
+                (
+                    "La frontière violette optimise les buckets de vega à t = 0, "
+                    "alors que le mode variance minimale régresse le payoff terminal "
+                    "sur des trajectoires simulées. Son losange orange peut donc se "
+                    "placer au-dessus de la frontière vega tout en réduisant mieux "
+                    "la dispersion du résultat."
+                ),
+            )
+        else:
+            mode_col = (
+                "Rôle du poids du coût",
+                (
+                    "Chaque point de la courbe violette correspond à une pénalité "
+                    "différente sur la demi-fourchette. Augmenter le poids du coût "
+                    "déplace le book vers la gauche (moins cher) au prix d’un "
+                    "résidu un peu plus élevé (vers le haut)."
+                ),
+            )
+
+        cols = (
             (
-                "Votre trajectoire sarcelle part de (0"
-                f"{NNBSP}%, 100{NNBSP}%) et progresse à chaque position ajoutée "
-                "(1, 2, 3…). Une bonne option fait chuter le résidu presque "
-                "verticalement pour un faible coût, vers la zone verte du défi."
+                "Origine du coût de mise en place",
+                (
+                    "Acheter ou vendre une option liquide coûte sa demi-fourchette "
+                    "bid-ask, pondérée par la quantité absolue |q|. Les options "
+                    "très hors de la monnaie ou à longue échéance affichent des "
+                    "fourchettes plus larges, qui rognent la marge d’émission."
+                ),
             ),
+            mode_col,
+            (
+                "Lire l’efficience comme en gestion de portefeuille",
+                (
+                    "Tout book situé au-dessus et à droite de la courbe violette "
+                    "est dominé"
+                    f"{NNBSP}: l’optimiseur atteint un résidu plus faible pour le "
+                    "même budget, ou le même résidu pour moins cher. L’objectif "
+                    "n’est jamais un résidu de 0"
+                    f"{NNBSP}% à n’importe quel prix."
+                ),
+            ),
+        )
+        takeaway = (
+            "Point clé pour le desk"
+            f"{NNBSP}: la couverture réelle est toujours un arbitrage économique "
+            "entre précision des sensibilités et coûts de transaction. Le dernier "
+            "décile de vega coûte souvent plus cher en fourchette qu’il ne "
+            "protège en risque."
+        )
+        st.markdown(
+            _card_html(
+                "Guide de lecture · Arbitrage coût de mise en place contre résiduel",
+                cols,
+                takeaway,
+            ),
+            unsafe_allow_html=True,
+        )
+        return
+
+    if mode == "manual":
+        calendar_note = (
+            "L’escalier violet à droite part de 100"
+            f"{NNBSP}% en t = 0 et chute à chaque échéance de vos jambes "
+            "manuelles. Choisir des échéances trop courtes laisse la note nue "
+            "en fin de vie, alors que des options trop longues survivent à un "
+            "rappel anticipé."
         )
     elif mode == "variance":
-        mode_col = (
-            "Pourquoi la variance minimale s’écarte de la frontière",
-            (
-                "La frontière violette optimise les buckets de vega à t = 0, alors "
-                "que le mode variance minimale régresse le payoff terminal sur des "
-                "trajectoires simulées. Son losange orange peut donc se placer au-"
-                "dessus de la frontière vega tout en réduisant mieux la dispersion "
-                "du résultat."
-            ),
+        calendar_note = (
+            "En variance minimale, la régression sélectionne les maturités qui "
+            "expliquent le mieux le P&L simulé. L’escalier violet montre "
+            "précisément quand ce bouclier s’éteint face aux observations et "
+            "au premier rappel de la note."
         )
     else:
-        mode_col = (
-            "Rôle du poids du coût",
-            (
-                "Chaque point de la courbe violette correspond à une pénalité "
-                "différente sur la demi-fourchette. Augmenter le poids du coût "
-                "déplace le book vers la gauche (moins cher) au prix d’un résidu "
-                "un peu plus élevé (vers le haut)."
-            ),
+        calendar_note = (
+            "L’optimiseur par buckets place souvent des vanilles sur plusieurs "
+            "échéances intermédiaires pour épouser la structure par terme du "
+            "vega. Chaque marche à droite marque la date exacte où une partie "
+            "du bouclier expire (décalage de maturité)."
         )
 
     cols = (
         (
-            "Origine du coût de mise en place",
+            "Lire la carte K × T du book",
             (
-                "Acheter ou vendre une option liquide coûte sa demi-fourchette "
-                "bid-ask, pondérée par la quantité absolue |q|. Les options très "
-                "hors de la monnaie ou à longue échéance affichent des fourchettes "
-                "plus larges, qui rognent directement la marge d’émission."
+                "Chaque bulle place une option par strike (% du spot) et par "
+                "échéance"
+                f"{NNBSP}: sarcelle pour un achat, orange pour une vente, "
+                "cercle pour un call, losange pour un put, et diamètre "
+                "proportionnel au poids en vega. Sous modèles à smile 2D, le "
+                "fond discret signale où se concentre le vega de la note."
             ),
         ),
-        mode_col,
+        ("Survie du bouclier et décalage de maturité", calendar_note),
         (
-            "Lire l’efficience comme en gestion de portefeuille",
+            "Pont vers le Backtester 3D dynamique",
             (
-                "Tout book situé au-dessus et à droite de la courbe violette est "
-                "dominé"
-                f"{NNBSP}: l’optimiseur atteint un résidu plus faible pour le même "
-                "budget, ou le même résidu pour moins cher. L’objectif n’est jamais "
-                "un résidu de 0"
-                f"{NNBSP}% à n’importe quel prix."
+                "Les dates de chute de l’escalier annoncent exactement les "
+                "marches de dissipation visibles dans l’onglet Backtester"
+                f"{NNBSP}: dès qu’une vanille expire (Tₘ ≤ t), elle ne protège "
+                "plus contre un choc ultérieur de spot ou de volatilité."
             ),
         ),
     )
     takeaway = (
         "Point clé pour le desk"
-        f"{NNBSP}: la couverture réelle est toujours un arbitrage économique "
-        "entre précision des sensibilités et coûts de transaction. Le dernier "
-        "décile de vega coûte souvent plus cher en fourchette qu’il ne protège "
-        "en risque."
+        f"{NNBSP}: couvrir une note structurée n’est pas seulement choisir "
+        "les bons strikes à t = 0, c’est aussi gérer le calendrier d’expiration "
+        "des vanilles face aux dates de rappel et à l’échéance finale."
     )
     st.markdown(
         _card_html(
-            "Guide de lecture · Arbitrage coût de mise en place contre résiduel",
+            "Guide de lecture · Architecture du book et survie du bouclier",
             cols,
             takeaway,
         ),
