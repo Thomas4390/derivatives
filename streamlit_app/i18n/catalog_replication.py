@@ -1202,6 +1202,143 @@ _EXACT: dict[str, str] = {
     "Acheter ou vendre une option liquide coûte sa demi-fourchette bid-ask, pondérée par la quantité absolue |q|. Les options très hors de la monnaie ou à longue échéance affichent des fourchettes plus larges, qui rognent directement la marge d’émission.": (
         "Buying or selling a liquid option costs its bid-ask half-spread weighted by |q|. Deep out-of-the-money or long-dated options carry wider spreads that directly erode issuance margin."
     ),
+    "Acheter ou vendre une option liquide coûte sa demi-fourchette bid-ask, pondérée par la quantité absolue |q|. Les options très hors de la monnaie ou à longue échéance affichent des fourchettes plus larges, qui rognent la marge d’émission.": (
+        "Buying or selling a liquid option costs its bid-ask half-spread weighted by |q|. Deep out-of-the-money or long-dated options carry wider spreads that directly erode issuance margin."
+    ),
+    # --- Tab 4: 4-Greek balance & spot profile + Book architecture & shield survival ---
+    "Bilan des Grecs et profil de couverture selon le spot": "Greek balance & spot hedge profile",
+    "Profil spot affiché": "Displayed spot profile",
+    "Métrique tracée en bas selon le spot (Gamma, Delta, Vega ou Valeur rebasée). Le bilan des 4 Grecs en S₀ reste affiché en haut.": (
+        "Metric plotted along spot below (Gamma, Delta, Vega, or Rebased value). The 4-Greek S₀ balance remains on top."
+    ),
+    "Bilan des 4 Grecs et profil gamma": "4-Greek balance & gamma profile",
+    "Bilan des 4 Grecs et profil delta": "4-Greek balance & delta profile",
+    "Bilan des 4 Grecs et profil vega": "4-Greek balance & vega profile",
+    "Bilan des 4 Grecs et profil valeur": "4-Greek balance & value profile",
+    "Bilan des 4 Grecs en S₀ (% du nominal, signe du desk)": "4-Greek balance at S₀ (% of notional, desk sign)",
+    "Profil Gamma selon le spot (orientation réplication)": "Gamma profile vs. spot (replication sign)",
+    "Profil Delta selon le spot (orientation réplication)": "Delta profile vs. spot (replication sign)",
+    "Profil Vega selon le spot (orientation réplication)": "Vega profile vs. spot (replication sign)",
+    "Profil Valeur selon le spot (orientation réplication)": "Value profile vs. spot (replication sign)",
+    "Couverture": "Hedge",
+    "Résiduel net": "Net residual",
+    "Bilan S₀ (barres)": "S₀ balance (bars)",
+    "Profil spot": "Spot profile",
+    "Impact P&L (% nominal)": "P&L impact (% notional)",
+    "Gamma (% nominal / pt²)": "Gamma (% notional / pt²)",
+    "Delta (% nominal / pt)": "Delta (% notional / pt)",
+    "Vega (% nominal / pt vol)": "Vega (% notional / vol pt)",
+    "Gamma note (% / pt²)": "Note gamma (% / pt²)",
+    "Gamma couverture (% / pt²)": "Hedge gamma (% / pt²)",
+    "Vega note (% / pt)": "Note vega (% / pt)",
+    "Vega couverture (% / pt)": "Hedge vega (% / pt)",
+    "Part vega (%)": "Vega share (%)",
+    "Delta (+5 % S)": "Delta (+5% S)",
+    "Gamma (±10 % S)": "Gamma (±10% S)",
+    "Vega (+5 pts σ)": "Vega (+5 pts σ)",
+    "Theta (1 mois)": "Theta (1 month)",
+    "Impact linéaire d’un saut spot de +5 % (Δ × 5)": "Linear impact of a +5% spot jump (Δ × 5)",
+    "Terme de convexité sur ±10 % de spot (½ Γ × 10²)": "Convexity term over ±10% spot (½ Γ × 10²)",
+    "Choc parallèle de volatilité de +5 pts (V × 5)": "Parallel volatility shock of +5 pts (V × 5)",
+    "Portage temporel pur sur 1 mois (∂V/∂t × 1/12)": "Pure 1-month time carry (∂V/∂t × 1/12)",
+    "· Couv.": "· Hedge",
+    "En haut : impacts P&L étalons en S₀ (% du nominal, signe du desk, Note + Couverture = Résiduel net). En bas : profil spot en orientation réplication (losanges noirs aux strikes du book).": (
+        "Top: standardized P&L shocks at S₀ (% of notional, desk sign, Note + Hedge = Net residual). Bottom: spot profile in replication orientation (black diamonds at book strikes)."
+    ),
+    "Architecture du book et survie du bouclier": "Book architecture & shield survival",
+    "⚙️ Paramètres d’affichage de l’architecture": "⚙️ Architecture display settings",
+    "Vue de l’architecture": "Architecture view",
+    "Architecture & survie": "Architecture & survival",
+    "Frontière coût–résidu": "Cost–residual frontier",
+    "Carte K × T et calendrier de survie par défaut, ou frontière coût–résidu de l’optimiseur.": (
+        "K × T map and shield survival calendar by default, or the optimizer's cost–residual frontier."
+    ),
+    "Book vide : aucune option active": "Empty book: no active options",
+    "Carte du book (K × T)": "Book map (K × T)",
+    "Survie du bouclier dans le temps": "Shield survival over time",
+    "Bouclier vega vivant": "Live vega shield",
+    "Bouclier vega vivant (% initial)": "Live vega shield (% initial)",
+    "Temps écoulé t (années)": "Elapsed time t (years)",
+    "Aucune option (sous-jacent seul)": "No options (underlying only)",
+    "Bouclier nul (0 option)": "Zero shield (0 options)",
+    "1er rappel": "1st call",
+    "% du bouclier": "% of shield",
+    "% · coût": "% · cost",
+    "an<br>part bouclier": "yr<br>shield share",
+    "an<br>": "yr<br>",
+    "an<br>0 option active": "yr<br>0 active options",
+    "option(s) active(s)": "active option(s)",
+    "Aucune option active dans le book : le bouclier vega reste à 0 % sur toute la vie de la note.": (
+        "No active options in the book: the vega shield stays at 0% throughout the note's life."
+    ),
+    "À gauche : positionnement K × T des options actives (taille proportionnelle au poids en vega, fond discret du vega de la note sous modèles à smile 2D). À droite : part du bouclier vega encore vivante au fil du temps face aux dates clés de la note.": (
+        "Left: K × T positioning of active options (diameter proportional to vega weight, subtle note vega backdrop under 2D smile models). Right: share of the vega shield still alive over time against key note dates."
+    ),
+    "Guide de lecture · Bilan des Grecs et profil spot": "Reading guide · Greek balance & spot profile",
+    "Bilan des 4 Grecs en S₀": "4-Greek balance at S₀",
+    "Zones de convexité et arbitrage Gamma–Theta": "Convexity zones & Gamma–Theta trade-off",
+    "Lire le profil spot (Gamma)": "Reading the spot profile (Gamma)",
+    "Lire le profil spot (Delta)": "Reading the spot profile (Delta)",
+    "Lire le profil spot (Vega)": "Reading the spot profile (Vega)",
+    "Lire le profil spot (Valeur)": "Reading the spot profile (Value)",
+    "Sur un billet à capital protégé plafonné, la convexité change de signe entre le strike initial (gamma positif) et le plafond (gamma négatif). Les calls placés près de ces niveaux modèlent ce profil de gamma et son coût de theta.": (
+        "On a capped capital-protected note, convexity flips sign between the initial strike (positive gamma) and the cap (negative gamma). Calls placed near those levels shape this gamma profile and its theta cost."
+    ),
+    "Sur un billet à capital protégé sans plafond, la courbure se concentre autour du strike de départ (100 %). Des calls acheteurs compensent le gamma et le vega en contrepartie d’un theta négatif sur les options.": (
+        "On an uncapped capital-protected note, curvature concentrates around the starting strike (100%). Long calls offset gamma and vega in exchange for negative option theta."
+    ),
+    "À l’approche de la barrière KI, la falaise du put activant engendre un pic de gamma et un basculement de vega. Placer des puts près de ce seuil courbe la couverture face à un choc baissier.": (
+        "Near the KI barrier, the knock-in put cliff creates a gamma spike and a vega flip. Placing puts near that threshold bends the hedge against a downside shock."
+    ),
+    "Sur un Phénix, deux zones concentrent la convexité : la barrière KI à la baisse (risque en capital) et le seuil de rappel à la hausse (extinction anticipée). Les losanges noirs situent vos strikes face à ces deux zones critiques.": (
+        "On a Phoenix, two zones concentrate convexity: the downside KI barrier (capital risk) and the upside autocall trigger (early call). Black diamonds locate your strikes relative to both critical zones."
+    ),
+    "Les 4 barres du haut mettent Delta (+5 % S), Gamma (±10 % S), Vega (+5 pts σ) et Theta (1 mois) sur la même échelle en % du nominal (Note + Couverture = Net). En variance minimale, la régression vise le P&L global sans forcer un delta nul en S₀.": (
+        "The 4 top bars put Delta (+5% S), Gamma (±10% S), Vega (+5 pts σ), and Theta (1 month) on the same % of notional scale (Note + Hedge = Net). In minimum variance, regression targets global P&L without forcing zero delta at S₀."
+    ),
+    "Les 4 barres du haut mettent Delta (+5 % S), Gamma (±10 % S), Vega (+5 pts σ) et Theta (1 mois) sur la même échelle en % du nominal (Note + Couverture = Net). Le sous-jacent annule la barre Delta en S₀, révélant le gamma résiduel et le portage mensuel (Theta).": (
+        "The 4 top bars put Delta (+5% S), Gamma (±10% S), Vega (+5 pts σ), and Theta (1 month) on the same % of notional scale (Note + Hedge = Net). The underlying zeroes the Delta bar at S₀, exposing residual gamma and monthly carry (Theta)."
+    ),
+    "Les 4 barres du haut mettent Delta (+5 % S), Gamma (±10 % S), Vega (+5 pts σ) et Theta (1 mois) sur la même échelle en % du nominal. La neutralisation automatique du delta est coupée, laissant une exposition directionnelle immédiate en S₀.": (
+        "The 4 top bars put Delta (+5% S), Gamma (±10% S), Vega (+5 pts σ), and Theta (1 month) on the same % of notional scale. Automatic delta neutralization is off, leaving immediate directional exposure at S₀."
+    ),
+    "La courbe du bas trace le Gamma selon le spot. Un écart marqué près d’une barrière indique où le delta du book décrochera vite si le marché accélère.": (
+        "The bottom curve plots Gamma against spot. A wide gap near a barrier shows where the book's delta will drift quickly if the market accelerates."
+    ),
+    "La courbe du bas trace le Delta selon le spot. L’écart entre Note vendue et Couverture construite indique la quantité de sous-jacent à traiter pour rebalancer le book.": (
+        "The bottom curve plots Delta against spot. The gap between Sold note and Constructed hedge shows how much underlying must be traded to rebalance the book."
+    ),
+    "La courbe du bas trace le Vega selon le spot (effet vanna). Même si le vega est annulé en S₀, une baisse vers la barrière KI peut rouvrir une forte exposition à la volatilité.": (
+        "The bottom curve plots Vega against spot (vanna effect). Even when vega is zeroed at S₀, a drop toward the KI barrier can reopen large volatility exposure."
+    ),
+    "La courbe du bas compare la variation de valeur V(S) − V(S₀). La zone ombrée mesure le P&L instantané non couvert si le spot saute sans variation de volatilité.": (
+        "The bottom curve compares rebased value V(S) - V(S₀). The shaded gap measures instantaneous unhedged P&L if spot jumps with unchanged volatility."
+    ),
+    "Point clé pour le desk : neutraliser Delta et Vega en S₀ ne supprime ni le risque de convexité (Gamma) ni le portage temporel (Theta). Acheter de la convexité protège contre les grands mouvements mais se paie chaque mois en Theta.": (
+        "Desk takeaway: neutralizing Delta and Vega at S₀ removes neither convexity risk (Gamma) nor monthly time carry (Theta). Buying convexity cushions large moves at the price of monthly Theta bleed."
+    ),
+    "Guide de lecture · Architecture du book et survie du bouclier": "Reading guide · Book architecture & shield survival",
+    "Lire la carte K × T du book": "Reading the book's K × T map",
+    "Survie du bouclier et décalage de maturité": "Shield survival & maturity mismatch",
+    "Pont vers le Backtester 3D dynamique": "Bridge to the dynamic 3D Backtester",
+    "Chaque bulle place une option par strike (% du spot) et par échéance : sarcelle pour un achat, orange pour une vente, cercle pour un call, losange pour un put, et diamètre proportionnel au poids en vega. Sous modèles à smile 2D, le fond discret signale où se concentre le vega de la note.": (
+        "Each bubble locates an option by strike (% of spot) and maturity: teal for buy, orange for sell, circle for call, diamond for put, with diameter proportional to vega weight. Under 2D smile models, the subtle backdrop highlights where note vega concentrates."
+    ),
+    "L’escalier violet à droite part de 100 % en t = 0 et chute à chaque échéance de vos jambes manuelles. Choisir des échéances trop courtes laisse la note nue en fin de vie, alors que des options trop longues survivent à un rappel anticipé.": (
+        "The violet staircase on the right starts at 100% at t = 0 and drops at each manual leg's expiry. Choosing maturities that are too short leaves the note naked late in life, while overly long options outlive an early call."
+    ),
+    "En variance minimale, la régression sélectionne les maturités qui expliquent le mieux le P&L simulé. L’escalier violet montre précisément quand ce bouclier s’éteint face aux observations et au premier rappel de la note.": (
+        "In minimum variance, regression picks the maturities that best explain simulated P&L. The violet staircase shows exactly when that shield expires relative to observations and the note's first call."
+    ),
+    "L’optimiseur par buckets place souvent des vanilles sur plusieurs échéances intermédiaires pour épouser la structure par terme du vega. Chaque marche à droite marque la date exacte où une partie du bouclier expire (décalage de maturité).": (
+        "The bucket optimizer often spreads vanillas across intermediate maturities to match the vega term structure. Each step on the right marks the exact date when part of the shield expires (maturity mismatch)."
+    ),
+    "Les dates de chute de l’escalier annoncent exactement les marches de dissipation visibles dans l’onglet Backtester : dès qu’une vanille expire (Tₘ ≤ t), elle ne protège plus contre un choc ultérieur de spot ou de volatilité.": (
+        "The staircase drop dates foreshadow the exact dissipation steps seen in the Backtest tab: once a vanilla expires (Tₘ ≤ t), it no longer cushions any subsequent spot or volatility shock."
+    ),
+    "Point clé pour le desk : couvrir une note structurée n’est pas seulement choisir les bons strikes à t = 0, c’est aussi gérer le calendrier d’expiration des vanilles face aux dates de rappel et à l’échéance finale.": (
+        "Desk takeaway: hedging a structured note is not just picking the right strikes at t = 0—it also means managing the vanilla expiry calendar against autocall dates and final maturity."
+    ),
     "Votre trajectoire sarcelle part de (0 %, 100 %) et progresse à chaque position ajoutée (1, 2, 3…). Une bonne option fait chuter le résidu presque verticalement pour un faible coût, vers la zone verte du défi.": (
         "Your teal trajectory starts at (0%, 100%) and advances with each added position (1, 2, 3…). An effective leg pulls the residual sharply downward at low cost toward the green challenge zone."
     ),
@@ -1668,6 +1805,41 @@ _EXACT: dict[str, str] = {
     "Chocs isolés": "Isolated shocks",
     "Double relief 3D Avant / Après par défaut, relief couvert avec courbes de niveau 2D, ou coupes par chocs isolés.": (
         "Synchronized Before / After 3D reliefs by default, hedged relief with 2D contours, or isolated shock cuts."
+    ),
+    "Double relief 3D Avant / Après animé dans le temps par défaut, relief couvert avec courbes de niveau 2D, ou coupes par chocs isolés à t = 0.": (
+        "Time-animated Before / After 3D reliefs by default, hedged relief with 2D contours, or isolated shock cuts at t = 0."
+    ),
+    "État de la barrière KI": "KI barrier state",
+    "Bascule entre une barrière KI encore intacte et un régime où la barrière a déjà été franchie en cours de vie.": (
+        "Switch between an intact KI barrier and a regime where the barrier has already been breached mid-life."
+    ),
+    "Note seule (t = 0)": "Bare note (t = 0)",
+    "Variation instantanée de la position vendeuse du desk (−Δ note) au choc actif juste après la mise en place.": (
+        "Instantaneous P&L of the desk's short note position (-Δ note) at the active shock right after setup."
+    ),
+    "Net couvert (t = 0)": "Hedged net (t = 0)",
+    "Net couvert (pire date)": "Hedged net (worst date)",
+    "Amortissement (t = 0 → fin)": "Cushion (t = 0 → end)",
+    "Options vivantes": "Live options",
+    "Book couvert": "Hedged book",
+    "Instant actif": "Active time",
+    "P&L choc actif (%)": "Active shock P&L (%)",
+    "Dissipation du bouclier au choc actif": "Shield dissipation at active shock",
+    "Le book couvert résiste sur toute la durée de vie": "Hedged book holds across the note's lifetime",
+    "Le bouclier initial se dissipe à l’expiration des vanilles": "Initial shield fades as vanillas expire",
+    "La vulnérabilité au stress s’accentue à l’approche de T": "Stress vulnerability steepens approaching T",
+    "Résistance au stress combiné au fil du temps": "Combined stress resilience over time",
+    "an ·": "yr ·",
+    "an<br><b>P&L :": "yr<br><b>P&L:",
+    "P&L :": "P&L:",
+    "Du plateau initial à la dissipation dans le temps": "From initial plateau to time dissipation",
+    "Marches d’expiration des vanilles courtes": "Short-vanilla expiry steps",
+    "Scénario actif et régime de barrière KI": "Active scenario & KI barrier regime",
+    "À t = 0, les deux surfaces partagent la même échelle verrouillée (rouge = perte du desk, bleu = gain) et le book couvert reste plat autour de 0 %. Lancez l’animation pour observer la courbe du bas suivre la perte de résistance au fil du temps t.": (
+        "At t = 0, both surfaces share a locked scale (red = desk loss, blue = gain) and the hedged book stays flat near 0%. Press Play to watch the bottom curve track the loss of resilience over elapsed time t."
+    ),
+    "Chaque repère vertical pointillé signale l’échéance d’options du book (Tₘ ≤ t). Une fois expirée, une vanille n’amortit plus aucun choc futur et la surface couverte reprend par paliers la forme de la note seule.": (
+        "Each vertical dashed marker marks the expiry of book options (Tₘ ≤ t). Once expired, a vanilla cushions no future shock and the hedged surface steps back toward the bare note."
     ),
     "Grille de stress 3D spot × vol…": "3D spot × vol stress grid…",
     "Stress isolé du book…": "Isolated book stress…",
@@ -3257,6 +3429,107 @@ _EXACT: dict[str, str] = {
     "La vue Chocs isolés (ou les axes zéro sur les contours) identifie si la perte résiduelle provient surtout du directionnel ou de la volatilité.": (
         "The Isolated shocks view (or zero axes on contours) identifies whether residual loss comes mostly from direction or volatility."
     ),
+    # Tab 4 & Tab 5 updated glossary entries (hedge_profile_chart, hedge_sweep_chart, backtest_stress_surface_chart)
+    "Bilan des 4 Grecs en S₀ (chocs étalons)": "4-Greek balance at S₀ (standard shocks)",
+    "Impacts P&L comparables en pourcentage du nominal à S₀ pour Delta (+5 % spot), Gamma (±10 % spot), Vega (+5 pts vol) et Theta (1 mois), en signe du desk.": (
+        "Comparable P&L impacts in percent of notional at S₀ for Delta (+5% spot), Gamma (±10% spot), Vega (+5 vol pts), and Theta (1 month), in desk sign."
+    ),
+    "Le panneau supérieur affiche Note vendue, Couverture et Résiduel net (Note + Couverture = Net) sur une échelle unique afin de repérer immédiatement le risque résiduel dominant.": (
+        "The top panel plots Sold note, Hedge, and Net residual (Note + Hedge = Net) on one shared scale to spot the dominant residual risk immediately."
+    ),
+    "Arbitrage Gamma–Theta (convexité contre portage)": "Gamma–Theta trade-off (convexity vs. carry)",
+    "Relation fondamentale selon laquelle acheter de la convexité (gamma positif) protège contre les grands écarts de spot mais coûte du portage temporel (theta négatif) chaque mois.": (
+        "Core trade-off whereby buying convexity (positive gamma) cushions large spot moves at the cost of monthly time decay (negative theta)."
+    ),
+    "Comparer les barres Gamma et Theta en haut révèle si le book paie ou encaisse du portage temporel pour amortir la courbure de la note structurée.": (
+        "Comparing the Gamma and Theta bars on top shows whether the book pays or collects time carry to cushion the structured note's curvature."
+    ),
+    "Profil spot commutable (Gamma, Delta, Vega, Valeur)": "Switchable spot profile (Gamma, Delta, Vega, Value)",
+    "Coupe selon le niveau du sous-jacent comparant la note vendue et la couverture construite sur le Gamma, le Delta, le Vega (vanna) ou la valeur rebasée V(S) − V(S₀).": (
+        "Spot slice comparing the sold note and constructed hedge on Gamma, Delta, Vega (vanna), or rebased value V(S) - V(S₀)."
+    ),
+    "Le panneau inférieur suit la métrique choisie au-dessus du graphique. La zone ombrée entre les deux courbes visualise l’écart résiduel qui s’ouvre loin de S₀.": (
+        "The bottom panel tracks the metric chosen above the chart. The shaded area between both curves visualizes the residual gap opening away from S₀."
+    ),
+    "Neutralité locale en S₀ contre risque de barrière": "Local S₀ neutrality vs. barrier risk",
+    "Annulation du Delta et du Vega au spot initial S₀, qui ne garantit pas l’alignement des sensibilités lorsque le spot se rapproche d’une barrière ou d’un plafond.": (
+        "Zeroing Delta and Vega at initial spot S₀ does not guarantee matched sensitivities once spot approaches a barrier or cap."
+    ),
+    "Même quand la barre Delta en haut vaut zéro, un écart marqué sur le profil Gamma ou Vega près d’un seuil indique où la couverture décrochera en cas de mouvement brusque.": (
+        "Even when the top Delta bar is zero, a wide Gamma or Vega gap near a threshold reveals where the hedge will drift during a sharp move."
+    ),
+    "Carte du book (K × T) et poids en vega": "Book K × T map & vega weight",
+    "Positionnement de chaque option active par strike (% du spot) et échéance (années), avec un diamètre proportionnel à sa contribution au bouclier vega.": (
+        "Placement of each active option by strike (% of spot) and maturity (years), sized in proportion to its contribution to the vega shield."
+    ),
+    "Sur le panneau gauche, sarcelle désigne un achat, orange une vente, un cercle un call et un losange un put. Sous modèles à smile 2D, le fond discret situe le vega de la note.": (
+        "On the left panel, teal marks a buy, orange a sell, circle a call, and diamond a put. Under 2D smile models, the subtle backdrop locates note vega."
+    ),
+    "Escalier de survie du bouclier vega": "Vega shield survival staircase",
+    "Courbe en marches mesurant, pour chaque instant t entre 0 et T, la fraction du poids vega initial encore portée par des options non expirées.": (
+        "Step curve measuring, at every time t from 0 to T, the share of initial vega weight still carried by unexpired options."
+    ),
+    "Sur le panneau droit, l’escalier part de 100 % en t = 0 et recule à chaque échéance de vanille, révélant les périodes où la note reste partiellement ou totalement nue.": (
+        "On the right panel, the staircase starts at 100% at t = 0 and steps down at each vanilla expiry, exposing windows where the note is partially or fully naked."
+    ),
+    "Décalage de maturité et calendrier de la note": "Maturity mismatch & note calendar",
+    "Écart entre les échéances des vanilles choisies pour couvrir les buckets et le calendrier réel de la note (dates d’observation, premier rappel et maturité finale T).": (
+        "Gap between the maturities of vanillas chosen to hedge buckets and the note's actual schedule (observation dates, first call, and final maturity T)."
+    ),
+    "Les repères verticaux pointillés et la zone grisée avant le premier rappel montrent si les options expirent trop tôt avant T ou risquent de survivre à un rappel anticipé.": (
+        "Vertical dotted markers and the shaded non-call window show whether options expire too early before T or risk outliving an early autocall."
+    ),
+    "Frontière efficace coût–résidu (vue secondaire)": "Cost–residual efficient frontier (secondary view)",
+    "Courbe de Pareto regroupant les portefeuilles de l’optimiseur qui atteignent le plus faible résiduel de vega pour chaque niveau de coût en demi-fourchettes.": (
+        "Pareto curve gathering optimizer portfolios that reach the lowest residual vega for each half-spread cost level."
+    ),
+    "Accessible dans les paramètres d’affichage de l’architecture, elle situe le book courant face aux portefeuilles optimaux et au cadre du défi manuel (coût sous 0,30 %, résiduel sous 30 %).": (
+        "Available inside architecture display settings, it compares the current book against optimal portfolios and the manual challenge box (cost under 0.30%, residual under 30%)."
+    ),
+    "Indiqué au survol de chaque bulle et dans le tableau des lignes, ce coût pèse directement sur la marge d’émission et guide l’arbitrage sur la frontière coût–résidu.": (
+        "Shown on bubble hover and in the leg table, this cost directly weighs on issuance margin and guides the trade-off along the cost–residual frontier."
+    ),
+    "Stress combiné 3D animé dans le temps": "Time-animated 3D combined stress",
+    "Choc simultané du spot et de la volatilité implicite évalué à plusieurs instants t jusqu’à l’échéance, sur la note seule et le book couvert (% du nominal).": (
+        "Joint spot and implied-volatility shock evaluated across multiple timestamps t up to maturity, for both the bare note and hedged book (% of notional)."
+    ),
+    "Les deux surfaces 3D partagent une échelle verticale et des couleurs verrouillées (rouge = perte du desk, bleu = gain) sur toute l’animation afin de suivre la perte de résistance.": (
+        "Both 3D surfaces share a locked vertical scale and color mapping (red = desk loss, blue = gain) throughout the animation to track resilience decay."
+    ),
+    "Courbe inférieure mesurant, au scénario de crise actif, l’évolution du P&L net couvert face à la note seule au fil du temps écoulé t.": (
+        "Bottom curve tracking, at the active crisis scenario, hedged net P&L versus the bare note over elapsed time t."
+    ),
+    "À t = 0, le book couvert amortit le choc. À mesure que le temps avance, le marqueur sarcelle suit la convergence progressive de la courbe couverte vers la note seule.": (
+        "At t = 0, the hedged book cushions the shock. As time advances, the teal marker tracks the hedged curve converging back toward the bare note."
+    ),
+    "Expiration des vanilles courtes (Tₘ ≤ t)": "Short-vanilla expiry (Tₘ ≤ t)",
+    "Extinction définitive d’une option du book dès que le temps écoulé atteint sa maturité Tₘ, retirant immédiatement sa protection contre les chocs ultérieurs.": (
+        "Permanent expiration of a book option once elapsed time reaches its maturity Tₘ, immediately removing its cushion against future shocks."
+    ),
+    "Les traits verticaux pointillés (« exp. N opt. ») localisent chaque palier de dissipation sur la courbe du bas et expliquent les décrochages soudains du relief couvert.": (
+        'Vertical dashed lines ("exp. N opt.") mark each dissipation step on the bottom curve and explain sudden jumps on the hedged surface.'
+    ),
+    "Régime de barrière KI (intacte contre touchée)": "KI barrier regime (intact vs. hit)",
+    "Bascule entre une barrière KI encore intacte en cours de vie et un état où la barrière a déjà été franchie, transformant le put barrière en put vanille activé.": (
+        "Toggle between a mid-life intact KI barrier and an already-breached state that turns the barrier put into an activated vanilla put."
+    ),
+    "Accessible dans les paramètres d’affichage du stress sur les notes à barrière continue ou discrète, ce sélecteur montre la rupture de tenue du hedge statique après touche KI.": (
+        "Available inside stress display settings on continuous or discrete barrier notes, this toggle shows how static hedge resilience shifts after a KI hit."
+    ),
+    "Convexité autour du plancher et du plafond": "Convexity around floor & cap",
+    "Variation de la courbure d’un billet à capital protégé entre le strike initial (gamma positif) et le plafond éventuel (gamma négatif) au fil du temps restant.": (
+        "Change in curvature of a capital-protected note between the initial strike (positive gamma) and optional cap (negative gamma) as remaining time shrinks."
+    ),
+    "À mesure que l’échéance approche, les pentes autour du plancher et du plafond se raidissent sur le relief 3D, testant la tenue des calls statiques du book.": (
+        "As maturity approaches, slopes around the floor and cap steepen on the 3D relief, testing how well the book's static calls hold up."
+    ),
+    "Scénario actif, contours 2D et chocs isolés": "Active scenario, 2D contours & isolated shocks",
+    "Point de crise (saut du spot, Δσ) piloté depuis la barre latérale et vues alternatives en courbes de niveau 2D ou en coupes par facteur isolé à t = 0.": (
+        "Crisis point (spot jump, Δσ) driven from the sidebar, plus alternative 2D contour and t = 0 single-factor shock views."
+    ),
+    "Le point noir suit le scénario choisi sur les deux surfaces 3D, tandis que les vues Contours et Chocs isolés séparent le risque directionnel du risque de volatilité.": (
+        "The black dot tracks the chosen scenario on both 3D surfaces, while Contours and Isolated shocks views separate directional risk from volatility risk."
+    ),
     # Tab 5: Backtester — backtest_hist_chart
     "Distribution logarithmique du P&L du desk": "Log-scale desk P&L distribution",
     "Répartition sur les trajectoires simulées du P&L net actualisé du desk vendeur (en pourcentage du nominal), tracée avec un axe vertical logarithmique.": (
@@ -3643,6 +3916,10 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     (
         re.compile(rf"^Sans touche · ({_PCT})$"),
         r"Untouched · \1",
+    ),
+    (
+        re.compile(rf"^Barrière KI ({_PCT}) \(échéance\)$"),
+        r"KI barrier \1 (maturity)",
     ),
     (
         re.compile(
@@ -5006,6 +5283,249 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
             rf"du nominal, la couverture apporte ({_PCT}), pour un net desk de ({_PCT})\.$"
         ),
         r"At the active shock (\1): the bare note posts \2 of notional and the hedge adds \3, for a net desk P&L of \4.",
+    ),
+    # --- Tab 4: 4-Greek balance, spot profile & book architecture patterns ---
+    (
+        re.compile(r"^Bilan des Grecs et profil spot sous ([^…]+)…$"),
+        r"Greek balance & spot profile under \1…",
+    ),
+    (
+        re.compile(r"^Chocs étalons en S₀ et coupe spot \(([^)]+)\)$"),
+        r"Standardized S₀ shocks & spot slice (\1)",
+    ),
+    (
+        re.compile(r"^Carte K × T et survie du bouclier \(([^)]+)\)$"),
+        r"K × T map & shield survival (\1)",
+    ),
+    (
+        re.compile(rf"^(\d+) options?, bouclier éteint à ({_NUM} {_YEAR_U})$"),
+        lambda m: (
+            f"{m.group(1)} {'option' if int(m.group(1)) == 1 else 'options'}, "
+            f"shield expires at {_tr_years(m.group(2))}"
+        ),
+    ),
+    (
+        re.compile(rf"^(\d+) options?, ({_PCT}) vivant jusqu{_AP}à T$"),
+        lambda m: (
+            f"{m.group(1)} {'option' if int(m.group(1)) == 1 else 'options'}, "
+            f"{m.group(2)} alive to T"
+        ),
+    ),
+    (
+        re.compile(r"^Architecture du book \((\d+) options?\)$"),
+        lambda m: (
+            f"Book architecture ({m.group(1)} "
+            f"{'option' if int(m.group(1)) == 1 else 'options'})"
+        ),
+    ),
+    (
+        re.compile(rf"^Échéance ({_NUM} {_YEAR_U})$"),
+        lambda m: f"Maturity {_tr_years(m.group(1))}",
+    ),
+    (
+        re.compile(
+            rf"^En S₀, le principal résiduel vient de (.+?) \(({_PCT}) du nominal, "
+            rf"note ({_NUM}) contre couverture ({_NUM})\)\."
+            rf"(?: Sur le profil (Gamma|Delta|Vega|Valeur), l{_AP}écart culmine à "
+            rf"S = ({_PCT}) \(({_NUM}) contre ({_NUM}){_SP}([^)]+)\)\.)?$"
+        ),
+        lambda m: (
+            f"At S₀, the largest residual comes from {REPLICATION_FR_TO_EN.translate(m.group(1))} "
+            f"({m.group(2)} of notional, note {m.group(3)} vs. hedge {m.group(4)})."
+            + (
+                f" On the {'Value' if m.group(5) == 'Valeur' else m.group(5)} profile, "
+                f"the gap peaks at S = {m.group(6)} "
+                f"({m.group(7)} vs. {m.group(8)} {REPLICATION_FR_TO_EN.translate(m.group(9))})."
+                if m.group(5)
+                else ""
+            )
+        ),
+    ),
+    (
+        re.compile(
+            rf"^La ligne principale est (achat|vente) (call|put) K = ({_PCT}), "
+            rf"T = ({_NUM} {_YEAR_U}) \(({_PCT}) du bouclier\)\. (.+)$"
+        ),
+        lambda m: (
+            f"The largest leg is {'long' if m.group(1) == 'achat' else 'short'} "
+            f"{m.group(2)} K = {m.group(3)}, T = {_tr_years(m.group(4))} "
+            f"({m.group(5)} of the shield). {REPLICATION_FR_TO_EN.translate(m.group(6))}"
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Toutes les options expirent au plus tard à ({_NUM} {_YEAR_U}), "
+            rf"avant l{_AP}échéance finale \(({_NUM} {_YEAR_U})\)\.$"
+        ),
+        lambda m: (
+            f"All options expire no later than {_tr_years(m.group(1))}, "
+            f"before final maturity ({_tr_years(m.group(2))})."
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Dès ({_NUM} {_YEAR_U}), le bouclier recule à ({_PCT}) "
+            rf"puis reste actif jusqu{_AP}à ({_NUM} {_YEAR_U})\.$"
+        ),
+        lambda m: (
+            f"From {_tr_years(m.group(1))}, the shield drops to {m.group(2)} "
+            f"and stays active until {_tr_years(m.group(3))}."
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Les (\d+) options? cou(?:rt|rent) jusqu{_AP}à l{_AP}échéance finale "
+            rf"\(({_NUM} {_YEAR_U})\)\.$"
+        ),
+        lambda m: (
+            f"All {m.group(1)} {'option runs' if int(m.group(1)) == 1 else 'options run'} "
+            f"to final maturity ({_tr_years(m.group(2))})."
+        ),
+    ),
+    # --- Tab 5: Dynamic 3D stress patterns ---
+    (
+        re.compile(r"^Stress 3D animé dans le temps sous ([^…]+)…$"),
+        r"Time-animated 3D stress under \1…",
+    ),
+    (
+        re.compile(rf"^Saut{_SP}:{_SP1}({_PCT})$"),
+        r"Jump: \1",
+    ),
+    (
+        re.compile(rf"^t = ({_NUM} {_YEAR_U})$"),
+        lambda m: f"t = {_tr_years(m.group(1))}",
+    ),
+    (
+        re.compile(rf"^({_NUM} {_YEAR_U}) \((\d+)/(\d+) opt\.\)$"),
+        lambda m: f"{_tr_years(m.group(1))} ({m.group(2)}/{m.group(3)} opt.)",
+    ),
+    (
+        re.compile(rf"^({_NUM} {_YEAR_U})$"),
+        lambda m: _tr_years(m.group(1)),
+    ),
+    (
+        re.compile(
+            rf"^t = ({_NUM} {_YEAR_U}) \(τ = ({_NUM} {_YEAR_U})\) · "
+            rf"(?:(\d+)/(\d+) options? vivantes?|0 option) · "
+            rf"choc actif{_SP}:{_SP1}({_PCT}) → ({_PCT}) \(([^)]+)\)$"
+        ),
+        lambda m: (
+            f"t = {_tr_years(m.group(1))} (τ = {_tr_years(m.group(2))}) · "
+            + (
+                f"{m.group(3)}/{m.group(4)} "
+                f"{'live option' if int(m.group(3)) <= 1 else 'live options'}"
+                if m.group(3) is not None
+                else "0 options"
+            )
+            + f" · active shock: {m.group(5)} → {m.group(6)} "
+            f"({m.group(7).replace(' · KI touchée', ' · KI hit')})"
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Sans choc actif, la pire cellule passe de ({_PCT}) à t = 0 à ({_PCT}) "
+            rf"à t = ({_NUM} {_YEAR_U}) \((\d+)/(\d+) options? vivantes?\)\.$"
+        ),
+        lambda m: (
+            f"With no active shock, the worst cell moves from {m.group(1)} at t = 0 "
+            f"to {m.group(2)} at t = {_tr_years(m.group(3))} "
+            f"({m.group(4)}/{m.group(5)} "
+            f"{'live option' if int(m.group(4)) <= 1 else 'live options'})."
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Sans choc actif, la pire cellule atteint ({_PCT}) à t = 0\.$"
+        ),
+        r"With no active shock, the worst cell reaches \1 at t = 0.",
+    ),
+    (
+        re.compile(
+            rf"^Au choc actif \(([^)]+)\){_SP}:{_SP1}la note seule affiche ({_PCT}) "
+            rf"à t = 0, pour un net desk couvert de ({_PCT})\.$"
+        ),
+        r"At the active shock (\1): the bare note posts \2 at t = 0, for a hedged desk net of \3.",
+    ),
+    (
+        re.compile(
+            rf"^Au choc actif \(([^)]+)\){_SP}:{_SP1}le net desk couvert passe de "
+            rf"({_PCT}) à t = 0 \(note seule ({_PCT})\) à ({_PCT}) à "
+            rf"t = ({_NUM} {_YEAR_U}) \((\d+)/(\d+) options? vivantes?\)\.$"
+        ),
+        lambda m: (
+            f"At the active shock ({m.group(1)}): hedged desk net moves from {m.group(2)} "
+            f"at t = 0 (bare note {m.group(3)}) to {m.group(4)} at t = {_tr_years(m.group(5))} "
+            f"({m.group(6)}/{m.group(7)} "
+            f"{'live option' if int(m.group(6)) <= 1 else 'live options'})."
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Résultat net du book couvert à t = 0 \(couverture ({_PCT}), "
+            rf"amortissement ({_NUM}) pt\)\.$"
+        ),
+        r"Net P&L of the hedged book at t = 0 (hedge \1, cushion \2 pt).",
+    ),
+    (
+        re.compile(
+            rf"^Pire tenue au choc actif en cours de vie, atteinte à t = ({_NUM} {_YEAR_U}) "
+            rf"\((\d+)/(\d+) options? vivantes?, note seule ({_PCT})\)\.$"
+        ),
+        lambda m: (
+            f"Worst active-shock P&L over the note's life, reached at "
+            f"t = {_tr_years(m.group(1))} ({m.group(2)}/{m.group(3)} live options, "
+            f"bare note {m.group(4)})."
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Évolution du coussin \|Note seule\| − \|Net couvert\| entre t = 0 et "
+            rf"t = ({_NUM} {_YEAR_U}) \((\d+)/(\d+) options expirant avant T\)\.$"
+        ),
+        lambda m: (
+            f"Change in cushion |Bare note| - |Hedged net| between t = 0 and "
+            f"t = {_tr_years(m.group(1))} ({m.group(2)}/{m.group(3)} options expiring before T)."
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Stress combiné animé sur (\d+) instants sous ([^,]+), en{_SP}% du nominal "
+            rf"\(({_NUM}) trajectoires antithétiques CRN, moteur (Rust|Numba)\)\. "
+            rf"Échelle verrouillée sur toute l{_AP}animation, rouge = perte du desk\."
+            r"( Régime barrière KI déjà touchée\.)?$"
+        ),
+        lambda m: (
+            f"Combined stress animated over {m.group(1)} timestamps under {m.group(2)}, "
+            f"in % of notional ({m.group(3)} antithetic CRN paths, {m.group(4)} engine). "
+            f"Locked scale across the animation, red = desk loss."
+            + (" KI barrier already hit regime." if m.group(5) else "")
+        ),
+    ),
+    (
+        re.compile(
+            rf"^L{_AP}animation sous ([^\s]+) montre comment la convexité autour du plancher "
+            rf"et du plafond se raidit à l{_AP}approche de l{_AP}échéance\. "
+            rf"Les paramètres d{_AP}affichage permettent aussi d{_AP}ouvrir les contours 2D "
+            r"ou les chocs isolés\.$"
+        ),
+        r"The animation under \1 shows how convexity around the floor and cap steepens approaching maturity. Display settings also open 2D contours or isolated shocks.",
+    ),
+    (
+        re.compile(
+            rf"^Les boutons de crise à gauche pilotent le point noir sous ([^.]+)\. "
+            rf"Dans les paramètres d{_AP}affichage, basculez entre {_QUOT_L}Barrière KI intacte{_QUOT_R} "
+            rf"et {_QUOT_L}Barrière KI déjà touchée{_QUOT_R} pour voir la rupture de régime "
+            r"du hedge statique une fois le put activé\.$"
+        ),
+        r'The crisis buttons on the left drive the black dot under \1. In display settings, toggle between "KI barrier intact" and "KI barrier already hit" to see the static hedge regime break once the put knocks in.',
+    ),
+    (
+        re.compile(
+            rf"^Les boutons de crise à gauche pilotent le point noir sous ([^.]+)\. "
+            rf"Sur barrière KI européenne \(observée à l{_AP}échéance\), la falaise "
+            r"se raidit brutalement dans les derniers mois avant maturité\.$"
+        ),
+        r"The crisis buttons on the left drive the black dot under \1. With a European KI barrier (checked at maturity), the cliff steepens sharply in the final months before expiry.",
     ),
     (
         re.compile(
@@ -7092,6 +7612,63 @@ _PHRASES: tuple[tuple[str, str], ...] = (
         "residual dropping as the relief flattens.\n\n"
         "**Key takeaway**: each option acts on its own strike and maturity. The first legs remove "
         "most of the vega, while trading an option on the wrong side pushes the residual upward."),
+    ),
+    (
+        ("**Montre** : en haut le bilan en % du nominal des 4 Grecs en S₀ (Delta, Gamma, "
+        "Vega, Theta, signe du desk), et en bas le profil selon le spot "
+        "commutable entre Gamma, Delta, Vega et Valeur rebasée.\n\n"
+        "**Lire** : en haut, Note + Couverture = Résiduel net pour des chocs étalons "
+        "(+5 % S, ±10 % S, +5 pts σ, 1 mois). En bas, la zone ombrée "
+        "mesure l’écart résiduel et les losanges noirs situent les strikes du book.\n\n"
+        "**À retenir** : neutraliser Delta et Vega en S₀ ne supprime ni le risque de convexité "
+        "(Gamma) près des barrières ni le portage temporel mensuel (Theta)."),
+        ("**Shows**: on top, the 4-Greek balance at S₀ in % of notional (Delta, Gamma, Vega, "
+        "Theta, desk sign); below, the spot profile switchable across Gamma, Delta, Vega, and "
+        "Rebased value.\n\n"
+        "**How to read**: on top, Note + Hedge = Net residual under standardized shocks "
+        "(+5% S, ±10% S, +5 pts σ, 1 month). Below, the shaded gap measures residual risk and "
+        "black diamonds mark book strikes.\n\n"
+        "**Key takeaway**: neutralizing Delta and Vega at S₀ removes neither convexity risk "
+        "(Gamma) near barriers nor monthly time carry (Theta)."),
+    ),
+    (
+        ("**Montre** : par défaut l’architecture K × T du book (bulles pondérées en vega) "
+        "et l’escalier de survie du bouclier de 0 à T, ou la frontière "
+        "coût–résidu de l’optimiseur dans les paramètres d’affichage.\n\n"
+        "**Lire** : à gauche chaque bulle situe une option (sarcelle achat, orange vente, "
+        "cercle call, losange put). À droite l’escalier part de 100 % et "
+        "chute à chaque échéance de vanille face aux observations et au premier rappel.\n\n"
+        "**À retenir** : couvrir une note exige aussi de caler les échéances du book : une "
+        "vanille expirée avant T cesse de protéger, créant les marches de "
+        "dissipation visibles dans le Backtester."),
+        ("**Shows**: by default, the book's K × T architecture (vega-weighted bubbles) and "
+        "shield survival staircase from 0 to T, or the optimizer's cost–residual frontier "
+        "inside display settings.\n\n"
+        "**How to read**: on the left, each bubble locates an option (teal = buy, orange = sell, "
+        "circle = call, diamond = put). On the right, the staircase starts at 100% and drops at "
+        "each vanilla expiry against observations and first call.\n\n"
+        "**Key takeaway**: hedging a note also means aligning option expiries: a vanilla expiring "
+        "before T stops protecting, creating the dissipation steps visible in the Backtest tab."),
+    ),
+    (
+        ("**Montre** : l’évolution dans le temps de la résistance du book couvert face à la "
+        "note seule sous chocs combinés spot × volatilité (double relief 3D "
+        "animé et courbe de dissipation, contours 2D ou chocs isolés).\n\n"
+        "**Lire** : les deux surfaces partagent une échelle verrouillée (rouge = perte, "
+        "bleu = gain). ▶ Lecture anime le temps t, les repères pointillés "
+        "marquent les expirations de vanilles et les paramètres basculent le "
+        "régime de barrière KI.\n\n"
+        "**À retenir** : le plateau initial à t = 0 se dissipe par paliers dès que les "
+        "vanilles courtes expirent (Tₘ ≤ t), exposant progressivement le book "
+        "comme la note seule."),
+        ("**Shows**: how hedged-book resilience vs. the bare note evolves over time under joint "
+        "spot × volatility shocks (time-animated Before / After 3D reliefs and dissipation curve, "
+        "2D contours, or isolated shocks).\n\n"
+        "**How to read**: both surfaces share a locked scale (red = loss, blue = gain). ▶ Play "
+        "animates elapsed time t, dashed markers pinpoint vanilla expiries, and settings toggle "
+        "the KI barrier regime.\n\n"
+        "**Key takeaway**: the initial t = 0 plateau dissipates in steps as short vanillas expire "
+        "(Tₘ ≤ t), gradually re-exposing the book like the bare note."),
     ),
     (
         ("**Montre** : le compromis entre le coût de mise en place (demi-fourchettes) et le "

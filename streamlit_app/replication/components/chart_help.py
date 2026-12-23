@@ -149,34 +149,38 @@ CHART_HELP: dict[str, str] = {
         "dans le mauvais sens fait remonter le résiduel.",
     ),
     "hedge_profile_chart": _help(
-        "la valeur rebasée en S₀ et le delta de la note vendue face à la "
-        "couverture construite, de 50\u202f% à 130\u202f% du spot initial.",
-        "deux panneaux alignés sur le spot, avec l’écart résiduel ombré entre les "
-        "courbes et les strikes du book marqués sur l’axe horizontal.",
-        "la tangence en S₀ vérifie la neutralité en delta, mais l’écart qui "
-        "s’ouvre vers les barrières révèle le risque de gamma non couvert.",
+        "en haut le bilan en\u202f% du nominal des 4 Grecs en S₀ (Delta, Gamma, "
+        "Vega, Theta, signe du desk), et en bas le profil selon le spot "
+        "commutable entre Gamma, Delta, Vega et Valeur rebasée.",
+        "en haut, Note + Couverture = Résiduel net pour des chocs étalons "
+        "(+5\u202f% S, ±10\u202f% S, +5 pts σ, 1 mois). En bas, la zone ombrée "
+        "mesure l’écart résiduel et les losanges noirs situent les strikes du book.",
+        "neutraliser Delta et Vega en S₀ ne supprime ni le risque de convexité "
+        "(Gamma) près des barrières ni le portage temporel mensuel (Theta).",
     ),
     "hedge_sweep_chart": _help(
-        "le compromis entre le coût de mise en place (demi-fourchettes) et le "
-        "résiduel de vega, avec la frontière de l’optimiseur et la trajectoire "
-        "pas à pas du book actif.",
-        "vers la gauche la couverture coûte moins, vers le bas elle laisse "
-        "moins de résidu. Les points numérotés suivent vos ajouts successifs "
-        "jusqu’au losange orange du book actuel.",
-        "tout portefeuille au-dessus et à droite de la courbe violette est "
-        "dominé\u202f: l’objectif est un compromis efficace, pas 0\u202f% de "
-        "résidu à n’importe quel prix.",
+        "par défaut l’architecture K × T du book (bulles pondérées en vega) "
+        "et l’escalier de survie du bouclier de 0 à T, ou la frontière "
+        "coût–résidu de l’optimiseur dans les paramètres d’affichage.",
+        "à gauche chaque bulle situe une option (sarcelle achat, orange vente, "
+        "cercle call, losange put). À droite l’escalier part de 100\u202f% et "
+        "chute à chaque échéance de vanille face aux observations et au premier rappel.",
+        "couvrir une note exige aussi de caler les échéances du book\u202f: une "
+        "vanille expirée avant T cesse de protéger, créant les marches de "
+        "dissipation visibles dans le Backtester.",
     ),
     # --- Backtester ---------------------------------------------------------------
     "backtest_stress_surface_chart": _help(
-        "la résistance instantanée à t = 0 du book couvert face à la note seule "
-        "sous chocs simultanés du spot et de la volatilité (double relief 3D, "
-        "courbes de niveau ou chocs isolés).",
-        "les deux reliefs partagent la même échelle (rouge = perte, bleu = gain). "
-        "Le point noir suit en direct les boutons de crise et curseurs de la "
-        "barre latérale.",
-        "une bonne couverture aplatit le plateau central, tandis que les coins "
-        "rouges aux extrêmes révèlent le gamma et le vanna résiduels.",
+        "l’évolution dans le temps de la résistance du book couvert face à la "
+        "note seule sous chocs combinés spot × volatilité (double relief 3D "
+        "animé et courbe de dissipation, contours 2D ou chocs isolés).",
+        "les deux surfaces partagent une échelle verrouillée (rouge = perte, "
+        "bleu = gain). ▶ Lecture anime le temps t, les repères pointillés "
+        "marquent les expirations de vanilles et les paramètres basculent le "
+        "régime de barrière KI.",
+        "le plateau initial à t = 0 se dissipe par paliers dès que les "
+        "vanilles courtes expirent (Tₘ ≤ t), exposant progressivement le book "
+        "comme la note seule.",
     ),
     "backtest_hist_chart": _help(
         "à gauche la distribution logarithmique du P&L du desk (non couvert, "

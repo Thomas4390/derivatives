@@ -93,42 +93,52 @@ def render_backtest_overview(ts: TermSheet) -> None:
 
 
 def render_stress_3d_guide(model: str, ts: TermSheet) -> None:
-    """Pedagogical card below Chart 1 (3D combined spot × vol stress)."""
+    """Pedagogical card below Chart 1 (time-animated 3D spot × vol stress)."""
+    has_ki_regime = (
+        ts.kind != "capital_protected" and ts.barrier_monitoring != "maturity"
+    )
     if ts.kind == "capital_protected":
-        corner_note = (
-            "Les zones rouges apparaissent lorsque le spot franchit fortement "
-            "le plancher ou le plafond de participation en même temps qu’un "
-            "choc de volatilité déforme la convexité des calls."
+        regime_note = (
+            "L’animation sous "
+            f"{model} montre comment la convexité autour du plancher et du "
+            "plafond se raidit à l’approche de l’échéance. Les paramètres "
+            "d’affichage permettent aussi d’ouvrir les contours 2D ou les "
+            "chocs isolés."
+        )
+    elif has_ki_regime:
+        regime_note = (
+            f"Les boutons de crise à gauche pilotent le point noir sous {model}. "
+            "Dans les paramètres d’affichage, basculez entre «\u00a0Barrière KI "
+            "intacte\u00a0» et «\u00a0Barrière KI déjà touchée\u00a0» pour voir "
+            "la rupture de régime du hedge statique une fois le put activé."
         )
     else:
-        corner_note = (
-            "Le coin le plus exigeant est le scénario de krach (spot en forte "
-            "baisse et volatilité en hausse simultanée)"
-            f"{NNBSP}: la note se rapproche "
-            "de la barrière KI pendant que le gamma et le vanna s’emballent."
+        regime_note = (
+            f"Les boutons de crise à gauche pilotent le point noir sous {model}. "
+            "Sur barrière KI européenne (observée à l’échéance), la falaise "
+            "se raidit brutalement dans les derniers mois avant maturité."
         )
 
     cols = (
         (
-            "Voir la couverture aplatir le relief",
+            "Du plateau initial à la dissipation dans le temps",
             (
-                "Les deux surfaces 3D partagent exactement la même échelle "
-                "verticale et les mêmes couleurs (rouge = perte du desk, bleu = "
-                "gain). Plus le relief de droite s’aplatit autour de 0"
-                f"{NNBSP}% face à la note seule, plus la couverture absorbe les "
-                "chocs locaux."
+                "À t = 0, les deux surfaces partagent la même échelle verrouillée "
+                "(rouge = perte du desk, bleu = gain) et le book couvert reste "
+                f"plat autour de 0{NNBSP}%. Lancez l’animation pour observer la "
+                "courbe du bas suivre la perte de résistance au fil du temps t."
             ),
         ),
-        ("Lire le gamma et l’effet krach", corner_note),
         (
-            "Piloter le point noir depuis la barre latérale",
+            "Marches d’expiration des vanilles courtes",
             (
-                f"Les boutons de crise et curseurs à gauche déplacent le point "
-                f"noir sur les deux reliefs sous {model}. Les paramètres "
-                "d’affichage permettent aussi de passer aux courbes de niveau "
-                "2D ou aux chocs isolés (dont la pente du skew)."
+                "Chaque repère vertical pointillé signale l’échéance d’options "
+                "du book (Tₘ ≤ t). Une fois expirée, une vanille n’amortit plus "
+                "aucun choc futur et la surface couverte reprend par paliers la "
+                "forme de la note seule."
             ),
         ),
+        ("Scénario actif et régime de barrière KI", regime_note),
     )
     takeaway = (
         "Point clé pour le desk"

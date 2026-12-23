@@ -485,6 +485,11 @@ def _translate_trace_dict(trace: dict[str, Any], tr: Translator) -> None:
     fn = tr.translate
     if isinstance(trace.get("name"), str):
         trace["name"] = fn(trace["name"])
+    lgt = trace.get("legendgrouptitle")
+    if isinstance(lgt, str):
+        trace["legendgrouptitle"] = fn(lgt)
+    elif isinstance(lgt, dict) and isinstance(lgt.get("text"), str):
+        lgt["text"] = fn(lgt["text"])
     if isinstance(trace.get("hovertemplate"), str):
         trace["hovertemplate"] = tr.translate_hover(trace["hovertemplate"])
     elif isinstance(trace.get("hovertemplate"), list):

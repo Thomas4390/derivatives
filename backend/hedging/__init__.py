@@ -36,6 +36,11 @@ from backend.hedging.backtest import (
     stress,
 )
 from backend.hedging.delta_hedge import rebalancing_study
+from backend.hedging.dynamic_stress import (
+    DynamicStressGridValues,
+    dynamic_stress_grid,
+    stress_elapsed_steps,
+)
 from backend.hedging.optimizer import (
     HedgeInstrument,
     HedgePortfolio,
@@ -63,6 +68,7 @@ __all__ = [
     "SHOCK_NAMES",
     "VOL_FLOOR",
     "BacktestResult",
+    "DynamicStressGridValues",
     "HedgeInstrument",
     "HedgePortfolio",
     "OptimizerStep",
@@ -72,6 +78,7 @@ __all__ = [
     "compute_stress_grid",
     "conditional_value_regression",
     "dek_replication",
+    "dynamic_stress_grid",
     "grid_steps",
     "hedge_universe",
     "heston_skew_shift",
@@ -89,6 +96,7 @@ __all__ = [
     "shift_first_step",
     "start_variance",
     "stress",
+    "stress_elapsed_steps",
     "stress_grid",
     "trace_match_buckets",
     "vanilla_deltas",

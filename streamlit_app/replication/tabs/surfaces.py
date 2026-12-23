@@ -40,15 +40,14 @@ from backend.utils.constants.replication import (
 from backend.utils.logging import get_logger
 from streamlit_app.replication.charts import viz
 from streamlit_app.replication.charts.backtest_stress_3d import (
-    STRESS_3D_FORMATS,
+    DYNAMIC_STRESS_3D_FORMATS,
     STRESS_VIEW_BEFORE_AFTER,
     STRESS_VIEW_ISOLATED,
     STRESS_VIEWS,
-    interpolate_stress_point,
-    stress_3d_example,
-    stress_3d_table,
-    stress_before_after_3d_figure,
-    stress_contour_3d_figure,
+    dynamic_stress_before_after_3d_figure,
+    dynamic_stress_contour_3d_figure,
+    dynamic_stress_example,
+    dynamic_stress_table,
 )
 from streamlit_app.replication.charts.greeks3d import (
     GREEK_3D_KEYS,
@@ -81,7 +80,6 @@ from streamlit_app.replication.charts.model_risk_3d import (
 )
 from streamlit_app.replication.charts.surfaces import (
     NOTE_SURFACE_FORMATS,
-    STRESS_SURFACE_FORMATS,
     VOL_SURFACE_FORMATS,
     design_surface_example,
     design_surface_figure,
@@ -90,8 +88,6 @@ from streamlit_app.replication.charts.surfaces import (
     note_surface_example,
     note_surface_figure,
     note_surface_table,
-    stress_reading,
-    stress_surface_table,
     vol_surface_example,
     vol_surface_figure,
     vol_surface_table,
@@ -126,6 +122,7 @@ from streamlit_app.replication.services import (
     model_risk_surface,
     surfaces,
 )
+from streamlit_app.replication.services import dynamic_stress as dynamic_stress_svc
 from streamlit_app.replication.services.resources import get_market
 from streamlit_app.replication.services.state import fingerprint
 from streamlit_app.replication.services.termsheet import TermSheet
@@ -179,6 +176,21 @@ def _stress_grid(
     """Combined stress, memoised on ``key`` (sheet, model and hedge content)."""
     del key
     return backtest.stress_grid(_ts, get_market(), _hp, model)
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def _dynamic_stress_grid(
+    key: str,
+    _ts: TermSheet,
+    _hp: HedgePortfolio,
+    model: str,
+    ki_hit0: bool = False,
+) -> dynamic_stress_svc.DynamicStressGrid:
+    """Time-animated combined stress memoised on sheet, model, hedge and KI state."""
+    del key
+    return dynamic_stress_svc.dynamic_stress_grid(
+        _ts, get_market(), _hp, model, ki_hit0=ki_hit0
+    )
 
 
 @st.cache_data(show_spinner=False, max_entries=64)
@@ -862,6 +874,18 @@ def vol_surface_section(model: str, maturity: float) -> None:
 # --- Backtester ---------------------------------------------------------------------
 
 
+_KI_INTACT_LABEL = "Barrière KI intacte"
+_KI_HIT_LABEL = "Barrière KI déjà touchée"
+
+
+def _pnl_tone(value: float) -> str:
+    if value > 0.05:
+        return "gain"
+    if value < -0.05:
+        return "loss"
+    return "neutral"
+
+
 def stress_surface_section(
     ts: TermSheet,
     hp: HedgePortfolio,
@@ -871,7 +895,7 @@ def stress_surface_section(
     ts_key: str | None = None,
     shocks: dict[str, float] | None = None,
 ) -> None:
-    """Opening 3D stress hero: synchronized Before / After reliefs + live scenario."""
+    """Opening 3D stress hero: time-animated Before / After reliefs + live scenario."""
     from streamlit_app.replication.tabs.backtest_studies import (
         DEFAULT_SHOCKS,
         isolated_stress_data,
@@ -880,6 +904,9 @@ def stress_surface_section(
     active = shocks if shocks is not None else dict(DEFAULT_SHOCKS)
     spot_jump = float(active.get("spot_jump", DEFAULT_SHOCKS["spot_jump"]))
     vol_shock = float(active.get("vol_parallel", DEFAULT_SHOCKS["vol_parallel"]))
+    has_ki_regime = (
+        ts.kind != "capital_protected" and ts.barrier_monitoring != "maturity"
+    )
 
     st.markdown(
         section_header_html("🏔️", "Stress combiné 3D · Spot × Volatilité"),
@@ -894,12 +921,29 @@ def stress_surface_section(
                 key="backtest_stress_view",
                 label_visibility="collapsed",
                 help=(
-                    "Double relief 3D Avant / Après par défaut, relief couvert "
-                    "avec courbes de niveau 2D, ou coupes par chocs isolés."
+                    "Double relief 3D Avant / Après animé dans le temps par "
+                    "défaut, relief couvert avec courbes de niveau 2D, ou "
+                    "coupes par chocs isolés à t = 0."
                 ),
             )
             or STRESS_VIEW_BEFORE_AFTER
         )
+        ki_hit0 = False
+        if has_ki_regime and view != STRESS_VIEW_ISOLATED:
+            ki_choice = str(
+                st.segmented_control(
+                    "État de la barrière KI",
+                    [_KI_INTACT_LABEL, _KI_HIT_LABEL],
+                    default=_KI_INTACT_LABEL,
+                    key="backtest_stress_ki_regime",
+                    help=(
+                        "Bascule entre une barrière KI encore intacte et un "
+                        "régime où la barrière a déjà été franchie en cours de vie."
+                    ),
+                )
+                or _KI_INTACT_LABEL
+            )
+            ki_hit0 = ki_choice == _KI_HIT_LABEL
 
     if view == STRESS_VIEW_ISOLATED:
         fig_iso, ex_iso, tbl_iso, fmt_iso, caption, iso_stats = isolated_stress_data(
@@ -914,70 +958,88 @@ def stress_surface_section(
             ex_iso,
         )
     else:
-        with st.spinner("Grille de stress 3D spot × vol…"):
-            grid = _stress_grid(hedge_key, ts, hp, model)
-        pt = interpolate_stress_point(grid, spot_jump, vol_shock)
+        cache_key = f"{hedge_key}|ki={int(ki_hit0)}"
+        with st.spinner(f"Stress 3D animé dans le temps sous {model}…"):
+            dgrid = _dynamic_stress_grid(cache_key, ts, hp, model, ki_hit0)
+        series = dynamic_stress_svc.interpolate_dynamic_stress(
+            dgrid, spot_jump, vol_shock
+        )
+        n0 = float(series.note_pnl[0])
+        p0 = float(series.net_pnl[0])
+        cush_0 = float(series.cushion[0])
+        cush_end = float(series.cushion[-1])
+        ti_w = 1 + int(np.argmin(series.net_pnl[1:])) if series.net_pnl.size > 1 else 0
+        pw = float(series.net_pnl[ti_w])
+        nw = float(series.note_pnl[ti_w])
+        tw = fr_years(round(float(dgrid.times[ti_w]), 2))
+        aw = int(dgrid.alive_counts[ti_w])
+        tot = int(dgrid.total_options)
+        n_early = int(dgrid.total_options - int(dgrid.alive_counts[-1]))
+        end_t = fr_years(round(float(dgrid.times[-1]), 2))
 
-        note_tone = "gain" if pt.note_pnl > 0.05 else ("loss" if pt.note_pnl < -0.05 else "neutral")
-        net_tone = "gain" if pt.net_pnl > 0.05 else ("loss" if pt.net_pnl < -0.05 else "neutral")
-        cush_tone = "gain" if pt.cushion > 0.05 else ("loss" if pt.cushion < -0.05 else "neutral")
         stat_strip(
             [
                 Stat(
-                    "Note seule (choc actif)",
-                    f"{fr_signed(pt.note_pnl, 2)}{NNBSP}%",
-                    "Variation instantanée de la position vendeuse du desk (−Δ note) au scénario combiné sélectionné à gauche.",
-                    note_tone,
+                    "Note seule (t = 0)",
+                    f"{fr_signed(n0, 2)}{NNBSP}%",
+                    (
+                        "Variation instantanée de la position vendeuse du desk "
+                        "(−Δ note) au choc actif juste après la mise en place."
+                    ),
+                    _pnl_tone(n0),
                 ),
                 Stat(
-                    "Couverture (choc actif)",
-                    f"{fr_signed(pt.hedge_pnl, 2)}{NNBSP}%",
-                    "Contribution instantanée des options et du sous-jacent (+Δ couverture) au scénario combiné.",
+                    "Net couvert (t = 0)",
+                    f"{fr_signed(p0, 2)}{NNBSP}%",
+                    (
+                        "Résultat net du book couvert à t = 0 "
+                        f"(couverture {fr_signed(float(series.hedge_pnl[0]), 2)}{NNBSP}%, "
+                        f"amortissement {fr_signed(cush_0, 2)} pt)."
+                    ),
+                    _pnl_tone(p0),
                 ),
                 Stat(
-                    "Net desk couvert",
-                    f"{fr_signed(pt.net_pnl, 2)}{NNBSP}%",
-                    "Résultat net instantané du book couvert (−Δ note + Δ couverture) au point noir.",
-                    net_tone,
+                    "Net couvert (pire date)",
+                    f"{fr_signed(pw, 2)}{NNBSP}%",
+                    (
+                        f"Pire tenue au choc actif en cours de vie, atteinte à "
+                        f"t = {tw} ({aw}/{tot} options vivantes, note seule "
+                        f"{fr_signed(nw, 2)}{NNBSP}%)."
+                    ),
+                    _pnl_tone(pw),
                 ),
                 Stat(
-                    "Amortissement du choc",
-                    f"{fr_signed(pt.cushion, 2)} pt",
-                    "Réduction de l’amplitude de perte ou de gain (|Note seule| − |Net desk|) grâce à la couverture.",
-                    cush_tone,
+                    "Amortissement (t = 0 → fin)",
+                    f"{fr_signed(cush_0, 1)} → {fr_signed(cush_end, 1)} pt",
+                    (
+                        f"Évolution du coussin |Note seule| − |Net couvert| entre "
+                        f"t = 0 et t = {end_t} ({n_early}/{tot} options expirant avant T)."
+                    ),
+                    _pnl_tone(cush_end - cush_0 if abs(cush_end - cush_0) > 0.05 else cush_end),
                 ),
             ]
         )
 
-        if view == STRESS_VIEW_BEFORE_AFTER:
-            _chart(
-                stress_before_after_3d_figure(
-                    grid, model, spot_jump=spot_jump, vol_shock=vol_shock
-                ),
-                "backtest_stress_surface_chart",
-                stress_3d_table(grid),
-                STRESS_3D_FORMATS,
-                stress_3d_example(grid, pt),
-            )
-            caption = (
-                f"Repricing instantané à t = 0 sous {model}, en{NNBSP}% du nominal, "
-                f"aperçu sur {fr_num(grid.n_paths, 0)} trajectoires communes. "
-                "Même échelle verticale à gauche et à droite, rouge = perte du desk."
-            )
-        else:
-            _chart(
-                stress_contour_3d_figure(
-                    grid, model, spot_jump=spot_jump, vol_shock=vol_shock
-                ),
-                "backtest_stress_surface_chart",
-                stress_surface_table(grid),
-                STRESS_SURFACE_FORMATS,
-                stress_3d_example(grid, pt),
-            )
-            caption = (
-                f"{stress_reading(grid)} Repricing instantané à t = 0 sous {model} "
-                f"({fr_num(grid.n_paths, 0)} trajectoires). Rouge = perte du desk."
-            )
+        builder = (
+            dynamic_stress_before_after_3d_figure
+            if view == STRESS_VIEW_BEFORE_AFTER
+            else dynamic_stress_contour_3d_figure
+        )
+        _chart(
+            builder(dgrid, model, spot_jump=spot_jump, vol_shock=vol_shock),
+            "backtest_stress_surface_chart",
+            dynamic_stress_table(dgrid),
+            DYNAMIC_STRESS_3D_FORMATS,
+            dynamic_stress_example(dgrid, spot_jump, vol_shock),
+        )
+        engine_txt = "Rust" if dgrid.engine == "rust" else "Numba"
+        ki_note = " Régime barrière KI déjà touchée." if dgrid.ki_hit0 else ""
+        caption = (
+            f"Stress combiné animé sur {dgrid.times.size} instants sous {model}, "
+            f"en{NNBSP}% du nominal ({fr_num(dgrid.n_paths, 0)} trajectoires "
+            f"antithétiques CRN, moteur {engine_txt}). Échelle verrouillée sur "
+            f"toute l’animation, rouge = perte du desk.{ki_note}"
+        )
 
     with st.container(key="rep_surface_text_backtest_stress_surface"):
         st.caption(caption)
