@@ -427,9 +427,9 @@ OBJECTIVE_HOVER: dict[str, str] = {
         "dominated by large at-the-money prices."
     ),
     "iv_mse": (
-        "Implied-vol least-squares — uniform across moneyness but "
-        "inverts IV every evaluation; falls back to vega-weighted under "
-        "LM-JAX."
+        "Implied-vol least-squares — uniform across moneyness; LM-JAX "
+        "differentiates it directly via an implicit-function custom JVP "
+        "(∂σ/∂P = 1 / Vega)."
     ),
     "vega_weighted": (
         "Price error divided by Black-Scholes vega — a fast IV-MSE proxy "

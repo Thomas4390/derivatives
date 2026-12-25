@@ -29,8 +29,8 @@ from typing import Any
 
 import numpy as np
 
-from backend.rust_accel import f64 as _f64
 from backend.rust_accel import check_rng as _check_rng
+from backend.rust_accel import f64 as _f64
 from backend.rust_accel import kernels as _rust_kernels
 from backend.rust_accel import rust_seed as _rust_seed
 from backend.simulation.base import (
@@ -108,22 +108,31 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
 
     def _validate_parameters(self) -> None:
         """Validate model parameters."""
-        if self._v0 < 0:
-            raise ValueError(
-                f"Initial variance v0 must be non-negative, got {self._v0}"
+        if not isinstance(self._scheme, DiscretizationScheme):
+            raise TypeError(
+                f"scheme must be a DiscretizationScheme enum member, got "
+                f"{type(self._scheme).__name__}: {self._scheme!r}"
             )
-        if self._kappa <= 0:
+        if not np.isfinite(self._v0) or self._v0 < 0:
             raise ValueError(
-                f"Mean reversion kappa must be positive, got {self._kappa}"
+                f"Initial variance v0 must be finite and non-negative, got {self._v0}"
             )
-        if self._theta < 0:
+        if not np.isfinite(self._kappa) or self._kappa <= 0:
             raise ValueError(
-                f"Long-run variance theta must be non-negative, got {self._theta}"
+                f"Mean reversion kappa must be finite and positive, got {self._kappa}"
             )
-        if self._xi <= 0:
-            raise ValueError(f"Vol of vol alpha must be positive, got {self._xi}")
-        if not -1 <= self._rho <= 1:
-            raise ValueError(f"Correlation rho must be in [-1, 1], got {self._rho}")
+        if not np.isfinite(self._theta) or self._theta < 0:
+            raise ValueError(
+                f"Long-run variance theta must be finite and non-negative, got {self._theta}"
+            )
+        if not np.isfinite(self._xi) or self._xi <= 0:
+            raise ValueError(
+                f"Vol of vol alpha must be finite and positive, got {self._xi}"
+            )
+        if not np.isfinite(self._rho) or not -1 <= self._rho <= 1:
+            raise ValueError(
+                f"Correlation rho must be finite and in [-1, 1], got {self._rho}"
+            )
 
     @property
     def v0(self) -> float:
@@ -250,6 +259,7 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
                 _rust_seed(seed),
                 QE_PSI_THRESHOLD,
                 QE_M_FLOOR,
+                self._antithetic,
             )
             return self._build_result(
                 s_paths, vol_paths, s0, mu, t, n_paths, n_steps, start_time, is_vol=True
@@ -333,7 +343,7 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
         computation_time = time.perf_counter() - start_time
         time_grid = np.linspace(0, t, n_steps + 1)
 
-        vol_paths = v_paths if is_vol else np.sqrt(v_paths)
+        vol_paths = v_paths if is_vol else np.sqrt(np.maximum(v_paths, 0.0))
 
         return SimulationResult(
             price_paths=s_paths,
@@ -384,6 +394,7 @@ class HestonSimulator(BaseSimulator, StochasticVolatilityMixin):
                     _rust_seed(seed),
                     QE_PSI_THRESHOLD,
                     QE_M_FLOOR,
+                    self._antithetic,
                 ),
                 dtype=np.float64,
             )

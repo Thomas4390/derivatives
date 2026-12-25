@@ -38,36 +38,39 @@ class ModelSelectionRow:
     model_key: str
     model_label: str
     best_solver: str
-    k: int  # number of free parameters
-    n: int  # sample size (quotes or returns)
+    k: int  # effective free parameters (includes +1 for estimated sigma^2 on surfaces)
+    n: int  # effective sample size (finite-IV quotes or returns)
     rmse_iv: float | None  # surface models only
     log_likelihood: float  # log L at the calibrated optimum
     aic: float  # 2k − 2 logL
     bic: float  # k log n − 2 logL
+    aicc: float = float("nan")  # small-sample corrected AIC
     delta_aic: float = 0.0  # AIC − min(AIC) across models
     lr_p_value: float | None = None  # p-value vs nested model (None if N/A)
 
 
-def _has_price(result) -> bool:
-    """True when the result carries a finite price RMSE (in dollars)."""
-    rmse = getattr(result, "rmse_price", None)
-    return rmse is not None and np.isfinite(rmse)
+def _has_finite_metric(result, attr: str) -> bool:
+    val = getattr(result, attr, None)
+    return val is not None and np.isfinite(val)
 
 
 def best_slot(
     candidates: Iterable[tuple[str, Any]],
+    *,
+    metric: str = "rmse_price",
 ) -> tuple[str, Any] | None:
     """Pick the best ``(label, summary)`` among one model's calibration slots.
 
     Scoring never mixes units. ``rmse_price`` is in option-price dollars;
-    ``objective_value`` is ``rss/2`` for surface calibrators or a (possibly
-    large-negative) NLL for returns-GARCH — comparing the two in one ``min``
-    let a failure-branch slot (which returns a default model with no
-    ``rmse_price`` but a tiny ``objective_value``) beat a converged fit. So:
+    ``rmse_iv`` is in implied-volatility bps; ``objective_value`` is ``rss/2``
+    for surface calibrators or a (possibly large-negative) NLL for returns-GARCH.
+    Pass ``metric="rmse_iv"`` when ranking surface slots for IV-likelihood
+    criteria (AIC/BIC) so the winning slot aligns with the likelihood metric.
 
     - ignore failure results (``success is False``) when any success survives;
-    - if **any** successful slot exposes a finite ``rmse_price``, rank **only**
-      the priced slots by ``rmse_price``;
+    - if **any** successful slot exposes a finite ``metric`` (falling back to
+      ``rmse_price`` when ``metric="rmse_iv"`` is absent), rank **only** those
+      slots by that metric;
     - otherwise (the whole returns-GARCH family) rank every slot by
       ``objective_value``.
 
@@ -79,9 +82,13 @@ def best_slot(
         return None
     live = [(lbl, s) for lbl, s in slots if getattr(s.result, "success", True)]
     pool = live or slots  # all-failed model still anchors on its least-bad slot
-    priced = [(lbl, s) for lbl, s in pool if _has_price(s.result)]
-    if priced:
-        return min(priced, key=lambda ls: float(ls[1].result.rmse_price))
+    with_metric = [(lbl, s) for lbl, s in pool if _has_finite_metric(s.result, metric)]
+    if with_metric:
+        return min(with_metric, key=lambda ls: float(getattr(ls[1].result, metric)))
+    if metric != "rmse_price":
+        priced = [(lbl, s) for lbl, s in pool if _has_finite_metric(s.result, "rmse_price")]
+        if priced:
+            return min(priced, key=lambda ls: float(ls[1].result.rmse_price))
     return min(pool, key=lambda ls: float(ls[1].result.objective_value))
 
 
@@ -99,9 +106,11 @@ def _flatten_solver_slots(per_solver: dict) -> list[tuple[str, Any]]:
     return out
 
 
-def _best_solver(per_solver: dict) -> tuple[str, Any] | None:
+def _best_solver(
+    per_solver: dict, *, metric: str = "rmse_price"
+) -> tuple[str, Any] | None:
     """Best ``(label, summary)`` slot for one model (both result schemas)."""
-    return best_slot(_flatten_solver_slots(per_solver))
+    return best_slot(_flatten_solver_slots(per_solver), metric=metric)
 
 
 def _surface_log_likelihood(rmse_iv: float, n: int) -> float:
@@ -131,8 +140,16 @@ def _extract_garch_log_likelihood(result) -> float | None:
     return None
 
 
-def _sample_size(market_data) -> int:
-    """Quote count for surface, return count for returns."""
+def _sample_size(market_data, *, surface: bool = False) -> int:
+    """Effective observation count (finite-IV quotes for surfaces, returns for GARCH)."""
+    if surface and hasattr(market_data, "quotes"):
+        n_valid_iv = sum(
+            1
+            for q in market_data.quotes
+            if q.implied_vol is not None and np.isfinite(q.implied_vol)
+        )
+        if n_valid_iv > 0:
+            return int(n_valid_iv)
     if hasattr(market_data, "n_quotes"):
         return int(market_data.n_quotes)
     # OptionMarketData has n_quotes; HistoricalReturns exposes returns array
@@ -143,6 +160,14 @@ def _sample_size(market_data) -> int:
     return 1
 
 
+def _compute_aicc(aic: float, k: int, n: int) -> float:
+    """Small-sample corrected AIC (Hurvich & Tsai 1989; Burnham & Anderson 2002)."""
+    denom = n - k - 1
+    if denom <= 0:
+        return float("inf")
+    return float(aic + (2.0 * k * (k + 1)) / denom)
+
+
 def compute_info_criteria(
     results: dict,
     market_data,
@@ -150,39 +175,49 @@ def compute_info_criteria(
     """Build a sorted list of ``ModelSelectionRow`` — one per candidate.
 
     Sorted by ascending AIC (best first). Rows for candidates whose
-    best solver failed (or for ``iv_gbm`` which has no objective in the
-    information-criteria sense) are dropped.
+    best solver failed (or for ``iv_gbm`` which is a closed-form IV average
+    without a parametric likelihood) are dropped.
     """
     rows: list[ModelSelectionRow] = []
-    n = _sample_size(market_data)
 
     for model_key, per_solver in results.items():
+        if model_key == "iv_gbm":
+            continue  # iv_gbm is a closed-form IV average, not a fitted likelihood
         spec = get_spec(model_key)
-        k = spec.n_params
-        chosen = _best_solver(per_solver)
+        is_surface = model_key in SURFACE_FAMILY or model_key == "custom"
+        chosen = _best_solver(
+            per_solver, metric="rmse_iv" if is_surface else "rmse_price"
+        )
         if chosen is None:
             continue
         solver_name, summary = chosen
         result = summary.result
 
         rmse_iv_value = None
-        # The registered custom model is a surface model too (it joins the
-        # surface pickers) but lives outside the static SURFACE_FAMILY tuple.
-        if model_key in SURFACE_FAMILY or model_key == "custom":
+        if is_surface:
             if result.rmse_iv is None or not np.isfinite(result.rmse_iv):
                 continue
+            n = _sample_size(market_data, surface=True)
+            if n <= 0:
+                continue
+            # Burnham & Anderson (2002): estimating the Gaussian residual
+            # variance sigma^2 = RMSE_IV^2 adds +1 free parameter.
+            k = spec.n_params + 1
             rmse_iv_value = float(result.rmse_iv)
             log_l = _surface_log_likelihood(rmse_iv_value, n)
         elif model_key in GARCH_FAMILY:
             log_l_value = _extract_garch_log_likelihood(result)
             if log_l_value is None:
                 continue
+            n = _sample_size(market_data, surface=False)
+            k = spec.n_params
             log_l = log_l_value
         else:
-            continue  # iv_gbm has no fitted likelihood
+            continue
 
         aic = 2.0 * k - 2.0 * log_l
         bic = k * np.log(max(n, 1)) - 2.0 * log_l
+        aicc = _compute_aicc(aic, k, n)
         rows.append(
             ModelSelectionRow(
                 model_key=model_key,
@@ -194,6 +229,7 @@ def compute_info_criteria(
                 log_likelihood=log_l,
                 aic=aic,
                 bic=bic,
+                aicc=aicc,
             )
         )
 
@@ -213,6 +249,7 @@ def compute_info_criteria(
             log_likelihood=r.log_likelihood,
             aic=r.aic,
             bic=r.bic,
+            aicc=r.aicc,
             delta_aic=r.aic - min_aic,
             lr_p_value=None,
         )
@@ -221,7 +258,7 @@ def compute_info_criteria(
 
     # Likelihood-ratio test against the nested simpler model when both
     # are present. The LR statistic is 2·(logL_full - logL_nested) with
-    # df = k_full - k_nested, distributed as χ² under the null.
+    # df = k_full - k_nested, distributed as χ² under standard interior nulls.
     by_key = {r.model_key: r for r in enriched}
     final: list[ModelSelectionRow] = []
     for r in enriched:
@@ -244,6 +281,7 @@ def compute_info_criteria(
                 log_likelihood=r.log_likelihood,
                 aic=r.aic,
                 bic=r.bic,
+                aicc=r.aicc,
                 delta_aic=r.delta_aic,
                 lr_p_value=p_value,
             )

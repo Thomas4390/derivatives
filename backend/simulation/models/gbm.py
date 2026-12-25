@@ -25,11 +25,10 @@ from typing import Any
 import numpy as np
 from numba import njit, prange
 
-from backend.rust_accel import f64 as _f64
 from backend.rust_accel import check_rng as _check_rng
+from backend.rust_accel import f64 as _f64
 from backend.rust_accel import kernels as _rust_kernels
 from backend.rust_accel import rust_seed as _rust_seed
-
 from backend.simulation.base import BaseSimulator, SimulationResult
 
 # =============================================================================
@@ -178,8 +177,8 @@ class GBMSimulator(BaseSimulator):
         # "rust": in-kernel parallel RNG (fast, different stream). See backend.rust_accel.
         self._rng = _check_rng(rng)
 
-        if sigma <= 0:
-            raise ValueError(f"Volatility sigma must be positive, got {sigma}")
+        if not np.isfinite(sigma) or sigma <= 0:
+            raise ValueError(f"Volatility sigma must be finite and positive, got {sigma}")
 
     @property
     def sigma(self) -> float:
@@ -188,8 +187,10 @@ class GBMSimulator(BaseSimulator):
 
     @sigma.setter
     def sigma(self, value: float) -> None:
-        if value <= 0:
-            raise ValueError(f"Volatility sigma must be positive, got {value}")
+        if not np.isfinite(value) or value <= 0:
+            raise ValueError(
+                f"Volatility sigma must be finite and positive, got {value}"
+            )
         self._sigma = value
 
     def get_parameters(self) -> dict[str, Any]:
@@ -354,10 +355,16 @@ class GBMSimulator(BaseSimulator):
         # Gaussian log-increments is one Gaussian log-increment of the same
         # total variance, so S(T) is simulated in a single exact step — the
         # distribution is identical and the draw is n_steps times smaller.
+        # Vectorised NumPy avoids cold Numba JIT startup overhead on a single
+        # 1-D exp call while remaining bit-consistent with the single-step law.
         rng = np.random.default_rng(seed)
         z = _draw_innovations(rng, n_paths, 1, self._antithetic)
-
-        return _simulate_gbm_terminal(s0, mu, self._sigma, t, n_paths, 1, z)
+        z1 = z[:, 0]
+        if z1.shape[0] < n_paths:
+            z1 = np.concatenate([z1, -z1])
+        drift = (mu - 0.5 * self._sigma * self._sigma) * t
+        diffusion = self._sigma * np.sqrt(t)
+        return np.asarray(s0 * np.exp(drift + diffusion * z1), dtype=np.float64)
 
 
 # =============================================================================

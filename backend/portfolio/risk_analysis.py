@@ -60,48 +60,30 @@ def _check_unlimited_risk_numba(
     option_types: np.ndarray,
     position_types: np.ndarray,
     quantities: np.ndarray,
-    has_stock: bool,
-    stock_is_long: bool,
+    stock_quantity: float,
+    multiplier: float,
 ) -> tuple[bool, bool]:
     """
-    Numba-optimized unlimited risk detection.
+    Numba-optimized unlimited risk detection via asymptotic slope as S -> +inf.
 
-    Args:
-        option_types: Array of option types (1.0 = call, -1.0 = put)
-        position_types: Array of position types (1.0 = long, -1.0 = short)
-        quantities: Array of quantities (absolute values)
-        has_stock: Whether portfolio has stock position
-        stock_is_long: True if stock position is long
+    Stock prices are bounded below by 0, so unlimited profit/loss for linear +
+    vanilla-option portfolios is governed by the net asymptotic upside slope:
+        net_slope = stock_quantity + sum_{call legs} position_type * quantity * multiplier
 
-    Returns:
-        Tuple of (has_unlimited_profit, has_unlimited_loss)
+    - ``net_slope > 0`` -> unlimited profit, limited loss (e.g. long call, long stock)
+    - ``net_slope < 0`` -> limited profit, unlimited loss (e.g. naked short call,
+      short stock, ratio covered call +100 stock / -2 calls)
+    - ``net_slope == 0`` -> limited profit and limited loss (e.g. bull call spread,
+      covered call +100 stock / -1 call, protected short -100 stock / +1 call)
     """
-    # Stock positions always have unlimited potential in one direction
-    if has_stock:
-        if stock_is_long:
-            return True, False  # Unlimited profit, limited loss
-        return False, True  # Limited profit, unlimited loss
-
+    net_upside_slope = stock_quantity
     n = len(option_types)
-    if n == 0:
-        return False, False
-
-    # Count long and short calls
-    total_long_calls = 0.0
-    total_short_calls = 0.0
-
     for i in range(n):
-        if option_types[i] > 0:  # Call option
-            if position_types[i] > 0:  # Long
-                total_long_calls += quantities[i]
-            else:  # Short
-                total_short_calls += quantities[i]
+        if option_types[i] > 0:  # Call option contributes as S -> +inf
+            net_upside_slope += position_types[i] * quantities[i] * multiplier
 
-    # Unlimited profit: more long calls than short calls
-    unlimited_profit = total_long_calls > total_short_calls
-
-    # Unlimited loss: more short calls than long calls (naked shorts)
-    unlimited_loss = total_short_calls > total_long_calls
+    unlimited_profit = net_upside_slope > 1e-12
+    unlimited_loss = net_upside_slope < -1e-12
 
     return unlimited_profit, unlimited_loss
 
@@ -151,6 +133,8 @@ def check_unlimited_risk_arrays(
     quantities: np.ndarray,
     has_stock: bool = False,
     stock_is_long: bool = True,
+    stock_quantity: float | None = None,
+    multiplier: float = 100.0,
 ) -> tuple[bool, bool]:
     """
     Check unlimited risk using array inputs (Numba-optimized).
@@ -161,14 +145,20 @@ def check_unlimited_risk_arrays(
         option_types: Array of option types (1.0 = call, -1.0 = put)
         position_types: Array of position types (1.0 = long, -1.0 = short)
         quantities: Array of absolute quantities
-        has_stock: Whether portfolio has stock position
-        stock_is_long: True if stock position is long
+        has_stock: Whether portfolio has stock position (used if ``stock_quantity`` is None)
+        stock_is_long: True if stock position is long (used if ``stock_quantity`` is None)
+        stock_quantity: Signed number of stock shares (preferred over ``has_stock``/``stock_is_long``)
+        multiplier: Contract multiplier per option contract (default 100.0)
 
     Returns:
         Tuple of (has_unlimited_profit, has_unlimited_loss)
     """
+    if stock_quantity is None:
+        stock_qty = (multiplier if stock_is_long else -multiplier) if has_stock else 0.0
+    else:
+        stock_qty = float(stock_quantity)
     return _check_unlimited_risk_numba(
-        option_types, position_types, quantities, has_stock, stock_is_long
+        option_types, position_types, quantities, stock_qty, float(multiplier)
     )
 
 
@@ -178,17 +168,22 @@ def check_unlimited_risk_arrays(
 
 
 def check_unlimited_risk(
-    positions: list[PortfolioPosition], stock: StockPosition | None = None
+    positions: list[PortfolioPosition],
+    stock: StockPosition | None = None,
+    multiplier: float = 100.0,
 ) -> tuple[bool, bool]:
     """
     Check if portfolio has unlimited profit or loss potential.
 
     Works with the backend position classes (PortfolioPosition, StockPosition).
-    Uses Numba-optimized core function for performance.
+    Uses the net asymptotic upside slope ``stock_qty + sum(call_qty * multiplier)``
+    so covered calls (+100 stock, -1 call) are capped and ratio covered calls
+    (+100 stock, -2 calls) are flagged with unlimited loss.
 
     Args:
         positions: List of PortfolioPosition objects
         stock: Optional StockPosition
+        multiplier: Contract multiplier per option contract (default 100.0)
 
     Returns:
         Tuple of (has_unlimited_profit, has_unlimited_loss)
@@ -198,13 +193,11 @@ def check_unlimited_risk(
         positions, put_code=-1
     )
 
-    # Handle stock
-    has_stock = stock is not None
-    stock_is_long = stock.is_long if stock else True
+    stock_qty = float(stock.quantity) if stock is not None else 0.0
 
     # Call Numba function
     return _check_unlimited_risk_numba(
-        option_types, position_types, quantities, has_stock, stock_is_long
+        option_types, position_types, quantities, stock_qty, float(multiplier)
     )
 
 
@@ -222,7 +215,9 @@ def check_unlimited_risk_from_portfolio(
     Returns:
         Tuple of (has_unlimited_profit, has_unlimited_loss)
     """
-    return check_unlimited_risk(portfolio.positions, portfolio.stock)
+    return check_unlimited_risk(
+        portfolio.positions, portfolio.stock, multiplier=portfolio.multiplier
+    )
 
 
 # =============================================================================

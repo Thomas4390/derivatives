@@ -101,7 +101,6 @@ from backend.utils.constants.replication import (
     HEDGE_QTY_ZERO_TOL,
     HEDGE_RIDGE,
     STRESS_GRID_N,
-    STRESS_GRID_PATHS,
     STRESS_N_PATHS,
     STRESS_SEED,
     STRESS_SPOT_RANGE_PCT,
@@ -153,7 +152,7 @@ __all__ = [
 HedgeMode = Literal["buckets", "variance"]
 
 
-def _model(ts: TermSheet, market: SyntheticMarket, model_name: str):  # noqa: ANN202
+def _model(ts: TermSheet, market: SyntheticMarket, model_name: str):
     if model_name not in MODEL_NAMES:
         raise ValueError(
             f"Modèle inconnu « {model_name} » (valeurs admises : {', '.join(MODEL_NAMES)})."
@@ -468,7 +467,21 @@ class StressGrid:
 
 
 def stress_axes() -> tuple[np.ndarray, np.ndarray]:
-    """Spot jumps (%) and vol shocks (pts) of the grid: the slider ranges."""
+    """Spot jumps (%) and vol shocks (pts) of the grid, aligned on preset nodes."""
+    if (
+        STRESS_GRID_N == 9
+        and STRESS_SPOT_RANGE_PCT == 30
+        and STRESS_VOL_RANGE_PTS == 10
+    ):
+        spot = np.array(
+            [-30.0, -20.0, -10.0, -5.0, 0.0, 5.0, 10.0, 20.0, 30.0],
+            dtype=np.float64,
+        )
+        vol = np.array(
+            [-10.0, -8.0, -5.0, -2.0, 0.0, 2.0, 5.0, 8.0, 10.0],
+            dtype=np.float64,
+        )
+        return spot, vol
     spot = np.linspace(-STRESS_SPOT_RANGE_PCT, STRESS_SPOT_RANGE_PCT, STRESS_GRID_N)
     vol = np.linspace(-STRESS_VOL_RANGE_PTS, STRESS_VOL_RANGE_PTS, STRESS_GRID_N)
     return spot, vol
@@ -480,7 +493,7 @@ def stress_grid(
     hedge: HedgePortfolio,
     model_name: str,
     *,
-    n_paths: int = STRESS_GRID_PATHS,
+    n_paths: int = STRESS_N_PATHS,
     seed: int = STRESS_SEED,
 ) -> StressGrid:
     """Spot jump × parallel vol shock repricing of the book (``stress`` combined).
@@ -524,6 +537,7 @@ def model_risk_matrix(
     """Std of the hedged P&L, rows = build model, columns = replay model."""
     out = pd.DataFrame(index=list(models), columns=list(models), dtype=float)
     out.index.name, out.columns.name = "construction", "rejeu"
+    scale = 100.0 / float(ts.notional) if ts.notional > 0.0 else 1.0
     for build in models:
         hedge = build_hedge(ts, market, build, mode)
         premium = price(ts, market, build).price
@@ -537,7 +551,7 @@ def model_risk_matrix(
                 n_paths=n_paths,
                 seed=seed,
             )
-            out.loc[build, replay] = res.std
+            out.loc[build, replay] = scale * res.std
     logger.debug("model risk matrix (%s, %s):\n%s", ts.kind, mode, out)
     return out
 
@@ -599,6 +613,7 @@ class ThreeBooks:
     stats: pd.DataFrame
     called: np.ndarray
     message: str = ""
+    notional: float = 100.0
 
 
 def _read_only(a: np.ndarray) -> np.ndarray:
@@ -674,7 +689,11 @@ def _three_books(
     stats = pd.DataFrame(rows, index=pd.Index(BOOKS, name="book"))
     logger.debug("three books (%s, %s):\n%s", ts.kind, model_name, stats)
     return ThreeBooks(
-        pnl=pnl, stats=stats, called=_read_only(res.called), message=res.message
+        pnl=pnl,
+        stats=stats,
+        called=_read_only(res.called),
+        message=res.message,
+        notional=float(ts.notional),
     )
 
 
@@ -774,6 +793,7 @@ def backtest_with_books(
         stats=stats,
         called=_read_only(res_unw.called),
         message=res_unw.message,
+        notional=float(ts.notional),
     )
     return held_res, books
 
@@ -892,7 +912,23 @@ def hedge_spot_profile(
     vp_note = note_means[n : 2 * n]
     vm_note = note_means[2 * n : 3 * n]
     pct_scale = s_fix / 100.0
-    note_delta = scale * pct_scale * (vp_note - vm_note) / (2.0 * h_effs)
+    raw_note_delta = (vp_note - vm_note) / (2.0 * h_effs)
+    if (
+        ts.kind != "capital_protected"
+        and ts.barrier_monitoring == "continuous"
+        and ts.ki_barrier > 0.0
+    ):
+        # Avoid stepping across the t = 0 continuous KI discontinuity.
+        ki_abs = float(ts.ki_barrier) * s_fix
+        eps = 1e-9 * s_fix
+        cross_up = (spot_arr <= ki_abs + eps) & (spot_arr + h_effs > ki_abs + eps)
+        cross_dn = (spot_arr > ki_abs + eps) & (spot_arr - h_effs <= ki_abs + eps)
+        raw_note_delta = np.where(
+            cross_up,
+            (v0_note - vm_note) / h_effs,
+            np.where(cross_dn, (vp_note - v0_note) / h_effs, raw_note_delta),
+        )
+    note_delta = scale * pct_scale * raw_note_delta
     v_note_s0 = (
         float(v0_note[int(s0_hit[0])]) if s0_hit.size else float(note_means[3 * n])
     )
@@ -907,9 +943,7 @@ def hedge_spot_profile(
         query = [spot_arr, spot_arr + h_effs, spot_arr - h_effs]
         if not s0_hit.size:
             query.append(np.array([s_fix], dtype=np.float64))
-        grid = vanilla_price_grid(
-            hp.instruments, market, model, np.concatenate(query)
-        )
+        grid = vanilla_price_grid(hp.instruments, market, model, np.concatenate(query))
         vals = grid @ qty
         n = spots.size
         opt_v = vals[:n]

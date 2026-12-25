@@ -188,26 +188,23 @@ def lookback_fixed_price(
         return max(K - effective_min, 0.0) * df
 
     df = math.exp(-r * T)
+    qd = math.exp(-q * T)
 
     if is_call:
         # Conze-Viswanathan: M must be max(M_max, S, K) so the
-        # decomposition fixed_call = floating_put + S - K*df is exact.
+        # decomposition fixed_call = floating_put + S*exp(-q*T) - K*df is exact.
         M = M_max
-        if S > M:
-            M = S
-        if K > M:
-            M = K
+        M = max(M, S)
+        M = max(M, K)
         float_put = lookback_floating_price(S, M_min, M, T, r, q, sigma, False)
-        price = float_put + S - K * df
+        price = float_put + S * qd - K * df
     else:
         # Conze-Viswanathan: M must be min(M_min, S, K) so the
-        # decomposition fixed_put = K*df - S + floating_call is exact.
+        # decomposition fixed_put = K*df - S*exp(-q*T) + floating_call is exact.
         M = M_min
-        if S < M:
-            M = S
-        if K < M:
-            M = K
+        M = min(M, S)
+        M = min(M, K)
         float_call = lookback_floating_price(S, M, M_max, T, r, q, sigma, True)
-        price = K * df - S + float_call
+        price = K * df - S * qd + float_call
 
     return max(price, 0.0)

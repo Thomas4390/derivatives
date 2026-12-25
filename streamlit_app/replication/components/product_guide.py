@@ -162,6 +162,16 @@ def _decrement_note(ts: TermSheet) -> str | None:
             f"a fixed number of points each year ({rate} of the initial level)",
             f"un nombre fixe de points chaque année ({rate} du niveau initial)",
         )
+    if ts.kind == "capital_protected":
+        return t(
+            "**Decrement index (AR).** The index reinvests its dividends, then removes "
+            f"{what}. It drifts down compared to a total-return index, so the upside "
+            "call costs less and funds a higher participation rate.",
+            "**Indice à décrément (AR).** L’indice réinvestit ses dividendes, puis "
+            f"retranche {what}. Il dérive vers le bas par rapport à un indice "
+            "dividendes réinvestis, si bien que le call haussier coûte moins cher et "
+            "finance une participation plus élevée.",
+        )
     return t(
         "**Decrement index (AR).** The index reinvests its dividends, then removes "
         f"{what}. It drifts down, so the barrier is more likely to be hit. The put you "
@@ -401,11 +411,22 @@ def _phoenix_markdown(ts: TermSheet) -> str:
                     "- a strip of conditional coupons (digital options),",
                     "- une série de coupons conditionnels (des options digitales),",
                 ),
-                t(
-                    f"- a down-and-in put, **sold by you** to the bank, strike {lvl(1.0)} "
-                    f"and barrier {ki},",
-                    "- un put down-and-in, **vendu par vous** à la banque, de strike "
-                    f"{lvl(1.0)} et de barrière {ki},",
+                (
+                    t(
+                        "- a European barrier put activated at maturity, **sold by you** "
+                        f"to the bank, strike {lvl(1.0)} and barrier {ki} (only the "
+                        "final level counts),",
+                        "- un put à barrière européenne activé à l’échéance, **vendu par "
+                        f"vous** à la banque, de strike {lvl(1.0)} et de barrière {ki} "
+                        "(seul le niveau final compte),",
+                    )
+                    if ts.barrier_monitoring == "maturity"
+                    else t(
+                        f"- a down-and-in put, **sold by you** to the bank, strike {lvl(1.0)} "
+                        f"and barrier {ki},",
+                        "- un put down-and-in, **vendu par vous** à la banque, de strike "
+                        f"{lvl(1.0)} et de barrière {ki},",
+                    )
                 ),
                 t(
                     "- a call clause that works for the bank: it stops the note as soon "
@@ -519,18 +540,35 @@ def _reverse_convertible_markdown(ts: TermSheet) -> str:
         _redemption_rule(ts),
         t("**Typical scenarios**", "**Scénarios types**"),
         _table(rows),
-        t(
-            "**Who pays the coupon?** The note is a zero-coupon bond, plus fixed "
-            f"coupons, minus a down-and-in put **sold by you** (strike {lvl(1.0)}, "
-            f"barrier {ki}). The put premium, plus the funding benefit of the issuer, "
-            "minus its margin, funds the coupon. A lower barrier makes the crash you "
-            "insure rarer, the put is worth less, and the coupon falls.",
-            f"**Qui paie le coupon{NNBSP}?** La note est une obligation zéro-coupon, "
-            "plus des coupons fixes, moins un put down-and-in **vendu par vous** "
-            f"(strike {lvl(1.0)}, barrière {ki}). La prime du put, plus l’avantage de "
-            "financement de l’émetteur, moins sa marge, finance le coupon. Une barrière "
-            "plus basse rend le krach assuré plus rare, le put vaut moins, et le coupon "
-            "baisse.",
+        (
+            t(
+                "**Who pays the coupon?** The note is a zero-coupon bond, plus fixed "
+                "coupons, minus a European barrier put activated at maturity **sold by "
+                f"you** (strike {lvl(1.0)}, barrier {ki}). The put premium, plus the "
+                "funding benefit of the issuer, minus its margin, funds the coupon. A "
+                "lower barrier makes the crash you insure rarer, the put is worth less, "
+                "and the coupon falls.",
+                f"**Qui paie le coupon{NNBSP}?** La note est une obligation zéro-coupon, "
+                "plus des coupons fixes, moins un put à barrière européenne activé à "
+                f"l’échéance **vendu par vous** (strike {lvl(1.0)}, barrière {ki}). La "
+                "prime du put, plus l’avantage de financement de l’émetteur, moins sa "
+                "marge, finance le coupon. Une barrière plus basse rend le krach assuré "
+                "plus rare, le put vaut moins, et le coupon baisse.",
+            )
+            if ts.barrier_monitoring == "maturity"
+            else t(
+                "**Who pays the coupon?** The note is a zero-coupon bond, plus fixed "
+                f"coupons, minus a down-and-in put **sold by you** (strike {lvl(1.0)}, "
+                f"barrier {ki}). The put premium, plus the funding benefit of the issuer, "
+                "minus its margin, funds the coupon. A lower barrier makes the crash you "
+                "insure rarer, the put is worth less, and the coupon falls.",
+                f"**Qui paie le coupon{NNBSP}?** La note est une obligation zéro-coupon, "
+                "plus des coupons fixes, moins un put down-and-in **vendu par vous** "
+                f"(strike {lvl(1.0)}, barrière {ki}). La prime du put, plus l’avantage de "
+                "financement de l’émetteur, moins sa marge, finance le coupon. Une barrière "
+                "plus basse rend le krach assuré plus rare, le put vaut moins, et le coupon "
+                "baisse.",
+            )
         ),
         _win_lose(
             [
@@ -614,57 +652,59 @@ def _capital_protected_markdown(ts: TermSheet) -> str:
         " (a call spread, because of the cap)." if has_cap else ".",
         " (un call spread, à cause du plafond)." if has_cap else ".",
     )
-    return "\n\n".join(
-        [
-            t(
-                f"**In one sentence.** You get back at least {lvl(prot)} of your "
-                f"capital in {years(ts.maturity)}, plus {lvl(part)} of the rise of the "
-                f"index, {cap_txt}.",
-                f"**En une phrase.** Vous récupérez au moins {lvl(prot)} de votre "
-                f"capital dans {years(ts.maturity)}, plus {lvl(part)} de la hausse de "
-                f"l’indice, {cap_txt}.",
-            ),
-            t(
-                "**At maturity** (no coupon, no early call)",
-                "**À l’échéance** (pas de coupon, pas de rappel anticipé)",
-            ),
-            t(
-                f"You receive {num(n, 0)} × ({lvl(prot)} + {lvl(part)} × rise of the "
-                "index). The rise counts as zero if the index fell"
-                + (", and it stops at the cap." if has_cap else "."),
-                f"Vous recevez {num(n, 0)} × ({lvl(prot)} + {lvl(part)} × hausse de "
-                "l’indice). La hausse vaut zéro si l’indice a baissé"
-                + (", et elle s’arrête au plafond." if has_cap else "."),
-            ),
-            t("**Typical scenarios**", "**Scénarios types**"),
-            _table(rows),
-            t(
-                "**Who pays the upside?** The note is a zero-coupon bond that returns "
-                f"the protected {num(n * prot, 0)}, plus calls on the index{spread_txt} "
-                "The bond costs less than 100 today, because money earns interest until "
-                "maturity: that gap, minus the margin of the issuer, buys the calls. "
-                "With low rates or a high volatility, the gap buys fewer calls, and the "
-                "participation falls.",
-                f"**Qui paie la hausse{NNBSP}?** La note est une obligation zéro-coupon, "
-                f"qui rend les {num(n * prot, 0)} protégés, plus des calls sur "
-                f"l’indice{spread_txt} L’obligation coûte moins de 100 aujourd’hui, car "
-                "l’argent rapporte des intérêts jusqu’à l’échéance"
-                f"{NNBSP}: cet écart, moins la marge de l’émetteur, achète les calls. "
-                "Avec des taux bas ou une volatilité élevée, l’écart achète moins de "
-                "calls, et la participation baisse.",
-            ),
-            _win_lose(
-                [
-                    t(
-                        f"- **Worst case on the index**: {num(n * prot, 0)} back. You "
-                        "lose the interest you would have earned elsewhere.",
-                        f"- **Au pire sur l’indice**{NNBSP}: {num(n * prot, 0)} rendus. "
-                        "Vous perdez les intérêts que vous auriez gagnés ailleurs.",
-                    ),
-                ]
-            ),
-        ]
-    )
+    parts = [
+        t(
+            f"**In one sentence.** You get back at least {lvl(prot)} of your "
+            f"capital in {years(ts.maturity)}, plus {lvl(part)} of the rise of the "
+            f"index, {cap_txt}.",
+            f"**En une phrase.** Vous récupérez au moins {lvl(prot)} de votre "
+            f"capital dans {years(ts.maturity)}, plus {lvl(part)} de la hausse de "
+            f"l’indice, {cap_txt}.",
+        ),
+        t(
+            "**At maturity** (no coupon, no early call)",
+            "**À l’échéance** (pas de coupon, pas de rappel anticipé)",
+        ),
+        t(
+            f"You receive {num(n, 0)} × ({lvl(prot)} + {lvl(part)} × rise of the "
+            "index). The rise counts as zero if the index fell"
+            + (", and it stops at the cap." if has_cap else "."),
+            f"Vous recevez {num(n, 0)} × ({lvl(prot)} + {lvl(part)} × hausse de "
+            "l’indice). La hausse vaut zéro si l’indice a baissé"
+            + (", et elle s’arrête au plafond." if has_cap else "."),
+        ),
+        t("**Typical scenarios**", "**Scénarios types**"),
+        _table(rows),
+        t(
+            "**Who pays the upside?** The note is a zero-coupon bond that returns "
+            f"the protected {num(n * prot, 0)}, plus calls on the index{spread_txt} "
+            "The bond costs less than 100 today, because money earns interest until "
+            "maturity: that gap, minus the margin of the issuer, buys the calls. "
+            "With low rates or a high volatility, the gap buys fewer calls, and the "
+            "participation falls.",
+            f"**Qui paie la hausse{NNBSP}?** La note est une obligation zéro-coupon, "
+            f"qui rend les {num(n * prot, 0)} protégés, plus des calls sur "
+            f"l’indice{spread_txt} L’obligation coûte moins de 100 aujourd’hui, car "
+            "l’argent rapporte des intérêts jusqu’à l’échéance"
+            f"{NNBSP}: cet écart, moins la marge de l’émetteur, achète les calls. "
+            "Avec des taux bas ou une volatilité élevée, l’écart achète moins de "
+            "calls, et la participation baisse.",
+        ),
+        _win_lose(
+            [
+                t(
+                    f"- **Worst case on the index**: {num(n * prot, 0)} back. You "
+                    "lose the interest you would have earned elsewhere.",
+                    f"- **Au pire sur l’indice**{NNBSP}: {num(n * prot, 0)} rendus. "
+                    "Vous perdez les intérêts que vous auriez gagnés ailleurs.",
+                ),
+            ]
+        ),
+    ]
+    decrement = _decrement_note(ts)
+    if decrement:
+        parts.append(decrement)
+    return "\n\n".join(parts)
 
 
 # --- entry points -------------------------------------------------------------------

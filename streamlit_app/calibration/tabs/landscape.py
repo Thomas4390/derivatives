@@ -636,7 +636,7 @@ def render(ctx: dict) -> None:
         x_range = _fit_window(zx_lo, zx_hi, content_x, px_spec.lo, px_spec.hi)
         y_range = _fit_window(zy_lo, zy_hi, content_y, py_spec.lo, py_spec.hi)
         # CIR models: crop the window onto the Feller-feasible region so the
-        # infeasible band (NaN → blank) doesn't waste the plot — most visible in
+        # Feller-violating band doesn't dominate the plot — most visible in
         # Feller-HARD where the optimum sits on the boundary. Never crop away an
         # overlaid point (HARD trajectories are feasible; SOFT/OFF may stray, so
         # we keep them visible by unioning the feasible box with the content).

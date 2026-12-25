@@ -102,6 +102,61 @@ _PNL_AXIS = "P&L du desk (% du nominal)"
 _N_BINS = 70
 # Floor of the log share axis (% of paths): one path in 20 000 is 0,005 %.
 HIST_LOG_FLOOR = 0.004
+_UNWIND_ZERO_TOL = 1e-12
+
+
+def _scale(notional: float) -> float:
+    """Factor converting currency units to % of notional."""
+    return 100.0 / float(notional) if float(notional) > 0.0 else 1.0
+
+
+def _risk_marker_positions(
+    mean_val: float,
+    var: float,
+    cvar: float,
+    x_lo: float,
+    x_hi: float,
+) -> tuple[
+    tuple[float, float, bool],
+    tuple[float, float, bool],
+    tuple[float, float, bool],
+]:
+    """Non-overlapping ``(x, y_frac, left)`` slots for Moy., VaR 99 % and CVaR 99 %."""
+    x_span = max(x_hi - x_lo, 1e-6)
+    u_mean = (mean_val - x_lo) / x_span
+    u_var = (-var - x_lo) / x_span
+    u_cvar = (-cvar - x_lo) / x_span
+
+    mean_left = u_mean > 0.72
+    cvar_left = u_cvar >= 0.28
+    var_left = u_var > 0.78
+
+    def _interval(u: float, width: float, left: bool) -> tuple[float, float]:
+        return (u - width, u) if left else (u, u + width)
+
+    slots = (0.99, 0.80, 0.61)
+    occupied: list[list[tuple[float, float]]] = [[] for _ in slots]
+    pad = 0.03
+
+    def _place(u: float, width: float, left: bool, min_slot: int = 0) -> float:
+        a, b = _interval(u, width, left)
+        for idx in range(min_slot, len(slots)):
+            if all(b + pad <= oa or a - pad >= ob for oa, ob in occupied[idx]):
+                occupied[idx].append((a, b))
+                return slots[idx]
+        occupied[-1].append((a, b))
+        return slots[-1]
+
+    y_mean = _place(u_mean, 0.16, mean_left, min_slot=0)
+    y_var = _place(u_var, 0.22, var_left, min_slot=1)
+    y_cvar = _place(u_cvar, 0.24, cvar_left, min_slot=1)
+    return (
+        (mean_val, y_mean, mean_left),
+        (-var, y_var, var_left),
+        (-cvar, y_cvar, cvar_left),
+    )
+
+
 MODE_LABELS: dict[str, str] = {
     "variance": "Variance minimale",
     "buckets": "Appariement des buckets",
@@ -183,13 +238,14 @@ def tail_change(result: BacktestResult) -> tuple[str, float] | None:
     book, the case where a lower std tells the whole story. A rise that the
     title would print as « +0,0 pt » counts as none.
     """
+    s = _scale(result.notional)
     for name, hedged, unhedged in (
         ("VaR", result.var, result.unhedged_var),
         ("CVaR", result.cvar, result.unhedged_cvar),
     ):
         if 0.99 not in hedged or 0.99 not in unhedged:
             continue
-        rise = float(hedged[0.99] - unhedged[0.99])
+        rise = s * float(hedged[0.99] - unhedged[0.99])
         if math.isfinite(rise) and round(rise, 1) > 0.0:
             return name, rise
     return None
@@ -218,7 +274,8 @@ def histogram_title(result: BacktestResult) -> str:
 
 
 def _bins(result: BacktestResult) -> np.ndarray:
-    both = np.concatenate([result.pnl, result.unhedged_pnl])
+    s = _scale(result.notional)
+    both = s * np.concatenate([result.pnl, result.unhedged_pnl])
     if both.size == 0:
         return np.linspace(-1.0, 1.0, _N_BINS + 1)
     lo, hi = float(both.min()), float(both.max())
@@ -234,13 +291,14 @@ def _shares(values: np.ndarray, edges: np.ndarray) -> np.ndarray:
 
 def histogram_table(result: BacktestResult) -> pd.DataFrame:
     """Share of paths per P&L bin, both books on the same bins."""
+    s = _scale(result.notional)
     edges = _bins(result)
     return pd.DataFrame(
         {
             "P&L de (% nominal)": edges[:-1],
             "P&L à (% nominal)": edges[1:],
-            "Couvert (% des trajectoires)": _shares(result.pnl, edges),
-            "Non couvert (% des trajectoires)": _shares(result.unhedged_pnl, edges),
+            "Couvert (% des trajectoires)": _shares(s * result.pnl, edges),
+            "Non couvert (% des trajectoires)": _shares(s * result.unhedged_pnl, edges),
         }
     )
 
@@ -287,9 +345,10 @@ def _risk_line(fig: go.Figure, x: float, label: str, y: float, left: bool) -> No
 
 def histogram_figure(result: BacktestResult, model: str | None = None) -> go.Figure:
     """Hedged over unhedged P&L, with the hedged mean, VaR and CVaR at 99 %."""
+    s = _scale(result.notional)
     edges = _bins(result)
-    pnl = np.asarray(result.pnl, dtype=np.float64)
-    unhedged = np.asarray(result.unhedged_pnl, dtype=np.float64)
+    pnl = s * np.asarray(result.pnl, dtype=np.float64)
+    unhedged = s * np.asarray(result.unhedged_pnl, dtype=np.float64)
     fig = go.Figure(
         [
             _step_trace(unhedged, edges, _UNHEDGED),
@@ -297,16 +356,25 @@ def histogram_figure(result: BacktestResult, model: str | None = None) -> go.Fig
         ]
     )
     if pnl.size > 0 and 0.99 in result.var and 0.99 in result.cvar:
-        var, cvar = float(result.var[0.99]), float(result.cvar[0.99])
-        x_lo, x_hi = float(edges[0]), float(edges[-1])
-        x_span = max(x_hi - x_lo, 1e-6)
-        mean_left = (float(result.mean) - x_lo) / x_span > 0.78
-        cvar_left = (-cvar - x_lo) / x_span >= 0.28
-        _risk_line(
-            fig, result.mean, f"Moyenne {fr_num(result.mean, 2)}", 0.99, mean_left
+        mean_val = s * float(result.mean)
+        var = s * float(result.var[0.99])
+        cvar = s * float(result.cvar[0.99])
+        pos_mean, pos_var, pos_cvar = _risk_marker_positions(
+            mean_val, var, cvar, float(edges[0]), float(edges[-1])
         )
-        _risk_line(fig, -var, f"VaR 99{NNBSP}% {fr_num(var, 1)}", 0.87, False)
-        _risk_line(fig, -cvar, f"CVaR 99{NNBSP}% {fr_num(cvar, 1)}", 0.75, cvar_left)
+        _risk_line(
+            fig, pos_mean[0], f"Moyenne {fr_num(mean_val, 2)}", pos_mean[1], pos_mean[2]
+        )
+        _risk_line(
+            fig, pos_var[0], f"VaR 99{NNBSP}% {fr_num(var, 1)}", pos_var[1], pos_var[2]
+        )
+        _risk_line(
+            fig,
+            pos_cvar[0],
+            f"CVaR 99{NNBSP}% {fr_num(cvar, 1)}",
+            pos_cvar[1],
+            pos_cvar[2],
+        )
     title = histogram_title(result)
     where = f" sous {model}" if model else ""
     subtitle = f"{fr_num(pnl.size, 0)} trajectoires{where}, repères du couvert"
@@ -344,9 +412,14 @@ def histogram_example(result: BacktestResult) -> str:
     The hedged book of the histogram is the static hedge held to the expiry of
     its vanillas, the « tenu » of the three-book strip.
     """
-    if result.pnl.size == 0 or 0.99 not in result.var or 0.99 not in result.unhedged_var:
+    if (
+        result.pnl.size == 0
+        or 0.99 not in result.var
+        or 0.99 not in result.unhedged_var
+    ):
         return "Aucune trajectoire disponible."
-    var, unh = result.var[0.99], result.unhedged_var[0.99]
+    s = _scale(result.notional)
+    var, unh = s * result.var[0.99], s * result.unhedged_var[0.99]
     head = (
         f"VaR 99{NNBSP}% du book couvert (statique tenu) {_loss(var)} contre "
         f"{_loss(unh)} sans couverture{NNBSP}: "
@@ -369,21 +442,28 @@ def risk_table(result: BacktestResult) -> pd.DataFrame:
     losses. The unhedged quantiles come from ``unhedged_pnl`` with the same
     estimator (``np.quantile``) as ``result.quantiles``.
     """
-    unh = result.unhedged_pnl
+    s = _scale(result.notional)
+    unh = s * result.unhedged_pnl
     unh_q = np.quantile(unh, BACKTEST_QUANTILES)
     rows = [
-        ("Moyenne", result.mean, float(unh.mean())),
-        ("Écart type", result.std, float(unh.std())),
+        ("Moyenne", s * result.mean, float(unh.mean())),
+        ("Écart type", s * result.std, float(unh.std())),
     ]
     for level, unhedged in zip(BACKTEST_QUANTILES, unh_q, strict=True):
-        rows.append((_quantile_label(level), result.quantiles[level], float(unhedged)))
+        rows.append(
+            (_quantile_label(level), s * result.quantiles[level], float(unhedged))
+        )
     for kind, hedged, unhedged in (
         ("VaR", result.var, result.unhedged_var),
         ("CVaR", result.cvar, result.unhedged_cvar),
     ):
         for lvl in BACKTEST_VAR_LEVELS:
             rows.append(
-                (f"{kind} {fr_num(100 * lvl, 0)}{NNBSP}%", hedged[lvl], unhedged[lvl])
+                (
+                    f"{kind} {fr_num(100 * lvl, 0)}{NNBSP}%",
+                    s * hedged[lvl],
+                    s * unhedged[lvl],
+                )
             )
     df = pd.DataFrame(rows, columns=["Mesure", "Couvert", "Non couvert"])
     df["Écart"] = df["Couvert"] - df["Non couvert"]
@@ -412,13 +492,14 @@ def split_title(split: pd.DataFrame) -> str:
     return "Couverture efficace, rappel ou non"
 
 
-def split_figure(split: pd.DataFrame) -> go.Figure:
+def split_figure(split: pd.DataFrame, *, notional: float = 100.0) -> go.Figure:
     """Std of the P&L per subset (x), hedged and unhedged books side by side."""
+    s = _scale(notional)
     rows = split[np.isfinite(split.std_hedged)]
     x = [_subset_label(r) for r in rows.itertuples()]
     fig = go.Figure()
     for name, col in ((_UNHEDGED, "std_unhedged"), (_HEDGED, "std_hedged")):
-        y = rows[col].to_numpy()
+        y = s * rows[col].to_numpy()
         fig.add_trace(
             go.Bar(
                 x=x,
@@ -450,29 +531,31 @@ def split_figure(split: pd.DataFrame) -> go.Figure:
     return fig
 
 
-def split_table(split: pd.DataFrame) -> pd.DataFrame:
+def split_table(split: pd.DataFrame, *, notional: float = 100.0) -> pd.DataFrame:
     """The split in French columns (statistics of an empty subset read « — »)."""
+    s = _scale(notional)
     return pd.DataFrame(
         {
-            "Trajectoires": [SUBSET_LABELS[s] for s in split.subset],
+            "Trajectoires": [SUBSET_LABELS[sub] for sub in split.subset],
             "Part des trajectoires": 100.0 * split.share,
-            "Écart type couvert": split.std_hedged,
-            "Écart type non couvert": split.std_unhedged,
-            "Moyenne couverte": split.mean_hedged,
-            "Moyenne non couverte": split.mean_unhedged,
+            "Écart type couvert": s * split.std_hedged,
+            "Écart type non couvert": s * split.std_unhedged,
+            "Moyenne couverte": s * split.mean_hedged,
+            "Moyenne non couverte": s * split.mean_unhedged,
         }
     )
 
 
-def split_example(split: pd.DataFrame) -> str:
+def split_example(split: pd.DataFrame, *, notional: float = 100.0) -> str:
     """The two bars of the called group (the non-called one if none is called)."""
-    s = split.set_index("subset")
-    name = "called" if s.loc["called", "share"] > 0.0 else "not_called"
-    row = s.loc[name]
+    s = _scale(notional)
+    by_sub = split.set_index("subset")
+    name = "called" if by_sub.loc["called", "share"] > 0.0 else "not_called"
+    row = by_sub.loc[name]
     return (
         f"{SUBSET_LABELS[name]} ({fr_pct(row.share, 0)} des trajectoires){NNBSP}: "
-        f"écart type {_loss(row.std_hedged)} du nominal pour le book couvert, "
-        f"contre {_loss(row.std_unhedged)} sans couverture."
+        f"écart type {_loss(s * row.std_hedged)} du nominal pour le book couvert, "
+        f"contre {_loss(s * row.std_unhedged)} sans couverture."
     )
 
 
@@ -499,28 +582,39 @@ def _book_marker(book: str) -> dict:
     }
 
 
-def books_title(stats: pd.DataFrame) -> str:
-    """Takeaway of the three books, read from the 99 % VaR (a sheet can flip it)."""
-    held, unwound = float(stats.loc["held", "var_99"]), float(stats.loc["unwound", "var_99"])
-    unhedged = float(stats.loc["unhedged", "var_99"])
+def books_title(stats: pd.DataFrame, *, notional: float = 100.0) -> str:
+    """Takeaway of the three books, checking both 99 % VaR and 99 % CVaR."""
+    s = _scale(notional)
+    held = s * float(stats.loc["held", "var_99"])
+    unwound = s * float(stats.loc["unwound", "var_99"])
+    unhedged = s * float(stats.loc["unhedged", "var_99"])
     if unwound > 0.0 and held >= _UNWIND_RATIO * unwound:
         return f"VaR 99{NNBSP}% divisée par {fr_num(held / unwound, 1)} au débouclage"
     if held > 0.0 and unwound >= _UNWIND_RATIO * held:
         return f"Le débouclage alourdit la VaR 99{NNBSP}%"
-    best = min(held, unwound)
-    if abs(best - unhedged) < 0.05:
-        return "La couverture ne modifie pas la queue"
-    if best > unhedged:
+    best_var = min(held, unwound)
+    cvar_worse = False
+    if "cvar_99" in stats.columns:
+        best_cvar = s * min(
+            float(stats.loc["held", "cvar_99"]),
+            float(stats.loc["unwound", "cvar_99"]),
+        )
+        unh_cvar = s * float(stats.loc["unhedged", "cvar_99"])
+        cvar_worse = best_cvar - unh_cvar >= 0.05
+    if best_var - unhedged >= 0.05 or cvar_worse:
         return "La couverture statique alourdit la queue"
+    if abs(best_var - unhedged) < 0.05:
+        return "La couverture ne modifie pas la queue"
     return "La couverture statique allège la queue"
 
 
-def books_figure(stats: pd.DataFrame) -> go.Figure:
+def books_figure(stats: pd.DataFrame, *, notional: float = 100.0) -> go.Figure:
     """Std, VaR and CVaR at 99 % (x) of the three books side by side."""
+    s = _scale(notional)
     x = [label for _, label in _MEASURES]
     fig = go.Figure()
     for book in BOOKS:
-        y = [float(stats.loc[book, col]) for col, _ in _MEASURES]
+        y = [s * float(stats.loc[book, col]) for col, _ in _MEASURES]
         fig.add_trace(
             go.Bar(
                 x=x,
@@ -538,7 +632,7 @@ def books_figure(stats: pd.DataFrame) -> go.Figure:
             )
         )
     layout = viz.base_layout(
-        books_title(stats),
+        books_title(stats, notional=notional),
         f"Mêmes trajectoires, en{NNBSP}% du nominal, pertes positives",
         "Mesure de risque",
         "Risque (% du nominal)",
@@ -552,14 +646,15 @@ def books_figure(stats: pd.DataFrame) -> go.Figure:
     return fig
 
 
-def books_table(stats: pd.DataFrame) -> pd.DataFrame:
+def books_table(stats: pd.DataFrame, *, notional: float = 100.0) -> pd.DataFrame:
     """The three books in French columns, mean included."""
+    s = _scale(notional)
     return pd.DataFrame(
         {
             "Book": [BOOK_LABELS[b] for b in BOOKS],
-            "Moyenne": [float(stats.loc[b, "mean"]) for b in BOOKS],
+            "Moyenne": [s * float(stats.loc[b, "mean"]) for b in BOOKS],
             **{
-                label: [float(stats.loc[b, col]) for b in BOOKS]
+                label: [s * float(stats.loc[b, col]) for b in BOOKS]
                 for col, label in _MEASURES
             },
         }
@@ -576,10 +671,14 @@ def _no_call(stats: pd.DataFrame) -> bool:
 
 
 def books_example(
-    stats: pd.DataFrame, *, callable_note: bool | None = None
+    stats: pd.DataFrame,
+    *,
+    callable_note: bool | None = None,
+    notional: float = 100.0,
 ) -> str:
     """The VaR bar of the held book, read against the two others."""
-    var = stats["var_99"]
+    s = _scale(notional)
+    var = s * stats["var_99"]
     head = (
         f"Barre VaR 99{NNBSP}% du statique tenu{NNBSP}: {_loss(var['held'])} du "
         "nominal. 1 trajectoire sur 100 perd plus que cela, contre "
@@ -601,11 +700,16 @@ def books_example(
 
 
 def books_reading(
-    stats: pd.DataFrame, *, callable_note: bool | None = None
+    stats: pd.DataFrame,
+    *,
+    callable_note: bool | None = None,
+    notional: float = 100.0,
 ) -> str:
     """What the unwind changes, then whether the static hedge beats the bare note."""
-    held, unwound = float(stats.loc["held", "var_99"]), float(stats.loc["unwound", "var_99"])
-    unhedged = float(stats.loc["unhedged", "var_99"])
+    s = _scale(notional)
+    held = s * float(stats.loc["held", "var_99"])
+    unwound = s * float(stats.loc["unwound", "var_99"])
+    unhedged = s * float(stats.loc["unhedged", "var_99"])
     cuts = False
     if _no_call(stats):
         if callable_note is True:
@@ -634,21 +738,37 @@ def books_reading(
             f"Tenu ou débouclé au rappel, la VaR 99{NNBSP}% reste près de "
             f"{_loss(held)}{NNBSP}: le débouclage ne change presque rien ici."
         )
-    best = min(held, unwound)
-    if abs(best - unhedged) < 0.05:
-        return head + (
-            f" La couverture statique laisse la queue inchangée par rapport à la "
-            f"note seule ({_loss(best)} contre {_loss(unhedged)})."
+    best_var = min(held, unwound)
+    cvar_worse = False
+    best_cvar = unh_cvar = 0.0
+    if "cvar_99" in stats.columns:
+        best_cvar = s * min(
+            float(stats.loc["held", "cvar_99"]),
+            float(stats.loc["unwound", "cvar_99"]),
         )
-    if best > unhedged:
+        unh_cvar = s * float(stats.loc["unhedged", "cvar_99"])
+        cvar_worse = best_cvar - unh_cvar >= 0.05
+    if best_var - unhedged >= 0.05:
         return head + (
             f" {'Mais la' if cuts else 'La'} couverture vega statique reste plus "
-            f"risquée en queue que la note seule ({_loss(best)} contre "
+            f"risquée en queue que la note seule ({_loss(best_var)} contre "
             f"{_loss(unhedged)}), faute de delta rebalancé."
+        )
+    if cvar_worse:
+        return head + (
+            f" {'Mais la' if cuts else 'La'} couverture vega statique reste plus "
+            f"risquée en queue que la note seule (CVaR 99{NNBSP}% "
+            f"{_loss(best_cvar)} contre {_loss(unh_cvar)}), faute de delta "
+            "rebalancé."
+        )
+    if abs(best_var - unhedged) < 0.05:
+        return head + (
+            f" La couverture statique laisse la queue inchangée par rapport à la "
+            f"note seule ({_loss(best_var)} contre {_loss(unhedged)})."
         )
     return head + (
         f" La couverture statique allège{' aussi' if cuts else ''} la queue de la "
-        f"note seule ({_loss(best)} contre {_loss(unhedged)})."
+        f"note seule ({_loss(best_var)} contre {_loss(unhedged)})."
     )
 
 
@@ -693,18 +813,20 @@ _TERMS: tuple[tuple[str, str, str], ...] = (
 def terms_table(result: BacktestResult, unwind: float | None = None) -> pd.DataFrame:
     """The hedged mean, term by term of the P&L algebra, then the total.
 
-    The « unwind » row shows when its term is non-zero: ``unwind`` when given
-    (the unwound minus the held mean of ``services.backtest.three_books``),
-    else ``result.terms["unwind"]``. The total then is the mean of the book
-    unwound at the call. It is always the sum of the rows shown.
+    The « unwind » row shows when its term is materially non-zero (above
+    ``1e-12``): ``unwind`` when given (the unwound minus the held mean of
+    ``services.backtest.three_books``), else ``result.terms["unwind"]``. The
+    total then is the mean of the book unwound at the call. It is always the
+    sum of the rows shown, scaled to % of nominal.
     """
+    s = _scale(result.notional)
     terms = dict(result.terms)
     if unwind is not None:
         terms["unwind"] = float(unwind)
     rows = [
-        {"Terme": label, "Montant (% nominal)": terms[key], "Lecture": text}
+        {"Terme": label, "Montant (% nominal)": s * float(terms[key]), "Lecture": text}
         for key, label, text in _TERMS
-        if key != "unwind" or terms.get(key, 0.0) != 0.0
+        if key != "unwind" or abs(float(terms.get(key, 0.0))) > _UNWIND_ZERO_TOL
     ]
     unwound = len(rows) == len(_TERMS)
     rows.append(
@@ -731,19 +853,18 @@ _WATERFALL_FILL = 0.62
 def _waterfall_items(
     result: BacktestResult, unwind: float | None = None
 ) -> list[tuple[str, str, str, float]]:
+    s = _scale(result.notional)
     terms = dict(result.terms)
     if unwind is not None:
         terms["unwind"] = float(unwind)
     return [
-        (key, label, desc, float(terms.get(key, 0.0)))
+        (key, label, desc, s * float(terms.get(key, 0.0)))
         for key, label, desc in _WATERFALL_BRICKS
-        if key != "unwind" or terms.get(key, 0.0) != 0.0
+        if key != "unwind" or abs(float(terms.get(key, 0.0))) > _UNWIND_ZERO_TOL
     ]
 
 
-def waterfall_figure(
-    result: BacktestResult, unwind: float | None = None
-) -> go.Figure:
+def waterfall_figure(result: BacktestResult, unwind: float | None = None) -> go.Figure:
     """Floating-bar decomposition of the hedged mean P&L, ending on P&L moyen."""
     items = _waterfall_items(result, unwind)
     labels: list[str] = []
@@ -820,7 +941,11 @@ def waterfall_example(result: BacktestResult, unwind: float | None = None) -> st
     """The largest P&L driver and the resulting mean P&L."""
     items = _waterfall_items(result, unwind)
     if not items:
-        return f"P&L moyen du book{NNBSP}: {fr_signed(result.mean, 2)}{NNBSP}% du nominal."
+        s = _scale(result.notional)
+        return (
+            f"P&L moyen du book{NNBSP}: "
+            f"{fr_signed(s * result.mean, 2)}{NNBSP}% du nominal."
+        )
     _, _, desc, best_val = max(items, key=lambda it: abs(it[3]))
     total = sum(it[3] for it in items)
     return (
@@ -836,6 +961,7 @@ _SCATTER_MAX_POINTS = 2000
 _SCATTER_ORDER: tuple[tuple[str, str], ...] = (
     ("called", "Rappel anticipé"),
     ("intact", "Barrière intacte"),
+    ("touched_par", "Touchée, capital rendu"),
     ("loss", "Perte en capital"),
 )
 
@@ -882,9 +1008,10 @@ def scatter_figure(
     model: str | None = None,
 ) -> go.Figure:
     """Desk hedged P&L (% nominal) vs final underlying level (% fixing), by outcome."""
+    s = _scale(result.notional)
     levels = np.asarray(result.final_level_pct, dtype=np.float64)
     outcomes = np.asarray(result.outcome, dtype=object)
-    pnl = np.asarray(result.pnl, dtype=np.float64)
+    pnl = s * np.asarray(result.pnl, dtype=np.float64)
     where = f" sous {model}" if model else ""
     if levels.size == 0 or outcomes.size == 0 or levels.size != pnl.size:
         fig = go.Figure()
@@ -967,9 +1094,7 @@ def scatter_figure(
     return fig
 
 
-def scatter_table(
-    result: BacktestResult, ts: TermSheet | None = None
-) -> pd.DataFrame:
+def scatter_table(result: BacktestResult, ts: TermSheet | None = None) -> pd.DataFrame:
     """Summary statistics per outcome for the hedged desk P&L scatter."""
     cols = [
         "Issue",
@@ -980,9 +1105,10 @@ def scatter_table(
         "P&L médian (%)",
         "Écart type (%)",
     ]
+    s = _scale(result.notional)
     levels = np.asarray(result.final_level_pct, dtype=np.float64)
     outcomes = np.asarray(result.outcome, dtype=object)
-    pnl = np.asarray(result.pnl, dtype=np.float64)
+    pnl = s * np.asarray(result.pnl, dtype=np.float64)
     if levels.size == 0 or outcomes.size == 0 or levels.size != pnl.size:
         return pd.DataFrame(columns=cols)
     rows = []
@@ -1007,15 +1133,17 @@ def scatter_table(
     return pd.DataFrame(rows, columns=cols)
 
 
-def scatter_example(
-    result: BacktestResult, ts: TermSheet | None = None
-) -> str:
+def scatter_example(result: BacktestResult, ts: TermSheet | None = None) -> str:
     """The worst-P&L trajectory read with its outcome, final level and P&L."""
+    s = _scale(result.notional)
     levels = np.asarray(result.final_level_pct, dtype=np.float64)
     outcomes = np.asarray(result.outcome, dtype=object)
-    pnl = np.asarray(result.pnl, dtype=np.float64)
+    pnl = s * np.asarray(result.pnl, dtype=np.float64)
     if levels.size == 0 or outcomes.size == 0 or levels.size != pnl.size:
-        return f"P&L moyen du book{NNBSP}: {fr_signed(result.mean, 2)}{NNBSP}% du nominal."
+        return (
+            f"P&L moyen du book{NNBSP}: "
+            f"{fr_signed(s * result.mean, 2)}{NNBSP}% du nominal."
+        )
     idx = int(np.argmin(pnl))
     key = str(outcomes[idx])
     label = _outcome_label(key, ts) if key in dict(_SCATTER_ORDER) else key
@@ -1037,15 +1165,18 @@ def _shock_size(name: str, size: float) -> str:
     return f"{fr_signed(size, 0)}{NNBSP}%"
 
 
-def stress_frame(raw: pd.DataFrame, shocks: Mapping[str, float]) -> pd.DataFrame:
+def stress_frame(
+    raw: pd.DataFrame, shocks: Mapping[str, float], *, notional: float = 100.0
+) -> pd.DataFrame:
     """The stress table in French, with the sense of the desk's net P&L."""
-    net = raw.net.to_numpy(dtype=float)
+    s = _scale(notional)
+    net = s * raw.net.to_numpy(dtype=float)
     return pd.DataFrame(
         {
-            "Choc": [SHOCK_LABELS[s] for s in raw.shock],
-            "Taille": [_shock_size(s, float(shocks[s])) for s in raw.shock],
-            "Δ note": raw.note_value_change.to_numpy(dtype=float),
-            "Δ couverture": raw.hedge_value_change.to_numpy(dtype=float),
+            "Choc": [SHOCK_LABELS[k] for k in raw.shock],
+            "Taille": [_shock_size(k, float(shocks[k])) for k in raw.shock],
+            "Δ note": s * raw.note_value_change.to_numpy(dtype=float),
+            "Δ couverture": s * raw.hedge_value_change.to_numpy(dtype=float),
             "Net (desk)": net,
             "Sens": [
                 "nul" if abs(v) < 5e-3 else ("gain" if v > 0 else "perte") for v in net
@@ -1055,15 +1186,20 @@ def stress_frame(raw: pd.DataFrame, shocks: Mapping[str, float]) -> pd.DataFrame
 
 
 def stress_figure(
-    raw: pd.DataFrame, shocks: Mapping[str, float], model: str | None = None
+    raw: pd.DataFrame,
+    shocks: Mapping[str, float],
+    model: str | None = None,
+    *,
+    notional: float = 100.0,
 ) -> go.Figure:
     """Horizontal diverging bar chart of instantaneous shocks: −Δ note, +Δ couverture, Net desk."""
+    s = _scale(notional)
     y_labels = [
-        f"{SHOCK_LABELS[s]} ({_shock_size(s, float(shocks[s]))})" for s in raw.shock
+        f"{SHOCK_LABELS[k]} ({_shock_size(k, float(shocks[k]))})" for k in raw.shock
     ]
-    d_note = -raw.note_value_change.to_numpy(dtype=float)
-    d_hedge = raw.hedge_value_change.to_numpy(dtype=float)
-    net = raw.net.to_numpy(dtype=float)
+    d_note = -s * raw.note_value_change.to_numpy(dtype=float)
+    d_hedge = s * raw.hedge_value_change.to_numpy(dtype=float)
+    net = s * raw.net.to_numpy(dtype=float)
     fig = go.Figure()
     fig.add_trace(
         go.Bar(
@@ -1150,14 +1286,17 @@ def stress_figure(
     return fig
 
 
-def stress_example(raw: pd.DataFrame, shocks: Mapping[str, float]) -> str:
+def stress_example(
+    raw: pd.DataFrame, shocks: Mapping[str, float], *, notional: float = 100.0
+) -> str:
     """The largest net-impact shock read with −Δ note, +Δ couverture and Net desk."""
-    net = raw.net.to_numpy(dtype=float)
+    sc = _scale(notional)
+    net = sc * raw.net.to_numpy(dtype=float)
     idx = int(np.argmax(np.abs(net)))
     s = str(raw.shock.iloc[idx])
     size = _shock_size(s, float(shocks[s]))
-    dn = -float(raw.note_value_change.iloc[idx])
-    dh = float(raw.hedge_value_change.iloc[idx])
+    dn = -sc * float(raw.note_value_change.iloc[idx])
+    dh = sc * float(raw.hedge_value_change.iloc[idx])
     return (
         f"{SHOCK_LABELS[s]} ({size}){NNBSP}: la note donne {fr_signed(dn, 2)}{NNBSP}%, "
         f"la couverture {fr_signed(dh, 2)}{NNBSP}%, soit un net desk de "

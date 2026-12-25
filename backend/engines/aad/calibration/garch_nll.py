@@ -67,20 +67,25 @@ def garch_per_obs_logL(params: jnp.ndarray, returns: jnp.ndarray) -> jnp.ndarray
     return logLs
 
 
+def _stationarity_barrier(persistence: jnp.ndarray) -> jnp.ndarray:
+    """Smooth C^1 stationarity barrier active strictly outside ``[0, 1)``.
+
+    Zero (with zero derivative) on the entire stationary region
+    ``persistence <= 1``, rising quadratically with weight ``1e8`` once
+    ``persistence > 1`` so MLE fits are unbiased near 1 and never see a
+    discontinuity at the boundary.
+    """
+    excess = jnp.maximum(persistence - 1.0, 0.0)
+    return 1e8 * excess * excess
+
+
 def neg_log_likelihood_garch(params, returns) -> jnp.ndarray:
-    """GARCH(1,1) negative log-likelihood with stationarity penalty."""
+    """GARCH(1,1) negative log-likelihood with smooth stationarity barrier."""
     alpha, beta = params[1], params[2]
     persistence = alpha + beta
-    # Continuous stationarity barrier: a soft quadratic that already has a
-    # non-zero gradient as persistence approaches 1 (so L-BFGS-B is pushed
-    # back below ~0.995 *before* reaching the non-stationary region), plus a
-    # hard wall once persistence >= 1. Replaces the previous discontinuous
-    # ``jnp.where(p >= 1, 1e6*(p-0.999)**2, 0)`` whose ~1.0 value at p=1 was
-    # negligible vs. an NLL of order 1e3-1e4.
-    penalty = 1e4 * jnp.maximum(persistence - 0.995, 0.0) ** 2 + jnp.where(
-        persistence >= 1.0, 1e8 * (persistence - 0.995) ** 2, 0.0
+    return -jnp.sum(garch_per_obs_logL(params, returns)) + _stationarity_barrier(
+        persistence
     )
-    return -jnp.sum(garch_per_obs_logL(params, returns)) + penalty
 
 
 # --------------------------------------------------------------------------- #
@@ -110,16 +115,9 @@ def ngarch_per_obs_logL(params, returns):
 def neg_log_likelihood_ngarch(params, returns):
     alpha, beta, gamma = params[1], params[2], params[3]
     persistence = alpha * (1.0 + gamma * gamma) + beta
-    # Continuous stationarity barrier: a soft quadratic that already has a
-    # non-zero gradient as persistence approaches 1 (so L-BFGS-B is pushed
-    # back below ~0.995 *before* reaching the non-stationary region), plus a
-    # hard wall once persistence >= 1. Replaces the previous discontinuous
-    # ``jnp.where(p >= 1, 1e6*(p-0.999)**2, 0)`` whose ~1.0 value at p=1 was
-    # negligible vs. an NLL of order 1e3-1e4.
-    penalty = 1e4 * jnp.maximum(persistence - 0.995, 0.0) ** 2 + jnp.where(
-        persistence >= 1.0, 1e8 * (persistence - 0.995) ** 2, 0.0
+    return -jnp.sum(ngarch_per_obs_logL(params, returns)) + _stationarity_barrier(
+        persistence
     )
-    return -jnp.sum(ngarch_per_obs_logL(params, returns)) + penalty
 
 
 # --------------------------------------------------------------------------- #
@@ -150,16 +148,9 @@ def gjr_per_obs_logL(params, returns):
 def neg_log_likelihood_gjr(params, returns):
     alpha, beta, gamma = params[1], params[2], params[3]
     persistence = alpha + 0.5 * gamma + beta
-    # Continuous stationarity barrier: a soft quadratic that already has a
-    # non-zero gradient as persistence approaches 1 (so L-BFGS-B is pushed
-    # back below ~0.995 *before* reaching the non-stationary region), plus a
-    # hard wall once persistence >= 1. Replaces the previous discontinuous
-    # ``jnp.where(p >= 1, 1e6*(p-0.999)**2, 0)`` whose ~1.0 value at p=1 was
-    # negligible vs. an NLL of order 1e3-1e4.
-    penalty = 1e4 * jnp.maximum(persistence - 0.995, 0.0) ** 2 + jnp.where(
-        persistence >= 1.0, 1e8 * (persistence - 0.995) ** 2, 0.0
+    return -jnp.sum(gjr_per_obs_logL(params, returns)) + _stationarity_barrier(
+        persistence
     )
-    return -jnp.sum(gjr_per_obs_logL(params, returns)) + penalty
 
 
 # --------------------------------------------------------------------------- #

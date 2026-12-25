@@ -18,6 +18,7 @@ import streamlit as st
 from config.chart_theme import (
     AXIS_DEFAULTS,
     CHART_COLORS,
+    PLOTLY_2D_CONFIG,
     SLIDER_DEFAULTS,
     get_layout_config,
 )
@@ -49,7 +50,7 @@ _helpers_path = str(
 )
 _sim_dir = str(Path(__file__).resolve().parent.parent.parent / "simulation")
 if _sim_dir not in sys.path:
-    sys.path.insert(0, _sim_dir)
+    sys.path.append(_sim_dir)
 _spec = importlib.util.spec_from_file_location("_chart_helpers_exotic", _helpers_path)
 _helpers_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_helpers_mod)
@@ -544,7 +545,7 @@ def render_exotic_tab(spot_price: float, risk_free_rate: float, positions: list)
         chart_config,
         slider_type,
     )
-    st.plotly_chart(fig_price, width="stretch", config={"displayModeBar": False})
+    st.plotly_chart(fig_price, width="stretch", config=PLOTLY_2D_CONFIG)
 
     # ── Payoff diagram (static, no slider) — reads the raw leg dict ──
     fig_payoff = create_exotic_payoff_diagram(spot_range, spot_price, pos)

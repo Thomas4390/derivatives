@@ -179,6 +179,12 @@ def calculate_exotic_price(
     opt_type = EXOTIC_TYPE_MAP[exotic_type]
     M_min, M_max = _lookback_defaults(exotic_type, spot)
     H = barrier if exotic_type == "barrier" else 0.0
+    if (
+        exotic_type == "chooser"
+        and params
+        and params.get("choice_time_pct") is not None
+    ):
+        extra1 = min(max(float(params["choice_time_pct"]) * maturity, 1e-9), maturity)
 
     return _exotic_price(
         option_type=opt_type,
@@ -418,9 +424,13 @@ def _create_exotic_instrument(exotic_type, strike, maturity, is_call, **kwargs):
 
 
 def _resolve_pct_markers(kwargs: dict, time_to_expiry: float) -> dict:
-    """Resolve maturity-relative marker keys (t1_pct, avg_elapsed_pct) into
-    absolute factory kwargs against the CURRENT time to expiry, so DTE-varying
-    callers stay correct. Mutates and returns ``kwargs``."""
+    """Resolve maturity-relative marker keys (choice_time_pct, t1_pct,
+    avg_elapsed_pct) into absolute factory kwargs against the CURRENT time to
+    expiry, so DTE-varying callers stay correct. Mutates and returns ``kwargs``."""
+    choice_pct = kwargs.pop("choice_time_pct", None)
+    if choice_pct is not None:
+        tc = min(max(float(choice_pct) * time_to_expiry, 1e-9), time_to_expiry)
+        kwargs["choice_time"] = tc
     t1_pct = kwargs.pop("t1_pct", None)
     if t1_pct is not None:
         kwargs.setdefault("t1", float(t1_pct) * time_to_expiry)
@@ -482,6 +492,7 @@ def haug_factory_params(position: dict) -> dict:
     """
     inst = position.get("instrument_class")
     keymaps: dict[str, tuple[tuple[str, str], ...]] = {
+        "chooser": (("choice_time_pct", "choice_time_pct"),),
         "supershare": (
             ("lower_strike", "lower_strike"),
             ("upper_strike", "upper_strike"),
@@ -654,6 +665,9 @@ def calculate_exotic_all_greeks(
     if not include_higher_order:
         return result
 
+    # Higher-order Greeks from backend.greeks.numerical.higher_order are already
+    # normalized to market conventions (vanna/zomma/veta per 1% vol, volga per
+    # 1%^2, ultima per 1%^3, charm/veta/color per calendar day, speed raw).
     result[6:14] = [
         greeks.vanna,
         greeks.volga,
@@ -664,16 +678,6 @@ def calculate_exotic_all_greeks(
         greeks.color,
         greeks.ultima,
     ]
-    # Scale higher-order Greeks to match frontend market conventions
-    # (GreeksCalculator returns raw derivatives; frontend expects market-scaled)
-    result[6] /= 100.0  # vanna: per 1% vol
-    result[7] /= 10000.0  # volga: per 1%² vol
-    # result[8] unchanged   # charm: already per day
-    result[9] /= 100.0  # veta: per 1% vol (already per day)
-    # result[10] unchanged  # speed: raw
-    result[11] /= 100.0  # zomma: per 1% vol
-    # result[12] unchanged  # color: already per day
-    result[13] /= 1e6  # ultima: per 1%³ vol
 
     return result
 
@@ -1392,6 +1396,12 @@ def calculate_exotic_greeks_surface(
 
     opt_type = EXOTIC_TYPE_MAP[exotic_type]
     H = barrier if exotic_type == "barrier" else 0.0
+    if (
+        exotic_type == "chooser"
+        and params
+        and params.get("choice_time_pct") is not None
+    ):
+        extra1 = min(max(float(params["choice_time_pct"]) * maturity, 1e-9), maturity)
     # For lookback_floating, pass ref_spot so the surface tracks extremes properly
     m_min = ref_spot if exotic_type == "lookback_floating" and ref_spot > 0 else 0.0
     m_max = ref_spot if exotic_type == "lookback_floating" and ref_spot > 0 else 0.0

@@ -133,10 +133,10 @@ def _animation_buttons(
             type="buttons",
             direction="left",
             x=0.0,
-            y=-0.18,
+            y=0.0,
             xanchor="left",
             yanchor="top",
-            pad=dict(t=4, r=10),
+            pad=dict(t=48, r=10),
             showactive=False,
             # Teal-on-white call-to-action — matches the iv_surface
             # animation buttons so users see the same primary control
@@ -179,10 +179,11 @@ def _slider_template(steps: list[dict]) -> dict:
     return dict(
         active=0,
         x=0.12,
-        y=-0.18,
+        y=0.0,
         len=0.85,
         xanchor="left",
         yanchor="top",
+        pad=dict(t=44),
         currentvalue=dict(
             prefix="iter: ",
             font=dict(family=FONT_FAMILY, color=COLORS["text"], size=12),

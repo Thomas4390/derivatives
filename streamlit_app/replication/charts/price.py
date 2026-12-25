@@ -45,7 +45,7 @@ from backend.utils.constants.replication import PRICING_Z_95
 from streamlit_app.replication.charts import viz
 from streamlit_app.replication.charts.journeys import PLAYER_BOTTOM_MARGIN, player
 from streamlit_app.replication.components.format import NNBSP, fr_num, fr_pct, fr_signed
-from streamlit_app.replication.services.pricing import PriceResult
+from streamlit_app.replication.services.pricing import PriceResult, paired_std_error
 from streamlit_app.replication.services.termsheet import TermSheet
 
 __all__ = [
@@ -338,7 +338,7 @@ def _attribution_frame(
             "d_options": (res.bricks["Options"] - base.bricks["Options"]) * scale,
             "d_coupons": (res.bricks["Coupons"] - base.bricks["Coupons"]) * scale,
             "d_total": (res.price - base.price) * scale,
-            "ci_95": PRICING_Z_95 * math.hypot(res.std_error, base.std_error) * scale,
+            "ci_95": PRICING_Z_95 * paired_std_error(base, res) * scale,
         }
         for model, res in results.items()
         if model != base_name

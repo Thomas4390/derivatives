@@ -39,6 +39,7 @@ import streamlit as st
 from backend.hedging import HedgePortfolio
 from backend.hedging.backtest import vanilla_deltas
 from backend.market.synthetic import SyntheticMarket
+from backend.utils.math import bs_price, bs_vega
 from streamlit_app.replication.components.format import (
     NNBSP,
     fr_num,
@@ -59,11 +60,13 @@ __all__ = [
     "SEED_KEY",
     "STRATEGIES",
     "LegQuote",
+    "is_tradeable_quote",
     "leg_builder",
     "leg_quote",
     "legs_from_portfolio",
     "set_legs",
     "strategy_legs",
+    "tradeable_strike_indices",
 ]
 
 LEGS_KEY = "hedge_manual_legs"
@@ -98,6 +101,59 @@ _STRATEGY_HELP = (
 )
 
 
+def is_tradeable_quote(
+    market: SyntheticMarket,
+    is_call: bool,
+    strike_idx: int,
+    maturity_idx: int,
+) -> bool:
+    """True when the quoted mid exceeds its half bid-ask spread (positive bid).
+
+    Matches the tradeability filter of ``backend.hedging.optimizer.hedge_universe``
+    so deep OTM quotes with negative bids are excluded in manual mode too.
+    """
+    price = float(
+        bs_price(
+            market.spot,
+            float(market.strikes[strike_idx]),
+            float(market.maturities[maturity_idx]),
+            market.rate,
+            float(market.ivs[maturity_idx, strike_idx]),
+            bool(is_call),
+            market.dividend_yield,
+        )
+    )
+    return price > float(market.half_spread[maturity_idx, strike_idx])
+
+
+def tradeable_strike_indices(
+    market: SyntheticMarket,
+    is_call: bool,
+    maturity_idx: int,
+) -> list[int]:
+    """Strike indices of ``market`` with positive bid for ``(is_call, maturity_idx)``."""
+    return [
+        j
+        for j in range(int(np.asarray(market.strikes).size))
+        if is_tradeable_quote(market, is_call, j, maturity_idx)
+    ]
+
+
+def _nearest_tradeable(
+    market: SyntheticMarket,
+    is_call: bool,
+    strike_idx: int,
+    maturity_idx: int,
+) -> int:
+    """``strike_idx`` if tradeable, else the nearest tradeable strike at that expiry."""
+    if is_tradeable_quote(market, is_call, strike_idx, maturity_idx):
+        return int(strike_idx)
+    opts = tradeable_strike_indices(market, is_call, maturity_idx)
+    if not opts:
+        return int(strike_idx)
+    return min(opts, key=lambda j: abs(j - strike_idx))
+
+
 def strategy_legs(
     name: str,
     buy: bool,
@@ -110,6 +166,8 @@ def strategy_legs(
 
     ``ki_barrier`` is a fraction of the spot, 0 without barrier (then the low
     strike is one grid step below the money). ``buy`` False sells every leg.
+    Untradeable deep OTM strikes (negative bid) snap to the nearest tradeable
+    strike at ``maturity_idx``.
     """
     strikes = np.asarray(market.strikes, dtype=np.float64)
     spot = float(market.spot)
@@ -118,14 +176,17 @@ def strategy_legs(
     low = down
     if ki_barrier > 0.0:
         low = min(int(np.argmin(np.abs(strikes - ki_barrier * spot))), down)
+    low_put = _nearest_tradeable(market, False, low, maturity_idx)
+    down_put = _nearest_tradeable(market, False, down, maturity_idx)
+    up_call = _nearest_tradeable(market, True, up, maturity_idx)
     # (is_call, strike index, sign) per leg, the long version of the strategy.
     templates: dict[str, tuple[tuple[bool, int, float], ...]] = {
-        "put": ((False, low, 1.0),),
-        "bear_put_spread": ((False, atm, 1.0), (False, low, -1.0)),
-        "long_strangle": ((False, down, 1.0), (True, up, 1.0)),
+        "put": ((False, low_put, 1.0),),
+        "bear_put_spread": ((False, atm, 1.0), (False, low_put, -1.0)),
+        "long_strangle": ((False, down_put, 1.0), (True, up_call, 1.0)),
         "long_straddle": ((True, atm, 1.0), (False, atm, 1.0)),
-        "collar": ((False, down, 1.0), (True, up, -1.0)),
-        "risk_reversal": ((False, down, -1.0), (True, up, 1.0)),
+        "collar": ((False, down_put, 1.0), (True, up_call, -1.0)),
+        "risk_reversal": ((False, down_put, -1.0), (True, up_call, 1.0)),
     }
     side = 1.0 if buy else -1.0
     return tuple(
@@ -144,18 +205,38 @@ def _unit_quote(
     strike_idx: int,
     maturity_idx: int,
 ) -> tuple[float, float, float]:
-    """Unit price at the mid, delta and vega per vol point of one quote, in the
-    hedge model: the price and buckets of ``manual_hedge``, the delta of the
-    replay (``vanilla_deltas``)."""
+    """Unit mid price (% of nominal), delta (% / pt) and vega (% / pt) of one quote.
+
+    Under GBM, price, delta and vega are all evaluated at the quote's implied
+    volatility ``market.ivs[maturity_idx, strike_idx]`` so the three figures on
+    the leg card share one consistent volatility. Under the smile models, delta
+    uses ``vanilla_deltas`` and vega is the sum of the model's bucket vegas.
+    """
     del key
     market = get_market()
     leg = ManualLeg(is_call, strike_idx, maturity_idx, 1.0)
     hp = manual_hedge(_ts, market, model, (leg,), neutralize_delta=False, sens=_sens)
     inst = hp.instruments[0]
-    target = np.asarray(_sens.bucket_vega, dtype=np.float64).ravel()
-    vega = _PER_POINT * float(np.sum(target - np.ravel(hp.residual_buckets)))
     m = calibrate_models(market, _ts.maturity)[model]
-    return float(inst.price), float(vanilla_deltas((inst,), market, m)[0]), vega
+    delta_raw = float(vanilla_deltas((inst,), market, m)[0])
+    if model == "GBM":
+        iv_quoted = float(market.ivs[maturity_idx, strike_idx])
+        vega_raw = float(
+            bs_vega(
+                market.spot,
+                inst.strike,
+                inst.maturity,
+                market.rate,
+                iv_quoted,
+                market.dividend_yield,
+            )
+        )
+    else:
+        target = np.asarray(_sens.bucket_vega, dtype=np.float64).ravel()
+        vega_raw = _PER_POINT * float(np.sum(target - np.ravel(hp.residual_buckets)))
+    scale = 100.0 / float(_ts.notional)
+    delta_pct = scale * (float(market.spot) / 100.0) * delta_raw
+    return scale * float(inst.price), delta_pct, scale * vega_raw
 
 
 def leg_quote(ts: TermSheet, model: str, sens: Sensitivities) -> LegQuote:
@@ -277,6 +358,7 @@ def _quote_note(quote: LegQuote, leg: ManualLeg) -> None:
 
 def _leg_card(
     leg: dict,
+    market: SyntheticMarket,
     strike_labels: list[str],
     maturity_options: list[int],
     maturity_labels: dict[int, str],
@@ -285,14 +367,14 @@ def _leg_card(
 ) -> ManualLeg:
     uid = leg["uid"]
     keys = {name: _widget(uid, name) for name in _WIDGETS}
-    # Seed the widgets once, and pull an expiry back inside a shorter note.
+    # Seed the widgets once, pull an expiry inside a shorter note, and exclude
+    # untradeable deep OTM strikes (half_spread >= mid).
     st.session_state.setdefault(
         keys["type"], _TYPES[0] if leg["is_call"] else _TYPES[1]
     )
     st.session_state.setdefault(
         keys["side"], _SIDES[0] if leg.get("buy", True) else _SIDES[1]
     )
-    st.session_state.setdefault(keys["strike"], leg["strike_idx"])
     st.session_state.setdefault(keys["quantity"], float(leg["quantity"]))
     if (
         st.session_state.get(keys["maturity"], leg["maturity_idx"])
@@ -300,6 +382,19 @@ def _leg_card(
     ):
         st.session_state[keys["maturity"]] = maturity_options[-1]
     st.session_state.setdefault(keys["maturity"], leg["maturity_idx"])
+
+    cur_is_call = st.session_state[keys["type"]] == "Call"
+    cur_mat = int(st.session_state[keys["maturity"]])
+    strike_options = tradeable_strike_indices(market, cur_is_call, cur_mat) or list(
+        range(len(strike_labels))
+    )
+    cur_strike = int(st.session_state.get(keys["strike"], leg["strike_idx"]))
+    if cur_strike not in strike_options:
+        st.session_state[keys["strike"]] = min(
+            strike_options, key=lambda j: abs(j - cur_strike)
+        )
+    st.session_state.setdefault(keys["strike"], cur_strike)
+
     label = _card_label(keys, strike_labels, maturity_labels, position_rank)
     with st.expander(label, expanded=bool(leg.get("open")), key=keys["card"]):
         c_type, c_side = st.columns(2, vertical_alignment="bottom")
@@ -313,9 +408,11 @@ def _leg_card(
         c_strike, c_mat = st.columns(2, vertical_alignment="bottom")
         strike_idx = c_strike.selectbox(
             "K (% spot)",
-            range(len(strike_labels)),
+            strike_options,
             format_func=strike_labels.__getitem__,
             key=keys["strike"],
+            help="Seules les cotations négociables (demi-fourchette < prix mid) "
+            "sont proposées.",
         )
         maturity_idx = c_mat.selectbox(
             "T (ans)",
@@ -344,20 +441,29 @@ def _leg_card(
             help="Retirer cette jambe.",
             width="stretch",
         )
+        is_call_sel = kind == "Call"
+        mat_sel = int(maturity_idx)
+        strike_sel = _nearest_tradeable(market, is_call_sel, int(strike_idx), mat_sel)
+        if strike_sel != int(strike_idx):
+            panel_note(
+                f"Cotation K = {strike_labels[int(strike_idx)]}{NNBSP}% non "
+                "négociable (bid ≤ 0), ajustée sur "
+                f"K = {strike_labels[strike_sel]}{NNBSP}%."
+            )
         buy = side == _SIDES[0]
         out = ManualLeg(
-            kind == "Call",
-            int(strike_idx),
-            int(maturity_idx),
+            is_call_sel,
+            strike_sel,
+            mat_sel,
             (1.0 if buy else -1.0) * float(quantity),
         )
         if quote is not None:
             _quote_note(quote, out)
     leg.update(
-        is_call=kind == "Call",
+        is_call=is_call_sel,
         buy=buy,
-        strike_idx=int(strike_idx),
-        maturity_idx=int(maturity_idx),
+        strike_idx=strike_sel,
+        maturity_idx=mat_sel,
         quantity=float(quantity),
     )
     return out
@@ -496,6 +602,7 @@ def leg_builder(
         out = tuple(
             _leg_card(
                 leg,
+                market,
                 strike_labels,
                 maturity_options,
                 maturity_labels,
@@ -507,8 +614,8 @@ def leg_builder(
         if out and quote is not None:
             panel_note(
                 "Delta et vega de chaque jambe pour le desk (quantité signée × valeur "
-                "unitaire), dans le modèle de la mesure. Prix unitaire au mid, en\u202f% "
-                "du nominal."
+                "unitaire). Prix unitaire au mid en\u202f% du nominal. Sous GBM, prix, "
+                "delta et vega utilisent la même vol implicite cotée."
             )
         if not out:
             panel_note("Aucune jambe\u202f: ajoutez un call, un put ou une stratégie.")

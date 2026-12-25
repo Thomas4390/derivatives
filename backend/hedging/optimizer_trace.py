@@ -38,6 +38,7 @@ from backend.hedging.optimizer import (
     HedgeInstrument,
     _bucket_weights,
     _check_common,
+    _prune_support,
     _solve_split,
     _top_indices,
 )
@@ -212,21 +213,24 @@ def trace_match_buckets(
             )
         )
 
-    for x in cold_bvls_path(basis(usable), u, ridge, g[usable]):
+    basis_all = basis(usable)
+    g_u = g[usable]
+    for x in cold_bvls_path(basis_all, u, ridge, g_u):
         add("bvls", usable, x)
-    # Pruning, exactly as match_buckets.
-    x = _solve_split(basis(usable), u, ridge, g[usable])
-    keep = usable[_top_indices(x, max_instruments)]
-    if keep.size == 0:
-        add("prune", np.zeros(0, dtype=int), np.zeros(0))
-    elif keep.size < usable.size:
-        x = _solve_split(basis(keep), u, ridge, g[keep])
-        add("prune", keep, x)
-        keep2 = keep[_top_indices(x, max_instruments)]
-        if keep2.size == 0:
-            add("prune", np.zeros(0, dtype=int), np.zeros(0))
-        elif keep2.size < keep.size:
-            x = _solve_split(basis(keep2), u, ridge, g[keep2])
-            add("prune", keep2, x)
+    # Pruning, delegating to optimizer._prune_support for exact parity with match_buckets.
+    x_full = _solve_split(basis_all, u, ridge, g_u)
+    active_full = _top_indices(x_full, usable.size)
+    if active_full.size > max_instruments or active_full.size == 0:
+        keep_u, x_pruned = _prune_support(
+            basis_all,
+            u,
+            ridge,
+            g_u,
+            half[usable] / col[usable],
+            max_instruments,
+            x_full,
+        )
+        keep = usable[keep_u]
+        add("prune", keep, x_pruned)
     logger.debug("trace_match_buckets: %d frames", len(steps))
     return tuple(steps)

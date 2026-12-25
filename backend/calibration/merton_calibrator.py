@@ -48,7 +48,7 @@ from backend.calibration.optimizers import (
 )
 from backend.calibration.pricing_loop import price_surface
 from backend.calibration.uncertainty import (
-    least_squares_covariance,
+    delta_method_least_squares_covariance,
     summary_table,
 )
 from backend.calibration.utils import (
@@ -60,6 +60,7 @@ from backend.calibration.utils import (
 from backend.engines.aad.calibration.fft import (
     JaxFFTGrids,
     price_call_strikes_jax,
+    price_put_strikes_jax,
 )
 from backend.engines.aad.calibration.merton_cf import merton_cf_jax
 from backend.engines.fft_engine import FFTEngine
@@ -177,10 +178,18 @@ def _build_residual_fn(
 
         return price_call_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
 
+    def price_puts(params: tuple, strikes_T: jnp.ndarray, tau: float) -> jnp.ndarray:
+        sigma, lam, alpha_j, sigma_j = params
+
+        def cf(u):
+            return merton_cf_jax(u, sigma, lam, alpha_j, sigma_j, tau, rate, q)
+
+        return price_put_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
+
     def penalty_fn(params: tuple) -> jnp.ndarray:
         sigma, _lam, _alpha_j, _sigma_j = params
-        # Tikhonov regularization on sigma: sqrt(reg) * (sigma - prior)
-        # (absorbs into the LM RSS as reg * (sigma - prior)^2)
+        # Optional Tikhonov regularization on sigma: sqrt(reg) * (sigma - prior)
+        # (absorbs into the LM RSS as reg * (sigma - prior)^2; 0.0 by default)
         return jnp.sqrt(reg_weight) * (sigma - sigma_prior)
 
     return build_cf_residual_fn(
@@ -188,6 +197,7 @@ def _build_residual_fn(
         objective,
         theta_to_params=theta_to_params,
         price_calls=price_calls,
+        price_puts=price_puts,
         penalty_fn=penalty_fn,
     )
 
@@ -221,7 +231,7 @@ class MertonCalibrator(BaseCalibrator):
     def __init__(
         self,
         n_restarts: int = 5,
-        reg_weight: float = 10.0,
+        reg_weight: float = 0.0,
         sigma_prior: float | None = None,
         max_nfev: int = 200,
         ftol: float = 1e-10,
@@ -256,16 +266,22 @@ class MertonCalibrator(BaseCalibrator):
         self.optimizer: OptimizerStrategy = optimizer or LMJaxStrategy(
             ftol=ftol, xtol=xtol, gtol=gtol
         )
-        # JAX-compatibility fallback (iv_mse → vega_weighted approximation)
-        self.objective: ObjectiveStrategy = self._resolve_objective(
+        # Store strategy privately so BaseCalibrator.objective(params, md)
+        # remains callable; expose read-only .objective_strategy.
+        self._obj_strategy: ObjectiveStrategy = self._resolve_objective(
             objective or PriceMSEObjective()
         )
-        self.objective_type = self.objective.name
+        self.objective_type = self._obj_strategy.name
         self.log_iterations = bool(log_iterations)
         self.iteration_callback = iteration_callback
 
         self._grids = fft_grids or JaxFFTGrids.build()
         self._engine = FFTEngine()
+
+    @property
+    def objective_strategy(self) -> ObjectiveStrategy:
+        """Resolved :class:`ObjectiveStrategy` driving residuals and loss."""
+        return self._obj_strategy
 
     def default_bounds(self) -> list[tuple[float, float]]:
         return [(float(lo), float(hi)) for lo, hi in self._bounds]
@@ -287,7 +303,7 @@ class MertonCalibrator(BaseCalibrator):
             self._grids,
             prior,
             self.reg_weight,
-            self.objective,
+            self._obj_strategy,
             self._bounds,
         )
         theta = _params_to_theta(np.asarray(params, dtype=float), self._bounds)
@@ -306,7 +322,7 @@ class MertonCalibrator(BaseCalibrator):
             self._grids,
             prior,
             self.reg_weight,
-            self.objective,
+            self._obj_strategy,
             self._bounds,
         )
 
@@ -437,7 +453,7 @@ class MertonCalibrator(BaseCalibrator):
             else float("nan")
         )
 
-        objective_loss = self.objective.compute_loss(model_prices, market_data)
+        objective_loss = self._obj_strategy.compute_loss(model_prices, market_data)
         diagnostics = {
             "rss_best": best["rss"],
             "n_restarts": self.n_restarts,
@@ -446,7 +462,7 @@ class MertonCalibrator(BaseCalibrator):
             "atm_iv": atm_iv,
             "sigma_prior": prior,
             "reg_weight": self.reg_weight,
-            "objective_name": self.objective.name,
+            "objective_name": self._obj_strategy.name,
             "objective_loss": float(objective_loss),
         }
         if self.log_iterations:
@@ -454,13 +470,12 @@ class MertonCalibrator(BaseCalibrator):
 
         if self.compute_uncertainty:
             try:
-                # Strip the regularization row (last) from the Jacobian
+                # Strip the regularization row (last) from the Jacobian and map
+                # unconstrained covariance to natural space via the Delta method.
                 J_u = np.asarray(best["jac"])[: compiled.n_quote_residuals, :]
                 r_q = np.asarray(best["fun"])[: compiled.n_quote_residuals]
                 dpdu = _chain_rule_jacobian(best["theta"], self._bounds)
-                J_constrained = J_u * dpdu[np.newaxis, :]
-
-                unc = least_squares_covariance(J_constrained, r_q)
+                unc = delta_method_least_squares_covariance(J_u, r_q, dpdu)
                 diagnostics["uncertainty"] = summary_table(
                     list(MERTON_PARAM_NAMES),
                     np.array([sigma, lam, alpha_j, sigma_j]),

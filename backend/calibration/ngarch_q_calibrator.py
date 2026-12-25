@@ -49,6 +49,7 @@ from backend.calibration.optimizers import (
 from backend.calibration.pricing_loop import price_surface_mc
 from backend.calibration.stationarity import (
     DEFAULT_STATIONARITY_WEIGHT,
+    STATIONARITY_STRICT_FACTOR,
     StationarityMode,
     garch_capped_alpha,
     garch_q_persistence,
@@ -186,15 +187,27 @@ class GARCHRiskNeutralCalibrator(BaseCalibrator):
     # ------------------------------------------------------------------ #
 
     def _effective_params(self, x: np.ndarray) -> np.ndarray:
-        """Natural params clamped to the box; HARD mode caps the variant's knob."""
+        """Natural params clamped to the box; HARD mode guarantees persistence < 1."""
         p = np.clip(np.asarray(x, dtype=float), self._lo, self._hi)
         if self.stationarity_mode is StationarityMode.HARD:
+            # First enforce alpha + beta < 1 (necessary for all three variants:
+            # garch: beta+alpha<1, ngarch: beta+alpha*(1+gamma^2)<1,
+            # gjr: beta+alpha+gamma/2<1). If beta leaves no headroom above
+            # alpha_lo, pull beta back just inside the stationary interior.
+            if p[1] + p[2] >= STATIONARITY_STRICT_FACTOR:
+                alpha_cap = garch_capped_alpha(p[2], float(self._hi[1]))
+                if alpha_cap < self._lo[1]:
+                    p[1] = float(self._lo[1])
+                    p[2] = min(
+                        p[2], max(float(self._lo[2]), STATIONARITY_STRICT_FACTOR - p[1])
+                    )
+                else:
+                    p[1] = min(p[1], alpha_cap)
             if self.garch_type == "ngarch":
-                p[3] = min(p[3], ngarch_capped_gamma(p[1], p[2], float(self._hi[3])))
+                g_cap = ngarch_capped_gamma(p[1], p[2], float(self._hi[3]))
+                p[3] = float(np.clip(p[3], max(float(self._lo[3]), -g_cap), g_cap))
             elif self.garch_type == "gjr_garch":
                 p[3] = min(p[3], gjr_capped_gamma(p[1], p[2], float(self._hi[3])))
-            else:  # garch — symmetric, no gamma; cap alpha instead
-                p[1] = min(p[1], garch_capped_alpha(p[2], float(self._hi[1])))
         return p
 
     def _stationarity_penalty(self, x: np.ndarray) -> float:

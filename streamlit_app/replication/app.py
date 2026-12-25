@@ -41,6 +41,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import streamlit as st
 
 from backend.utils.logging import get_logger
+from streamlit_app.common.plotly_fullscreen_fix import inject_plotly_fullscreen_fix
 from streamlit_app.i18n import (
     activate_translation,
     language_selector,
@@ -49,11 +50,16 @@ from streamlit_app.i18n import (
 from streamlit_app.i18n.catalog_replication import REPLICATION_FR_TO_EN
 from streamlit_app.replication.components.product_guide import render_product_guide
 from streamlit_app.replication.components.sidebar import (
+    OPEN_STAGE_KEY,
+    RENDERING_STAGE_KEY,
     TAB_KEY,
     brand,
+    install_webgl_guard,
+    should_defer_webgl,
     show_only,
+    webgl_defer_context,
 )
-from streamlit_app.replication.components.stepper import render_stepper
+from streamlit_app.replication.components.stepper import stepper_html
 from streamlit_app.replication.components.viewpoint import (
     render_banner,
     render_intro,
@@ -77,8 +83,10 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 inject_styles()
+inject_plotly_fullscreen_fix()
 lang = language_selector()
 activate_translation(REPLICATION_FR_TO_EN, source_lang="fr")
+install_webgl_guard()
 
 engine = prewarm()
 state = get_state()
@@ -89,12 +97,31 @@ render_compact_header(
     "par des vanilles, puis rejouer le book couvert.",
     badge="Outil pédagogique",
 )
-# Filled after the tabs ran, so it shows the statuses they just stored.
+# Render the stepper and viewpoint controls immediately in place so reruns
+# never collapse the header block and cause a vertical layout jump. The
+# stepper and product guide refresh in place after the tabs update state.
+initial_stepper_html = stepper_html(state)
 stepper_slot = st.empty()
+stepper_slot.markdown(initial_stepper_html, unsafe_allow_html=True)
+
+toggle_col, banner_col = st.columns([2, 3], vertical_alignment="center")
+with toggle_col:
+    render_toggle()
+with banner_col:
+    render_banner()
+render_intro()
+
+initial_ts = state.get("structure")
+guide_slot = st.empty()
+if initial_ts is not None:
+    with guide_slot.container():
+        render_product_guide(initial_ts)
 
 # The tabs draw their configuration panels into the sidebar, in stage order,
 # and the sidebar shows the panel of the open tab only. Every tab still runs on
 # each rerun (no ``.open`` guard): the stage chain and the stepper need it.
+# WebGL 3D charts in hidden tabs are deferred so Chromium never exhausts its
+# active WebGL context cap.
 brand()
 en_tab_labels = tuple(REPLICATION_FR_TO_EN.translate(lbl) for lbl in TAB_LABELS)
 label_to_stage = {
@@ -110,25 +137,32 @@ if open_label in label_to_stage:
         st.session_state[TAB_KEY] = mapped_label
 tabs = st.tabs(list(TAB_LABELS), key=TAB_KEY, on_change="rerun")
 open_label = st.session_state.get(TAB_KEY) or current_labels[0]
-show_only(label_to_stage.get(open_label, STAGES[0]))
+open_stage = label_to_stage.get(open_label, STAGES[0])
+st.session_state[OPEN_STAGE_KEY] = open_stage
+show_only(open_stage)
 
-for tab, module, label in zip(tabs, TAB_MODULES, TAB_LABELS, strict=True):
-    with tab:
-        try:
-            module.render(state)
-        except Exception as exc:
-            logger.exception("tab %s failed", label)
-            st.error(f"L’onglet « {label} » a rencontré une erreur.")
-            st.exception(exc)
+try:
+    for tab, module, label, stage in zip(
+        tabs, TAB_MODULES, TAB_LABELS, STAGES, strict=True
+    ):
+        st.session_state[RENDERING_STAGE_KEY] = stage
+        with tab, webgl_defer_context(should_defer_webgl(stage, open_stage)):
+            try:
+                module.render(state)
+            except Exception as exc:
+                logger.exception("tab %s failed", label)
+                st.error(f"L’onglet « {label} » a rencontré une erreur.")
+                st.exception(exc)
+finally:
+    st.session_state[RENDERING_STAGE_KEY] = None
 
-with stepper_slot.container():
-    render_stepper(state)
-    toggle_col, banner_col = st.columns([2, 3], vertical_alignment="center")
-    with toggle_col:
-        render_toggle()
-    with banner_col:
-        render_banner()
-    render_intro()
-    render_product_guide(state.get("structure"))
+final_stepper_html = stepper_html(state)
+if final_stepper_html != initial_stepper_html:
+    stepper_slot.markdown(final_stepper_html, unsafe_allow_html=True)
+
+final_ts = state.get("structure")
+if final_ts != initial_ts:
+    with guide_slot.container():
+        render_product_guide(final_ts)
 
 st.markdown(footer_html(engine), unsafe_allow_html=True)

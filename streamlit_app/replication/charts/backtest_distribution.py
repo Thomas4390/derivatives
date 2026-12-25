@@ -27,6 +27,8 @@ from backend.hedging.backtest import BacktestResult
 from streamlit_app.replication.charts import viz
 from streamlit_app.replication.charts.backtest import (
     HIST_LOG_FLOOR,
+    _risk_marker_positions,
+    _scale,
     books_example,
     histogram_title,
 )
@@ -169,13 +171,13 @@ def distribution_and_books_figure(
     result: BacktestResult, books: ThreeBooks, model: str
 ) -> go.Figure:
     """Two-panel figure: log P&L distribution (left) + 3-book risk bars (right)."""
+    s_books = _scale(books.notional)
+    s_res = _scale(result.notional)
     callable_note = bool(np.any(books.called))
     hist_books = BOOKS if callable_note else ("unhedged", "held")
-    arrays = [np.asarray(books.pnl[b], dtype=np.float64) for b in hist_books]
+    arrays = [s_books * np.asarray(books.pnl[b], dtype=np.float64) for b in hist_books]
     edges = _shared_bins(arrays)
-    right_title = (
-        "Synthèse des 3 books" if callable_note else "Synthèse des 2 books"
-    )
+    right_title = "Synthèse des 3 books" if callable_note else "Synthèse des 2 books"
 
     fig = make_subplots(
         rows=1,
@@ -197,25 +199,31 @@ def distribution_and_books_figure(
 
     pnl = np.asarray(result.pnl, dtype=np.float64)
     if pnl.size > 0 and 0.99 in result.var and 0.99 in result.cvar:
-        var = float(result.var[0.99])
-        cvar = float(result.cvar[0.99])
-        x_lo, x_hi = float(edges[0]), float(edges[-1])
-        x_span = max(x_hi - x_lo, 1e-6)
-        mean_left = (float(result.mean) - x_lo) / x_span > 0.78
-        cvar_left = (-cvar - x_lo) / x_span >= 0.28
-        _risk_marker(
-            fig, float(result.mean), f"Moy. {fr_num(result.mean, 2)}", 0.99, mean_left
+        mean_val = s_res * float(result.mean)
+        var = s_res * float(result.var[0.99])
+        cvar = s_res * float(result.cvar[0.99])
+        pos_mean, pos_var, pos_cvar = _risk_marker_positions(
+            mean_val, var, cvar, float(edges[0]), float(edges[-1])
         )
-        _risk_marker(fig, -var, f"VaR 99{NNBSP}% {fr_num(var, 1)}", 0.85, False)
         _risk_marker(
-            fig, -cvar, f"CVaR 99{NNBSP}% {fr_num(cvar, 1)}", 0.71, cvar_left
+            fig, pos_mean[0], f"Moy. {fr_num(mean_val, 2)}", pos_mean[1], pos_mean[2]
+        )
+        _risk_marker(
+            fig, pos_var[0], f"VaR 99{NNBSP}% {fr_num(var, 1)}", pos_var[1], pos_var[2]
+        )
+        _risk_marker(
+            fig,
+            pos_cvar[0],
+            f"CVaR 99{NNBSP}% {fr_num(cvar, 1)}",
+            pos_cvar[1],
+            pos_cvar[2],
         )
 
     measure_labels = [label for _, label in _MEASURES]
     min_bar = 0.0
     max_bar = 1.0
     for book in hist_books:
-        y = [float(books.stats.loc[book, col]) for col, _ in _MEASURES]
+        y = [s_books * float(books.stats.loc[book, col]) for col, _ in _MEASURES]
         min_bar = min(min_bar, *y)
         max_bar = max(max_bar, *y)
         fig.add_trace(
@@ -311,23 +319,31 @@ def distribution_and_books_figure(
     return fig
 
 
-def distribution_and_books_example(
-    result: BacktestResult, books: ThreeBooks
-) -> str:
+def distribution_and_books_example(result: BacktestResult, books: ThreeBooks) -> str:
     """Worked reading tying the held 99 % VaR to unwound and unhedged books."""
     if result.pnl.size == 0:
         return "Aucune trajectoire disponible."
-    return books_example(books.stats, callable_note=bool(np.any(books.called)))
+    return books_example(
+        books.stats,
+        callable_note=bool(np.any(books.called)),
+        notional=books.notional,
+    )
 
 
 def distribution_and_books_table(books: ThreeBooks) -> pd.DataFrame:
-    """Three-book summary table in French columns."""
+    """Book summary table in French columns, hiding the duplicate unwound row on non-callable notes."""
+    s = _scale(books.notional)
+    active_books = BOOKS if bool(np.any(books.called)) else ("unhedged", "held")
     return pd.DataFrame(
         {
-            "Book": [BOOK_LABELS[b] for b in BOOKS],
-            "Moyenne": [float(books.stats.loc[b, "mean"]) for b in BOOKS],
-            "Écart type": [float(books.stats.loc[b, "std"]) for b in BOOKS],
-            f"VaR 99{NNBSP}%": [float(books.stats.loc[b, "var_99"]) for b in BOOKS],
-            f"CVaR 99{NNBSP}%": [float(books.stats.loc[b, "cvar_99"]) for b in BOOKS],
+            "Book": [BOOK_LABELS[b] for b in active_books],
+            "Moyenne": [s * float(books.stats.loc[b, "mean"]) for b in active_books],
+            "Écart type": [s * float(books.stats.loc[b, "std"]) for b in active_books],
+            f"VaR 99{NNBSP}%": [
+                s * float(books.stats.loc[b, "var_99"]) for b in active_books
+            ],
+            f"CVaR 99{NNBSP}%": [
+                s * float(books.stats.loc[b, "cvar_99"]) for b in active_books
+            ],
         }
     )

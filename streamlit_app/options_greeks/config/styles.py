@@ -20,10 +20,10 @@ COLORS = {
     "secondary": "#c9a227",
     "secondary_light": "#d4b84a",
     "secondary_dark": "#a68921",
-    # Accent - Teal (innovation, clarity)
-    "accent": "#0d9488",
+    # Accent - Teal (innovation, clarity — WCAG AA >= 4.5:1 with white text)
+    "accent": "#0f766e",
     "accent_light": "#14b8a6",
-    "accent_dark": "#0f766e",
+    "accent_dark": "#115e59",
     # Semantic colors
     "success": "#059669",
     "success_bg": "#d1fae5",
@@ -36,7 +36,7 @@ COLORS = {
     # Neutrals
     "text_primary": "#1e293b",
     "text_secondary": "#475569",
-    "text_muted": "#94a3b8",
+    "text_muted": "#475569",
     "border": "#e2e8f0",
     "border_light": "#f1f5f9",
     "background": "#ffffff",
@@ -93,8 +93,8 @@ CUSTOM_CSS = """
 
     .header-badge {
         display: inline-block;
-        background: rgba(255, 255, 255, 0.15);
-        color: #c9a227;
+        background: rgba(15, 23, 42, 0.35);
+        color: #fde68a;
         padding: 0.25rem 0.75rem;
         border-radius: 9999px;
         font-size: 0.75rem;
@@ -146,7 +146,7 @@ CUSTOM_CSS = """
     }
 
     .metric-card .value.unlimited {
-        background: linear-gradient(135deg, #059669, #0d9488);
+        background: linear-gradient(135deg, #047857, #0f766e);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
         background-clip: text;
@@ -161,7 +161,7 @@ CUSTOM_CSS = """
 
     .metric-card .subtext {
         font-size: 0.8rem;
-        color: #94a3b8;
+        color: #475569;
         margin-top: 0.25rem;
     }
 
@@ -328,43 +328,78 @@ CUSTOM_CSS = """
         gap: 0.25rem;
         background: #f1f5f9;
         padding: 0.35rem;
-        border-radius: 999px;
+        border-radius: 16px;
+        flex-wrap: wrap;
+        max-width: 100%;
     }
 
     .stTabs [role="tab"] {
         height: auto;
-        padding: 0.65rem 1.35rem;
+        padding: 0.55rem 1.05rem;
         border-radius: 999px;
         font-weight: 500;
-        font-size: 0.875rem;
-        color: #64748b;
+        font-size: 0.85rem;
+        color: #475569;
         background: transparent;
         transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
     }
 
     .stTabs [role="tab"][aria-selected="true"] {
-        background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%) !important;
+        background: linear-gradient(135deg, #0f766e 0%, #115e59 100%) !important;
         color: #ffffff !important;
-        box-shadow: 0 2px 8px rgba(13, 148, 136, 0.25);
+        box-shadow: 0 2px 8px rgba(15, 118, 110, 0.25);
     }
 
-    /* React Aria draws the active underline inside the tab: push it down
-       by the tab-list padding so it sits on the bar's bottom edge, as the
-       BaseWeb tab-highlight did. */
+    /* Pill background already highlights the active tab; hide React Aria's
+       bottom selection indicator so it does not protrude below the pill. */
     .stTabs [role="tab"] .react-aria-SelectionIndicator {
-        bottom: -0.35rem;
+        display: none !important;
     }
 
-    /* ========== Sidebar Styling ========== */
+    /* WCAG AA contrast override (>= 5.4:1) for the shared i18n language selector */
+    .st-key-app_language [role="radiogroup"] > div[data-selected="true"] {
+        background: #0f766e !important;
+    }
+
+    .st-key-app_language label[data-testid="stRadioOption"][data-focus-visible="true"] {
+        outline-color: #0f766e !important;
+    }
+
+    /* ========== Sidebar Styling (responsive & collapse-safe) ========== */
     section[data-testid="stSidebar"] {
         background: #f8fafc;
         border-right: 1px solid #e2e8f0;
-        min-width: 380px !important;
-        width: 380px !important;
+    }
+
+    @media (min-width: 768px) {
+        section[data-testid="stSidebar"][data-collapsed="false"],
+        section[data-testid="stSidebar"][aria-expanded="true"] {
+            min-width: 345px !important;
+            max-width: 440px !important;
+        }
+    }
+
+    @media (max-width: 767px) {
+        section[data-testid="stSidebar"][data-collapsed="false"],
+        section[data-testid="stSidebar"][aria-expanded="true"] {
+            width: min(320px, 85vw) !important;
+            min-width: 0 !important;
+            max-width: 85vw !important;
+        }
+    }
+
+    section[data-testid="stSidebar"][data-collapsed="true"],
+    section[data-testid="stSidebar"][aria-expanded="false"] {
+        width: 0 !important;
+        min-width: 0 !important;
+        max-width: 0 !important;
+        overflow: hidden !important;
     }
 
     section[data-testid="stSidebar"] > div:first-child {
-        width: 380px !important;
+        width: 100%;
+        max-width: 100%;
+        overflow-x: hidden;
     }
 
     section[data-testid="stSidebar"] .block-container {
@@ -380,13 +415,13 @@ CUSTOM_CSS = """
     section[data-testid="stSidebar"] .stNumberInput label,
     section[data-testid="stSidebar"] .stSelectbox label {
         font-size: 0.8rem;
-        color: #64748b;
+        color: #475569;
     }
 
     .sidebar-header {
         font-size: 0.7rem;
         font-weight: 700;
-        color: #94a3b8;
+        color: #475569;
         text-transform: uppercase;
         letter-spacing: 0.1em;
         margin: 1.5rem 0 0.75rem 0;
@@ -457,33 +492,33 @@ CUSTOM_CSS = """
         font-weight: 500 !important;
     }
 
-    /* Apply Strategy button - Green style */
+    /* Apply Strategy button - WCAG AA green/teal gradient */
     section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
-        background: linear-gradient(135deg, #059669 0%, #0d9488 100%) !important;
+        background: linear-gradient(135deg, #047857 0%, #0f766e 100%) !important;
         color: #ffffff !important;
         border: none !important;
-        box-shadow: 0 2px 8px rgba(5, 150, 105, 0.25) !important;
+        box-shadow: 0 2px 8px rgba(4, 120, 87, 0.25) !important;
     }
 
     section[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover {
-        background: linear-gradient(135deg, #047857 0%, #0f766e 100%) !important;
-        box-shadow: 0 4px 12px rgba(5, 150, 105, 0.35) !important;
+        background: linear-gradient(135deg, #065f46 0%, #115e59 100%) !important;
+        box-shadow: 0 4px 12px rgba(4, 120, 87, 0.35) !important;
     }
 
     /* Clear button - Light with red on hover */
     section[data-testid="stSidebar"] .stButton > button[kind="secondary"] {
         background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
-        color: #64748b !important;
+        color: #475569 !important;
         border: 1px solid #e2e8f0 !important;
     }
 
     section[data-testid="stSidebar"] .stButton > button[kind="secondary"]:hover {
         background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%) !important;
-        color: #dc2626 !important;
+        color: #b91c1c !important;
         border-color: #fecaca !important;
     }
 
-    /* Strategy dropdown styling */
+    /* Strategy dropdown styling (Streamlit 1.67 React Aria combobox/listbox) */
     section[data-testid="stSidebar"] .stSelectbox > div > div {
         background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
         border: 1px solid #e2e8f0 !important;
@@ -503,14 +538,14 @@ CUSTOM_CSS = """
         box-shadow: 0 0 0 3px rgba(26, 54, 93, 0.1) !important;
     }
 
-    section[data-testid="stSidebar"] .stSelectbox [data-baseweb="select"] > div {
+    section[data-testid="stSidebar"] .stSelectbox [role="combobox"] {
         font-size: 0.9rem !important;
         font-weight: 500 !important;
         color: #1e293b !important;
     }
 
-    /* Dropdown menu items */
-    [data-baseweb="popover"] [role="listbox"] {
+    /* Dropdown menu items (React Aria listbox/option) */
+    [role="listbox"] {
         background: #ffffff !important;
         border-radius: 10px !important;
         box-shadow: 0 10px 40px rgba(0, 0, 0, 0.15) !important;
@@ -518,18 +553,18 @@ CUSTOM_CSS = """
         padding: 0.5rem !important;
     }
 
-    [data-baseweb="popover"] [role="option"] {
+    [role="listbox"] [role="option"] {
         border-radius: 6px !important;
         padding: 0.5rem 0.75rem !important;
         font-size: 0.85rem !important;
         margin: 0.125rem 0 !important;
     }
 
-    [data-baseweb="popover"] [role="option"]:hover {
+    [role="listbox"] [role="option"]:hover {
         background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%) !important;
     }
 
-    [data-baseweb="popover"] [role="option"][aria-selected="true"] {
+    [role="listbox"] [role="option"][aria-selected="true"] {
         background: linear-gradient(135deg, #1a365d 0%, #2c5282 100%) !important;
         color: #ffffff !important;
     }
@@ -596,7 +631,7 @@ CUSTOM_CSS = """
         padding: 2rem 0;
         margin-top: 3rem;
         border-top: 1px solid #e2e8f0;
-        color: #94a3b8;
+        color: #475569;
         font-size: 0.85rem;
     }
 
@@ -681,7 +716,7 @@ CUSTOM_CSS = """
         background: #e2e8f0;
     }
 
-    .stRadio > div > label[data-checked="true"] {
+    .stRadio [role="radiogroup"] > div[data-selected="true"] {
         background: #1a365d;
         color: white;
     }
@@ -689,7 +724,7 @@ CUSTOM_CSS = """
     /* ========== Tooltip/Help Text ========== */
     .help-text {
         font-size: 0.75rem;
-        color: #94a3b8;
+        color: #475569;
         font-style: italic;
         margin-top: 0.25rem;
     }

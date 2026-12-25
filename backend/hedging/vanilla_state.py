@@ -118,7 +118,13 @@ def _bs(
 
 
 def _merton(
-    model: MertonModel, S: np.ndarray, K: float, tau: float, r: float, q: float, is_call: bool
+    model: MertonModel,
+    S: np.ndarray,
+    K: float,
+    tau: float,
+    r: float,
+    q: float,
+    is_call: bool,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Merton (1976) series: Poisson mixture of Black-Scholes prices."""
     k = math.exp(model.alpha_j + 0.5 * model.sigma_j**2) - 1.0
@@ -126,7 +132,11 @@ def _merton(
     n_max = int(poisson.isf(REPRICE_MERTON_TAIL, lam_t)) + 1 if lam_t > 0.0 else 0
     price, delta, vega = (np.zeros_like(S) for _ in range(3))
     for n in range(n_max + 1):
-        w = math.exp(-lam_t + n * math.log(lam_t) - math.lgamma(n + 1)) if lam_t > 0 else 1.0
+        w = (
+            math.exp(-lam_t + n * math.log(lam_t) - math.lgamma(n + 1))
+            if lam_t > 0
+            else 1.0
+        )
         sig_n = math.sqrt(model.sigma**2 + n * model.sigma_j**2 / tau)
         r_n = r - model.lam * k + n * math.log1p(k) / tau
         p, d, v = _bs(S, K, tau, r_n, q, sig_n, is_call)
@@ -165,7 +175,9 @@ def _hn_cd(
     al, be, ga, om = model.alpha, model.beta, model.gamma, model.omega
     for _ in range(n_steps):
         denom = 1.0 - 2.0 * al * b
-        b_new = phi * (ga - 0.5) - 0.5 * ga * ga + be * b + 0.5 * (phi - ga) ** 2 / denom
+        b_new = (
+            phi * (ga - 0.5) - 0.5 * ga * ga + be * b + 0.5 * (phi - ga) ** 2 / denom
+        )
         a = a + phi * r_step + om * b - 0.5 * np.log(denom)
         b = b_new
     return a, b
@@ -235,7 +247,9 @@ def _cos_put_block(
     chi, psi = _chi_psi(k, a, w, lo, np.maximum(hi, lo))
     v = 2.0 / w * (psi - chi)
     v[:, 0] *= 0.5
-    terms = np.exp(c[None, :] + d[None, :] * state[:, None] + 1j * u[None, :] * (x - a)[:, None])
+    terms = np.exp(
+        c[None, :] + d[None, :] * state[:, None] + 1j * u[None, :] * (x - a)[:, None]
+    )
     scale = disc * K
     price = scale * np.sum(np.real(terms) * v, axis=1)
     d_x = scale * np.sum(np.real(1j * u[None, :] * terms) * v, axis=1)
@@ -279,7 +293,11 @@ def _cos_put(
 
 def _cos_model_spec(model: _AffineModel) -> tuple[int, np.ndarray, int]:
     if isinstance(model, HestonModel):
-        return 0, _f64([model.v0, model.kappa, model.theta, model.alpha, model.rho]), 252
+        return (
+            0,
+            _f64([model.v0, model.kappa, model.theta, model.alpha, model.rho]),
+            252,
+        )
     if isinstance(model, BatesModel):
         return (
             1,
@@ -316,12 +334,19 @@ def _cos_values(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     scale = _state_scale(model)
     put, delta, d_state = _cos_put(model, S, scale * var, tau, K, r, q)
+    # Enforce strict no-arbitrage bounds before put-call parity so deep OTM
+    # truncation noise cannot yield negative call/put prices while parity holds.
+    df_q = math.exp(-q * tau)
+    df_r = math.exp(-r * tau)
+    disc_s = S * df_q
+    disc_k = K * df_r
+    put = np.clip(put, np.maximum(disc_k - disc_s, 0.0), disc_k)
     # dV/d sqrt(var) = dV/dstate * dstate/dvar * 2 sqrt(var)
     vega = d_state * scale * 2.0 * np.sqrt(var)
     if not is_call:
         return put, delta, vega
-    df_q = math.exp(-q * tau)
-    return put + S * df_q - K * math.exp(-r * tau), delta + df_q, vega
+    call = np.clip(put + disc_s - disc_k, np.maximum(disc_s - disc_k, 0.0), disc_s)
+    return call, delta + df_q, vega
 
 
 # --- public API ----------------------------------------------------------------------
@@ -406,6 +431,12 @@ def vanilla_values(
                 REPRICE_COS_N,
                 spy,
             )
+            disc_s = S[active] * np.exp(-q * taus[active])
+            disc_k = K * np.exp(-r * taus[active])
+            if is_call:
+                p_act = np.clip(p_act, np.maximum(disc_s - disc_k, 0.0), disc_s)
+            else:
+                p_act = np.clip(p_act, np.maximum(disc_k - disc_s, 0.0), disc_k)
             price[active] = p_act
             delta[active] = d_act
             vega[active] = v_act

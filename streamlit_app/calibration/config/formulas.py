@@ -88,12 +88,11 @@ r_t &= \sigma_t\,z_t,\quad z_t \sim \mathcal{N}(0,1) \\
 # variable), not a model parameter — see the module docstring.
 
 SURFACE_LOSS_LATEX = r"""
-\mathcal{L}(\theta) = \frac{1}{N}\sum_{i,j} w_{ij}\,\bigl(\mathrm{IV}^{\text{model}}_{ij}(\theta)
-- \mathrm{IV}^{\text{mkt}}_{ij}\bigr)^2 + \lambda_{\text{pen}}\,\mathrm{pen}(\theta)
+\mathcal{L}(\theta) = \frac{1}{2}\sum_{i=1}^{N} r_i(\theta)^2 + \lambda_{\text{pen}}\,\mathrm{pen}(\theta)
 """
 
 GARCH_LOSS_LATEX = r"""
--2\,\log L(\theta) = \sum_{t=1}^{N}\bigl[\,\log(2\pi) + \log\sigma_t^2(\theta) + \frac{r_t^2}{\sigma_t^2(\theta)}\bigr]
+-\log L(\theta) = \frac{1}{2}\sum_{t=1}^{N}\bigl[\,\log(2\pi) + \log\sigma_t^2(\theta) + \frac{r_t^2}{\sigma_t^2(\theta)}\bigr]
 """
 
 # ── Penalty terms (model-specific) ──────────────────────────────────────
@@ -110,7 +109,7 @@ TIKHONOV_PENALTY_LATEX = (
 # for Duan NGARCH-Q, β + α for symmetric GARCH-Q, β + α + γ/2 for GJR-Q) —
 # kept in ``STATIONARITY_PERSISTENCE_LATEX`` below.
 STATIONARITY_PENALTY_LATEX = (
-    r"\mathrm{pen}(\theta) = \bigl(\max\bigl(0,\,\rho(\theta) - (1 - \epsilon)\bigr)\bigr)^2"
+    r"\mathrm{pen}(\theta) = \bigl(\max\bigl(0,\,\rho(\theta) - 1\bigr)\bigr)^2"
 )
 
 STATIONARITY_PERSISTENCE_LATEX: dict[str, str] = {
@@ -213,10 +212,10 @@ PARAM_CHEATSHEET: dict[str, list[tuple[str, str, str, str]]] = {
         ("γ", "risk-neutral leverage", "[0, 1000]",
          "asymmetry shift on the shock; large O(100) because it scales √h"),
         ("h₀", "initial variance (per period)", "[1e-7, 1e-2]",
-         "seed for the recursion — square is the short-dated front-month variance"),
+         "seed for the recursion — initial per-period variance (√(252·h₀) = annualised short-dated vol)"),
     ],
     "ngarch_q": [
-        ("ω", "variance intercept (per period)", "[1e-9, 1e-4]",
+        ("ω", "variance intercept (per period)", "[1e-6, 1e-3]",
          "long-run per-period variance ≈ ω / (1 − β − α(1+γ²))"),
         ("α", "ARCH coefficient", "[1e-6, 0.2]",
          "weight of the centred squared shock (z − γ)²"),
@@ -228,7 +227,7 @@ PARAM_CHEATSHEET: dict[str, list[tuple[str, str, str, str]]] = {
          "seed for the recursion — short-dated front-month variance"),
     ],
     "garch_q": [
-        ("ω", "variance intercept (per period)", "[1e-9, 1e-4]",
+        ("ω", "variance intercept (per period)", "[1e-6, 1e-3]",
          "long-run per-period variance ≈ ω / (1 − β − α)"),
         ("α", "ARCH coefficient", "[1e-6, 0.2]",
          "weight of the squared shock z²"),
@@ -238,7 +237,7 @@ PARAM_CHEATSHEET: dict[str, list[tuple[str, str, str, str]]] = {
          "no leverage → smile stays symmetric (no equity skew)"),
     ],
     "gjr_q": [
-        ("ω", "variance intercept (per period)", "[1e-9, 1e-4]",
+        ("ω", "variance intercept (per period)", "[1e-6, 1e-3]",
          "long-run per-period variance ≈ ω / (1 − β − α − γ/2)"),
         ("α", "ARCH coefficient (symmetric)", "[1e-6, 0.2]",
          "weight of the squared shock z² on every observation"),

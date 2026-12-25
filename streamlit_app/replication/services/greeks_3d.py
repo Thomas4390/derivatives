@@ -341,7 +341,9 @@ def spot_axis_for(
     step = float(step_pct)
     if ts.kind == "capital_protected":
         lo = 50.0
-        hi_target = max(150.0, 100.0 * float(ts.cap) + 20.0) if ts.cap is not None else 160.0
+        hi_target = (
+            max(150.0, 100.0 * float(ts.cap) + 20.0) if ts.cap is not None else 160.0
+        )
     elif ts.kind == "phoenix":
         lo = min(50.0, max(30.0, 100.0 * float(ts.ki_barrier) - 15.0))
         hi_target = max(130.0, 100.0 * float(ts.autocall_trigger) + 20.0)
@@ -457,9 +459,14 @@ def greeks_3d_surface(
     T = float(eff_ts.maturity)
     model = calibrated_model(model_name, market, T=T)
     km_name, _ = kernel_model(model)
+    cont_intact = (
+        eff_ts.kind != "capital_protected"
+        and eff_ts.barrier_monitoring == "continuous"
+        and not scenario.ki_hit0
+    )
     spy = (
         PRICING_STEPS_PER_YEAR
-        if km_name in _DAILY_FAMILIES
+        if (km_name in _DAILY_FAMILIES or cont_intact)
         else GREEKS_3D_STEPS_PER_YEAR
     )
     n_steps = max(1, round(spy * T))
@@ -474,9 +481,7 @@ def greeks_3d_surface(
         else np.asarray(spots_pct, dtype=np.float64)
     )
     dvol_disp = (
-        vol_shock_axis()
-        if dvol_pts is None
-        else np.asarray(dvol_pts, dtype=np.float64)
+        vol_shock_axis() if dvol_pts is None else np.asarray(dvol_pts, dtype=np.float64)
     )
     if spots_disp.size < 2 or dvol_disp.size < 2:
         raise ValueError("spots_pct and dvol_pts must contain at least two points")
@@ -510,7 +515,8 @@ def greeks_3d_surface(
         [[dvol_disp[0] - dv_pts], dvol_disp, [dvol_disp[-1] + dv_pts]]
     )
     params_rows = [
-        kernel_model(vol_shifted(model, float(dv) / 100.0))[1] for dv in dvol_eval_pts
+        kernel_model(vol_shifted(model, float(dv) / 100.0, ref_maturity=T))[1]
+        for dv in dvol_eval_pts
     ]
     params_grid = np.ascontiguousarray(np.vstack(params_rows), dtype=np.float64)
 
@@ -565,7 +571,11 @@ def greeks_3d_surface(
     v_int = v_pct[:, 1:-1, 2:-2]
     v_mid = v_pct[:, 1:-1, :]
     n_spot = spots_disp.size
-    eval_valid = spots_eval_pct > ki_pct + 1e-9 if mask_ki else np.ones(spots_eval_pct.size, dtype=bool)
+    eval_valid = (
+        spots_eval_pct > ki_pct + 1e-9
+        if mask_ki
+        else np.ones(spots_eval_pct.size, dtype=bool)
+    )
 
     # Central Delta with step dx_pct; at the first intact point above a
     # continuous KI barrier, use the interior probe strictly > KI (3-point
@@ -601,7 +611,9 @@ def greeks_3d_surface(
                 w1 = h2 / (h1 * (h2 - h1))
                 w2 = -h1 / (h2 * (h2 - h1))
                 delta[:, :, j] = (
-                    w0 * v_mid[:, :, i] + w1 * v_mid[:, :, i + 1] + w2 * v_mid[:, :, i + 2]
+                    w0 * v_mid[:, :, i]
+                    + w1 * v_mid[:, :, i + 1]
+                    + w2 * v_mid[:, :, i + 2]
                 )
             elif h1 > 1e-12:
                 delta[:, :, j] = (v_mid[:, :, i + 1] - v_mid[:, :, i]) / h1
@@ -625,7 +637,11 @@ def greeks_3d_surface(
             a, b = h_l[j], h_r[j]
             gamma[:, :, j] = (
                 2.0
-                * (a * v_mid[:, :, i + 2] - (a + b) * v_mid[:, :, i] + b * v_mid[:, :, i - 2])
+                * (
+                    a * v_mid[:, :, i + 2]
+                    - (a + b) * v_mid[:, :, i]
+                    + b * v_mid[:, :, i - 2]
+                )
                 / (a * b * (a + b))
             )
         elif (
@@ -637,7 +653,11 @@ def greeks_3d_surface(
             b = spots_eval_pct[i + 1] - spots_eval_pct[i]
             gamma[:, :, j] = (
                 2.0
-                * (a * v_mid[:, :, i + 1] - (a + b) * v_mid[:, :, i] + b * v_mid[:, :, i - 1])
+                * (
+                    a * v_mid[:, :, i + 1]
+                    - (a + b) * v_mid[:, :, i]
+                    + b * v_mid[:, :, i - 1]
+                )
                 / (a * b * (a + b))
             )
         elif j == probe_disp_j and v_probe is not None and probe_pct is not None:
@@ -654,7 +674,11 @@ def greeks_3d_surface(
             if a > 1e-12 and b > 1e-12:
                 gamma[:, :, j] = (
                     2.0
-                    * (a * v_mid[:, :, i + 2] - (a + b) * v_mid[:, :, i + 1] + b * v_mid[:, :, i])
+                    * (
+                        a * v_mid[:, :, i + 2]
+                        - (a + b) * v_mid[:, :, i + 1]
+                        + b * v_mid[:, :, i]
+                    )
                     / (a * b * (a + b))
                 )
             else:

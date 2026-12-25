@@ -126,15 +126,24 @@ class BreakevenResult:
 # =============================================================================
 
 
+def _all_vanilla(positions: list[PortfolioPosition]) -> bool:
+    """Return True iff every position wraps a plain VanillaOption."""
+    from backend.instruments.options import VanillaOption
+
+    return all(type(pos.instrument) is VanillaOption for pos in positions)
+
+
 def calculate_portfolio_pnl_at_expiry(
     spot: float,
     positions: list[PortfolioPosition],
     stock: StockPosition | None = None,
+    multiplier: float = 100.0,
 ) -> float:
     """
     Calculate portfolio P&L at expiration for a given spot price.
 
-    Uses Numba-optimized function for single spot evaluation.
+    Applies ``multiplier`` (default 100 shares per option contract, matching
+    ``OptionsPortfolio``) to option legs while keeping stock P&L per-share.
 
     Parameters
     ----------
@@ -144,6 +153,8 @@ def calculate_portfolio_pnl_at_expiry(
         List of option positions (new architecture)
     stock : StockPosition, optional
         Stock position if any
+    multiplier : float
+        Contract multiplier applied to option legs (default 100.0)
 
     Returns
     -------
@@ -152,6 +163,12 @@ def calculate_portfolio_pnl_at_expiry(
     """
     if len(positions) == 0 and stock is None:
         return 0.0
+
+    if not _all_vanilla(positions):
+        total = sum(float(pos.payoff_at_expiry(spot)) for pos in positions) * multiplier
+        if stock is not None:
+            total += float(stock.pnl(spot))
+        return float(total)
 
     # Convert to arrays for Numba
     strikes, option_types, position_types, quantities, premiums = positions_to_arrays(
@@ -173,7 +190,7 @@ def calculate_portfolio_pnl_at_expiry(
         premiums,
         stock_quantity=stock_qty,
         stock_entry_price=stock_entry,
-        multiplier=1.0,  # No multiplier at position level
+        multiplier=multiplier,
     )
 
     return float(pnl_arr[0])
@@ -205,11 +222,13 @@ class BreakevenCalculator:
         spot_min: float = 0.1,
         spot_max: float = 1000.0,
         precision: int = 10000,
+        multiplier: float = 100.0,
     ) -> None:
         """Initialize breakeven calculator."""
         self._spot_min = spot_min
         self._spot_max = spot_max
         self._precision = precision
+        self._multiplier = float(multiplier)
 
     def calculate(
         self,
@@ -217,6 +236,7 @@ class BreakevenCalculator:
         stock: StockPosition | None = None,
         spot_min: float | None = None,
         spot_max: float | None = None,
+        multiplier: float | None = None,
     ) -> BreakevenResult:
         """
         Find all breakeven points for a portfolio.
@@ -231,6 +251,8 @@ class BreakevenCalculator:
             Override minimum spot price
         spot_max : float, optional
             Override maximum spot price
+        multiplier : float, optional
+            Contract multiplier applied to option legs (defaults to ``self._multiplier``)
 
         Returns
         -------
@@ -239,14 +261,15 @@ class BreakevenCalculator:
         """
         min_spot = spot_min if spot_min is not None else self._spot_min
         max_spot = spot_max if spot_max is not None else self._spot_max
+        mult = self._multiplier if multiplier is None else float(multiplier)
 
         # Generate price grid
         spot_range = np.linspace(min_spot, max_spot, self._precision)
 
         # Vectorized P&L calculation
-        pnl_values = self._calculate_pnl_array(spot_range, positions, stock)
+        pnl_values = self._calculate_pnl_array(spot_range, positions, stock, mult)
 
-        # Find breakeven points (where P&L changes sign)
+        # Find breakeven points (where P&L crosses zero, including exact grid nodes)
         breakeven_points = self._find_sign_changes(spot_range, pnl_values)
 
         # Find max profit and max loss
@@ -260,7 +283,7 @@ class BreakevenCalculator:
 
         # Identify profit and loss zones
         profit_zones, loss_zones = self._identify_zones(
-            breakeven_points, pnl_values[0], positions, stock, min_spot, max_spot
+            breakeven_points, pnl_values[0], positions, stock, min_spot, max_spot, mult
         )
 
         return BreakevenResult(
@@ -278,6 +301,7 @@ class BreakevenCalculator:
         portfolio: OptionsPortfolio,
         spot_min: float | None = None,
         spot_max: float | None = None,
+        multiplier: float | None = None,
     ) -> BreakevenResult:
         """
         Find breakeven points directly from an OptionsPortfolio.
@@ -290,17 +314,21 @@ class BreakevenCalculator:
             Override minimum spot price
         spot_max : float, optional
             Override maximum spot price
+        multiplier : float, optional
+            Override contract multiplier (defaults to ``portfolio.multiplier``)
 
         Returns
         -------
         BreakevenResult
             Complete breakeven analysis
         """
+        mult = portfolio.multiplier if multiplier is None else float(multiplier)
         return self.calculate(
             positions=portfolio.positions,
             stock=portfolio.stock,
             spot_min=spot_min,
             spot_max=spot_max,
+            multiplier=mult,
         )
 
     def _calculate_pnl_array(
@@ -308,6 +336,7 @@ class BreakevenCalculator:
         spot_range: np.ndarray,
         positions: list[PortfolioPosition],
         stock: StockPosition | None,
+        multiplier: float | None = None,
     ) -> np.ndarray:
         """
         Calculate P&L for entire spot array using Numba-optimized function.
@@ -316,6 +345,17 @@ class BreakevenCalculator:
         """
         if len(positions) == 0 and stock is None:
             return np.zeros_like(spot_range)
+
+        mult = self._multiplier if multiplier is None else float(multiplier)
+        spot_f64 = np.asarray(spot_range, dtype=np.float64)
+        if not _all_vanilla(positions):
+            total = np.zeros_like(spot_f64)
+            for pos in positions:
+                total += np.asarray(pos.payoff_at_expiry(spot_f64), dtype=np.float64)
+            total *= mult
+            if stock is not None:
+                total += np.asarray(stock.pnl(spot_f64), dtype=np.float64)
+            return total
 
         # Convert positions to arrays for Numba
         strikes, option_types, position_types, quantities, premiums = (
@@ -328,7 +368,7 @@ class BreakevenCalculator:
 
         # Use Numba-optimized payoff curve
         return _compute_payoff_curve_numba(
-            spot_range.astype(np.float64),
+            spot_f64,
             strikes,
             option_types,
             position_types,
@@ -336,7 +376,7 @@ class BreakevenCalculator:
             premiums,
             stock_quantity=stock_qty,
             stock_entry_price=stock_entry,
-            multiplier=1.0,  # No multiplier at position level
+            multiplier=mult,
         )
 
     def _find_sign_changes(
@@ -347,7 +387,7 @@ class BreakevenCalculator:
         """
         Find breakeven points using Numba-optimized function.
 
-        Uses linear interpolation at sign changes for precision.
+        Uses linear interpolation at sign changes and exact zero-node detection.
         """
         # Use Numba-optimized breakeven finder
         breakevens = _find_breakeven_points_numba(pnl_values, spot_range)
@@ -361,8 +401,10 @@ class BreakevenCalculator:
         stock: StockPosition | None,
         spot_min: float,
         spot_max: float,
+        multiplier: float | None = None,
     ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
         """Identify profit and loss zones based on breakeven points."""
+        mult = self._multiplier if multiplier is None else float(multiplier)
         profit_zones = []
         loss_zones = []
 
@@ -390,7 +432,7 @@ class BreakevenCalculator:
 
                 # Calculate P&L at test point
                 test_pnl = calculate_portfolio_pnl_at_expiry(
-                    test_spot, positions, stock
+                    test_spot, positions, stock, multiplier=mult
                 )
 
                 if test_pnl >= 0:
@@ -416,6 +458,7 @@ def find_breakevens(
     spot_min: float = 0.1,
     spot_max: float = 1000.0,
     precision: int = 10000,
+    multiplier: float = 100.0,
 ) -> BreakevenResult:
     """
     Convenience function to find breakeven points.
@@ -432,6 +475,8 @@ def find_breakevens(
         Maximum spot price to search
     precision : int
         Number of grid points for search
+    multiplier : float
+        Contract multiplier applied to option legs (default 100.0)
 
     Returns
     -------
@@ -442,6 +487,7 @@ def find_breakevens(
         spot_min=spot_min,
         spot_max=spot_max,
         precision=precision,
+        multiplier=multiplier,
     )
     return calculator.calculate(positions, stock)
 
@@ -451,6 +497,7 @@ def find_breakevens_from_portfolio(
     spot_min: float = 0.1,
     spot_max: float = 1000.0,
     precision: int = 10000,
+    multiplier: float | None = None,
 ) -> BreakevenResult:
     """
     Convenience function to find breakeven points from a portfolio.
@@ -465,18 +512,24 @@ def find_breakevens_from_portfolio(
         Maximum spot price to search
     precision : int
         Number of grid points for search
+    multiplier : float, optional
+        Override contract multiplier (defaults to ``portfolio.multiplier``)
 
     Returns
     -------
     BreakevenResult
         Complete breakeven analysis
     """
+    mult = portfolio.multiplier if multiplier is None else float(multiplier)
     calculator = BreakevenCalculator(
         spot_min=spot_min,
         spot_max=spot_max,
         precision=precision,
+        multiplier=mult,
     )
-    return calculator.calculate_from_portfolio(portfolio, spot_min, spot_max)
+    return calculator.calculate_from_portfolio(
+        portfolio, spot_min, spot_max, multiplier=mult
+    )
 
 
 # =============================================================================

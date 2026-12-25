@@ -392,8 +392,9 @@ def get_initial_volatility(model: str, params: dict[str, Any]) -> float:
     """Representative initial volatility for a model.
 
     The 7 registered models delegate to the registry-backed
-    :mod:`services.model_adapter`; the dynamic custom-model heuristic (first
-    vol-like parameter, √ when the value looks like a variance) is preserved here.
+    :mod:`services.model_adapter`; custom models distinguish variance
+    parameters (``v0``, ``*variance*``, etc. -> ``sqrt(val)``) from volatility
+    parameters (``sigma``, ``sigma0``, ``vol`` -> ``val``) explicitly by name.
     """
     from services.custom_model_service import get_custom_model_class, is_custom_model
 
@@ -402,9 +403,14 @@ def get_initial_volatility(model: str, params: dict[str, Any]) -> float:
         if cls is not None:
             for s in cls.PARAMETER_SPECS:
                 name = s["name"].lower()
-                if "sigma" in name or "vol" in name or "v0" in name:
-                    val = params.get(s["name"], s["default"])
-                    return val if val < 1.0 else np.sqrt(val)
+                if name in ("v0", "v_0", "initial_variance", "var0") or "variance" in name:
+                    val = float(params.get(s["name"], s["default"]))
+                    return float(np.sqrt(max(val, 0.0)))
+            for s in cls.PARAMETER_SPECS:
+                name = s["name"].lower()
+                if "sigma" in name or "vol" in name:
+                    val = float(params.get(s["name"], s["default"]))
+                    return max(val, 0.0)
         return 0.20
     return model_adapter.initial_volatility(model, params)
 

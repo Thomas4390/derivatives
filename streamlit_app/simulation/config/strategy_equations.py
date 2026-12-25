@@ -618,17 +618,18 @@ def _lookback_fixed_call() -> dict:
                 "latex": r"\text{Payoff} = \max\!\left(\max_{0 \leq t \leq T} S_t - K,\; 0\right)",
             },
             {
-                "label": "Analytical Price (b = r − q, M = max so far)",
+                "label": "Analytical Price (b = r − q, M = max(S_max, K))",
                 "latex": (
-                    r"V = M\,e^{-rT}\,N(b_1) - K\,e^{-rT}\,N(b_2)"
+                    r"V = (S_{\max} - K)^+\,e^{-rT} + S\,e^{-qT}\,N(d_1) - M\,e^{-rT}\,N(d_2)"
                     r" + S\,e^{-rT}\,\frac{\sigma^2}{2b}"
-                    r"\left[\left(\frac{S}{M}\right)^{-2b/\sigma^2}\!N(-b_3) - e^{bT}\,N(-b_1')\right]"
+                    r"\left[-\left(\frac{S}{M}\right)^{-2b/\sigma^2}\!N\!\left(d_1 - \frac{2b}{\sigma}\sqrt{T}\right) + e^{bT}\,N(d_1)\right]"
                 ),
             },
             {
                 "label": "Key Terms",
                 "latex": (
-                    r"b_1 = \frac{\ln(M/S) - (b - \sigma^2/2)\,T}{\sigma\sqrt{T}}, \qquad "
+                    r"d_1 = \frac{\ln(S/M) + (b + \sigma^2/2)\,T}{\sigma\sqrt{T}}, \qquad "
+                    r"d_2 = d_1 - \sigma\sqrt{T}, \qquad "
                     r"M = \max\!\left(S_{\max},\, K\right)"
                 ),
             },
@@ -650,7 +651,7 @@ def _chooser() -> dict:
             },
             {
                 "label": "Closed-Form Price (at t = 0)",
-                "latex": r"V_0 = C(S,\,K,\,T) + P\!\left(S,\; K\,e^{-(r-q)(T - t_c)},\; t_c\right)",
+                "latex": r"V_0 = C(S,\,K,\,T) + e^{-q(T - t_c)}\,P\!\left(S,\; K\,e^{-(r-q)(T - t_c)},\; t_c\right)",
             },
             {
                 "label": "Intuition",
@@ -757,6 +758,177 @@ def _gap_call() -> dict:
     }
 
 
+# ── Haug Advanced Exotic Families ──────────────────────────────────────
+
+
+def _powered_call() -> dict:
+    return {
+        "name": "Powered Call (Esser)",
+        "description": "Payoff is the n-th power of the standard call payoff — Esser (2003).",
+        "equations": [
+            {
+                "label": "Payoff at Maturity",
+                "latex": r"\text{Payoff} = \max(S_T - K,\; 0)^{\,n}",
+            },
+            {
+                "label": "Binomial Expansion (integer n)",
+                "latex": (
+                    r"V = e^{-rT} \sum_{j=0}^{n} \binom{n}{j} (-K)^{n-j}\, "
+                    r"\mathbb{E}^{\mathbb{Q}}\!\left[S_T^{\,j}\,\mathbf{1}_{\{S_T > K\}}\right]"
+                ),
+            },
+        ],
+    }
+
+
+def _capped_power_call() -> dict:
+    return {
+        "name": "Capped Power Call (Esser)",
+        "description": "Power option with payoff capped at a ceiling C — Esser (2003).",
+        "equations": [
+            {
+                "label": "Payoff at Maturity",
+                "latex": r"\text{Payoff} = \min\!\Bigl(\max(S_T^{\,n} - K,\; 0),\; C\Bigr)",
+            },
+            {
+                "label": "Replication via Power Spread",
+                "latex": r"V = V_{\text{power}}(K,\,n) - V_{\text{power}}(K + C,\,n)",
+            },
+        ],
+    }
+
+
+def _log_contract() -> dict:
+    return {
+        "name": "Log Contract (Neuberger)",
+        "description": "Linear payoff in log-price ln(S_T / K) used for variance replication — Neuberger (1994).",
+        "equations": [
+            {
+                "label": "Payoff at Maturity",
+                "latex": r"\text{Payoff} = \ln\!\left(\frac{S_T}{K}\right)",
+            },
+            {
+                "label": "Analytical Price",
+                "latex": r"V = e^{-rT}\left[\ln\!\left(\frac{S_0}{K}\right) + \left(r - q - \frac{\sigma^2}{2}\right)T\right]",
+            },
+        ],
+    }
+
+
+def _log_option() -> dict:
+    return {
+        "name": "Log Option (Wilmott)",
+        "description": "Option on the log-return max(ln(S_T / K), 0) — Wilmott (2000).",
+        "equations": [
+            {
+                "label": "Payoff at Maturity",
+                "latex": r"\text{Payoff} = \max\!\left(\ln\!\frac{S_T}{K},\; 0\right)",
+            },
+            {
+                "label": "Analytical Price",
+                "latex": (
+                    r"V = e^{-rT}\left[\left(\ln\frac{S_0}{K} + \left(r - q - \frac{\sigma^2}{2}\right)T\right) N(d_2)"
+                    r" + \sigma\sqrt{T}\,n(d_2)\right]"
+                ),
+            },
+        ],
+    }
+
+
+def _supershare() -> dict:
+    return {
+        "name": "Supershare",
+        "description": "Pays S_T / K_L if S_T lies inside the corridor [K_L, K_U] — Hakansson (1976).",
+        "equations": [
+            {
+                "label": "Payoff at Maturity",
+                "latex": r"\text{Payoff} = \frac{S_T}{K_L}\,\mathbf{1}_{\{K_L \leq S_T < K_U\}}",
+            },
+            {
+                "label": "Analytical Price",
+                "latex": r"V = \frac{S_0\,e^{-qT}}{K_L}\Bigl[N\bigl(d_1(K_L)\bigr) - N\bigl(d_1(K_U)\bigr)\Bigr]",
+            },
+        ],
+    }
+
+
+def _double_barrier_call() -> dict:
+    return {
+        "name": "Double Barrier Call (Ikeda-Kunitomo)",
+        "description": "Call active only if the underlying stays within [L, U] — Ikeda & Kunitomo (1992).",
+        "equations": [
+            {
+                "label": "Payoff (Knock-Out)",
+                "latex": (
+                    r"\text{Payoff} = \max(S_T - K,\; 0) \cdot "
+                    r"\mathbf{1}_{\{\forall t \in [0,T]:\; L < S_t < U\}}"
+                ),
+            },
+            {
+                "label": "In-Out Parity",
+                "latex": r"V_{\text{KI}} + V_{\text{KO}} = V_{\text{vanilla}}(S_0, K, T)",
+            },
+        ],
+    }
+
+
+def _discrete_barrier_call() -> dict:
+    return {
+        "name": "Discrete Barrier Call (BGK)",
+        "description": "Barrier checked at m equally spaced monitoring dates — Broadie, Glasserman & Kou (1997).",
+        "equations": [
+            {
+                "label": "Payoff (Up-and-Out)",
+                "latex": (
+                    r"\text{Payoff} = \max(S_T - K,\; 0) \cdot "
+                    r"\mathbf{1}_{\{\max_{k=0,\dots,m} S_{t_k} < H\}}"
+                ),
+            },
+            {
+                "label": "BGK Continuity Correction",
+                "latex": r"H_{\text{adj}} = H \exp\!\left(\pm\,\beta\,\sigma\sqrt{\Delta t}\right), \qquad \beta = -\frac{\zeta(1/2)}{\sqrt{2\pi}} \approx 0.5826",
+            },
+        ],
+    }
+
+
+def _partial_barrier_call() -> dict:
+    return {
+        "name": "Partial-Time Barrier Call (Heynen-Kat)",
+        "description": "Barrier monitored over a sub-interval [0, t₁] or [t₁, T] — Heynen & Kat (1994).",
+        "equations": [
+            {
+                "label": "Early Window [0, t₁] Knock-Out",
+                "latex": (
+                    r"\text{Payoff} = \max(S_T - K,\; 0) \cdot "
+                    r"\mathbf{1}_{\{\max_{0 \leq t \leq t_1} S_t < H\}}"
+                ),
+            },
+            {
+                "label": "Closed-Form Structure",
+                "latex": r"V = \text{Bivariate-Normal}\!\left(M_2(a, b;\, \rho)\right), \qquad \rho = \sqrt{\frac{t_1}{T}}",
+            },
+        ],
+    }
+
+
+def _binary_barrier_call() -> dict:
+    return {
+        "name": "Binary Barrier",
+        "description": "Cash-or-nothing or asset-or-nothing digital payoff gated by a barrier touch — Reiner & Rubinstein (1991).",
+        "equations": [
+            {
+                "label": "Payoff (Cash-or-Nothing Hit)",
+                "latex": r"\text{Payoff} = Q \cdot \mathbf{1}_{\{\text{barrier condition}\}} \cdot \mathbf{1}_{\{\text{expiry gate}\}}",
+            },
+            {
+                "label": "Closed-Form Structure",
+                "latex": r"V = Q\,e^{-rT}\bigl[N(\pm x) + (H/S_0)^{2\lambda}\,N(\pm y)\bigr]",
+            },
+        ],
+    }
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # PUBLIC API
 # ═══════════════════════════════════════════════════════════════════════
@@ -802,6 +974,16 @@ _STRATEGY_EQUATIONS = {
     "asset_or_nothing_put": _asset_or_nothing_put,
     "power_call": _power_call,
     "gap_call": _gap_call,
+    # Haug Advanced Exotic Families
+    "powered_call": _powered_call,
+    "capped_power_call": _capped_power_call,
+    "log_contract": _log_contract,
+    "log_option": _log_option,
+    "supershare": _supershare,
+    "double_barrier_call": _double_barrier_call,
+    "discrete_barrier_call": _discrete_barrier_call,
+    "partial_barrier_call": _partial_barrier_call,
+    "binary_barrier_call": _binary_barrier_call,
 }
 
 

@@ -65,11 +65,18 @@ _FRAME_MS = 250
 _LABEL_GAP = 0.075  # minimum gap of two head labels, share of the y range
 # (name, attribute, colour, dash) of the bottom panel, in drawing order
 _SERIES: tuple[tuple[str, str, str, str], ...] = (
-    ("Note", "note_value", viz.INK, "solid"),
+    ("Note (MTM t)", "note_value", viz.INK, "solid"),
     ("Non couvert", "pnl_unhedged", viz.color_for("non couvert"), "solid"),
     ("Statique", "pnl_static", viz.color_for("couvert"), "solid"),
     ("Statique + delta", "pnl_dynamic", viz.color_for("couvert"), "dash"),
 )
+
+
+def _scale(res: Replay) -> float:
+    """Factor converting currency units of ``res`` to % of notional."""
+    return 100.0 / float(res.notional) if float(res.notional) > 0.0 else 1.0
+
+
 _LEVELS: tuple[tuple[str, str], ...] = (
     ("ki", "Barrière KI"),
     ("coupon", "Seuil de coupon"),
@@ -163,22 +170,23 @@ def replay_reading(res: Replay) -> str:
             "ouvertes, le P&L du desk dépend désormais du marché seul. Le book "
             "rebalancé les revend au rappel, son P&L se fige."
         )
-    final = _pct(float(res.note_value[-1]))
+    s = _scale(res)
+    final = _pct(s * float(res.note_value[-1]))
     if res.ki_time is not None:
         if res.barrier_monitoring == "maturity":
             return (
                 f"Barrière KI européenne franchie à l’échéance ({_years(res.ki_time)})"
                 f"{NNBSP}: le sous-jacent finit sous la barrière, la note verse {final} "
                 "du nominal. Sans couverture, le desk vendeur encaisse cette baisse "
-                f"({_spct(res.pnl_unhedged[-1])} à la fin), le book rebalancé finit à "
-                f"{_spct(res.pnl_dynamic[-1])}."
+                f"({_spct(s * res.pnl_unhedged[-1])} à la fin), le book rebalancé finit à "
+                f"{_spct(s * res.pnl_dynamic[-1])}."
             )
         return (
             f"Barrière KI touchée à {_years(res.ki_time)}{NNBSP}: l’investisseur porte "
             f"désormais la baisse du sous-jacent, la note verse {final} du nominal à "
             f"l’échéance. Sans couverture, le desk vendeur encaisse cette baisse "
-            f"({_spct(res.pnl_unhedged[-1])} à la fin), le book rebalancé finit à "
-            f"{_spct(res.pnl_dynamic[-1])}."
+            f"({_spct(s * res.pnl_unhedged[-1])} à la fin), le book rebalancé finit à "
+            f"{_spct(s * res.pnl_dynamic[-1])}."
         )
     return (
         f"Jusqu’à l’échéance{NNBSP}: la note verse {final} du nominal à "
@@ -189,14 +197,15 @@ def replay_reading(res: Replay) -> str:
 
 def replay_example(res: Replay) -> str:
     """One telling point of the path, with its numbers (``plot_chart`` example)."""
+    s = _scale(res)
     if res.called:
         i = _frame_at(res, res.stop_time)
         spot = 100.0 * float(res.spot[i]) / res.fixing
         return (
             f"À {_years(res.stop_time)}, le spot vaut {_pct(spot, 0)} et franchit le "
             f"seuil de rappel{NNBSP}: la note est remboursée, le P&L du desk statique "
-            f"vaut alors {_spct(res.pnl_static[i])}, celui du book rebalancé "
-            f"{_spct(res.pnl_dynamic[i])}."
+            f"vaut alors {_spct(s * res.pnl_static[i])}, celui du book rebalancé "
+            f"{_spct(s * res.pnl_dynamic[i])}."
         )
     if res.ki_time is not None:
         k = _ki_index(res)
@@ -207,39 +216,40 @@ def replay_example(res: Replay) -> str:
             return (
                 f"À l’échéance ({_years(res.ki_time)}), le spot finit à {_pct(spot)}, "
                 f"sous la barrière KI européenne de {_pct(ki, 0)}{NNBSP}: la note vaut "
-                f"alors {_pct(res.note_value[i])} du nominal, le P&L du desk non couvert "
-                f"{_spct(res.pnl_unhedged[i])}, le statique {_spct(res.pnl_static[i])}, "
-                f"le rebalancé {_spct(res.pnl_dynamic[i])}."
+                f"alors {_pct(s * res.note_value[i])} du nominal, le P&L du desk non couvert "
+                f"{_spct(s * res.pnl_unhedged[i])}, le statique {_spct(s * res.pnl_static[i])}, "
+                f"le rebalancé {_spct(s * res.pnl_dynamic[i])}."
             )
         return (
             f"À {_years(res.ki_time)}, le spot touche {_pct(spot)}, sous la "
             f"barrière KI de {_pct(ki, 0)}{NNBSP}: la note vaut alors "
-            f"{_pct(res.note_value[i])} du nominal, le P&L du desk non couvert "
-            f"{_spct(res.pnl_unhedged[i])}, le statique {_spct(res.pnl_static[i])}, "
-            f"le rebalancé {_spct(res.pnl_dynamic[i])}."
+            f"{_pct(s * res.note_value[i])} du nominal, le P&L du desk non couvert "
+            f"{_spct(s * res.pnl_unhedged[i])}, le statique {_spct(s * res.pnl_static[i])}, "
+            f"le rebalancé {_spct(s * res.pnl_dynamic[i])}."
         )
     spot = 100.0 * float(res.spot[-1]) / res.fixing
     return (
         f"À l’échéance ({_years(res.stop_time)}), le spot vaut {_pct(spot, 0)}{NNBSP}: "
-        f"la note verse {_pct(res.note_value[-1])} du nominal, le P&L du desk "
-        f"statique vaut {_spct(res.pnl_static[-1])}, celui du book rebalancé "
-        f"{_spct(res.pnl_dynamic[-1])}."
+        f"la note verse {_pct(s * res.note_value[-1])} du nominal, le P&L du desk "
+        f"statique vaut {_spct(s * res.pnl_static[-1])}, celui du book rebalancé "
+        f"{_spct(s * res.pnl_dynamic[-1])}."
     )
 
 
 def replay_table(res: Replay) -> pd.DataFrame:
-    """One row per frame: time, spot, note value and delta, the three P&L."""
+    """One row per frame: time, spot, note value and delta, the three P&L (% nominal)."""
+    s = _scale(res)
     return pd.DataFrame(
         {
             "Temps (années)": res.times,
             "Spot": res.spot,
-            "Valeur de la note": res.note_value,
+            "Valeur de la note": s * res.note_value,
             "Delta de la note": res.note_delta,
-            "Vanilles": res.vanilla_value,
+            "Vanilles": s * res.vanilla_value,
             "Sous-jacent (delta)": res.underlying,
-            "P&L non couvert": res.pnl_unhedged,
-            "P&L statique": res.pnl_static,
-            "P&L statique + delta": res.pnl_dynamic,
+            "P&L non couvert": s * res.pnl_unhedged,
+            "P&L statique": s * res.pnl_static,
+            "P&L statique + delta": s * res.pnl_dynamic,
         }
     )
 
@@ -248,6 +258,7 @@ def _events(
     res: Replay,
 ) -> tuple[np.ndarray, np.ndarray, list[str], list[str], list[str]]:
     """Observation glyphs: ✓ coupon paid, ✗ missed, ★ call (others skipped)."""
+    s = _scale(res)
     xs, ys, text, colors, hover = [], [], [], [], []
     for e in res.events:
         if e.called:
@@ -255,13 +266,13 @@ def _events(
             if e.coupon_paid > 0.0:
                 what = (
                     f"Rappel{NNBSP}: nominal + coupon "
-                    f"{fr_num(e.coupon_paid, 2)}{NNBSP}pt"
+                    f"{fr_num(s * e.coupon_paid, 2)}{NNBSP}pt"
                 )
             else:
                 what = f"Rappel{NNBSP}: nominal remboursé"
         elif e.coupon_paid > 0.0:
             glyph, color = "✓", viz.STATUS["good"]
-            what = f"Coupon payé{NNBSP}: {fr_num(e.coupon_paid, 2)}{NNBSP}pt"
+            what = f"Coupon payé{NNBSP}: {fr_num(s * e.coupon_paid, 2)}{NNBSP}pt"
         elif e.coupon_missed:
             glyph, color = "✗", viz.STATUS["critical"]
             what = "Coupon manqué"
@@ -319,6 +330,62 @@ def _range(values: list[float], pad: float = 0.08) -> list[float]:
     return [lo - pad * span, hi + pad * span]
 
 
+def _best_level_position(
+    y: float,
+    y_range: list[float],
+    t_end: float,
+    path_t: np.ndarray,
+    path_s: np.ndarray,
+    ev_t: np.ndarray,
+    ev_y: np.ndarray,
+    taken: list[tuple[str, float]],
+) -> str:
+    """Choose the corner for a horizontal level label minimizing path/marker overlap."""
+    y_lo, y_hi = float(y_range[0]), float(y_range[1])
+    y_span = max(y_hi - y_lo, 1e-6)
+    box_h = 0.11 * y_span
+    t_span = max(t_end, 1e-6)
+    candidates = (
+        ("top right", 0.0),
+        ("bottom right", 0.1),
+        ("top left", 0.2),
+        ("bottom left", 0.3),
+    )
+    best_pos = "top right"
+    best_score = float("inf")
+    n_pts = max(path_s.size, 1)
+    for pos, tie in candidates:
+        is_top = pos.startswith("top")
+        is_right = pos.endswith("right")
+        x0, x1 = (0.64 * t_span, 1.03 * t_span) if is_right else (0.0, 0.39 * t_span)
+        y0, y1 = (y, y + box_h) if is_top else (y - box_h, y)
+        score = tie
+        if y1 > y_hi or y0 < y_lo:
+            score += 1000.0
+        in_path = (path_t >= x0) & (path_t <= x1) & (path_s >= y0) & (path_s <= y1)
+        score += 200.0 * float(np.sum(in_path)) / n_pts
+        if ev_t.size > 0:
+            in_ev = (
+                (ev_t >= x0 - 0.03 * t_span)
+                & (ev_t <= x1 + 0.03 * t_span)
+                & (ev_y >= y0 - 0.04 * y_span)
+                & (ev_y <= y1 + 0.04 * y_span)
+            )
+            score += 120.0 * float(np.sum(in_ev))
+        side = "right" if is_right else "left"
+        mid_y = 0.5 * (y0 + y1)
+        for prev_side, prev_mid in taken:
+            if prev_side == side and abs(mid_y - prev_mid) < 0.12 * y_span:
+                score += 250.0
+        if score < best_score:
+            best_score = score
+            best_pos = pos
+    side = "right" if best_pos.endswith("right") else "left"
+    mid_y = y + 0.5 * box_h if best_pos.startswith("top") else y - 0.5 * box_h
+    taken.append((side, mid_y))
+    return best_pos
+
+
 def replay_figure(res: Replay, ts: TermSheet | None = None) -> go.Figure:
     """Animated replay: spot against the levels, note value and desk P&L.
 
@@ -327,8 +394,10 @@ def replay_figure(res: Replay, ts: TermSheet | None = None) -> go.Figure:
     m = res.times.size
     if m == 0:
         raise ValueError("replay_figure needs at least one frame.")
+    sc = _scale(res)
     series = [
-        np.asarray(getattr(res, attr), dtype=np.float64) for _, attr, _, _ in _SERIES
+        sc * np.asarray(getattr(res, attr), dtype=np.float64)
+        for _, attr, _, _ in _SERIES
     ]
     names = [name for name, _, _, _ in _SERIES]
     ex, ey, etext, ecolor, ehover = _events(res)
@@ -410,8 +479,9 @@ def replay_figure(res: Replay, ts: TermSheet | None = None) -> go.Figure:
         row=1,
         col=1,
     )
-    # 3 to 6: note value and the three P&L, drawn up to the frame
-    for (name, _, color, dash), s in zip(_SERIES, series, strict=True):
+    # 3 to 6: note value (MTM at t) and the three desk P&L (PV at t = 0)
+    for (name, attr, color, dash), s in zip(_SERIES, series, strict=True):
+        unit = "% nominal (MTM t)" if attr == "note_value" else "% nominal (PV t = 0)"
         fig.add_trace(
             go.Scatter(
                 x=res.times[: k + 1],
@@ -420,7 +490,7 @@ def replay_figure(res: Replay, ts: TermSheet | None = None) -> go.Figure:
                 name=name,
                 line=viz.line_style(color, dash),
                 hovertemplate=viz.hovertemplate(
-                    "%{y:.2f}", "% nominal", context="t = %{x:.2f} an", name=name
+                    "%{y:.2f}", unit, context="t = %{x:.2f} an", name=name
                 ),
             ),
             row=2,
@@ -451,12 +521,23 @@ def replay_figure(res: Replay, ts: TermSheet | None = None) -> go.Figure:
         row=2,
         col=1,
     )
+    taken_levels: list[tuple[str, float]] = []
     for name, y in levels:
+        ann_pos = _best_level_position(
+            y,
+            y1,
+            t_end,
+            res.path_times,
+            res.path_spot,
+            ex,
+            ey_plot,
+            taken_levels,
+        )
         fig.add_hline(
             y=y,
             line={"color": viz.INK_SECONDARY, "width": 1, "dash": "dot"},
             annotation_text=f"{name} {fr_num(100.0 * y / res.fixing, 0)}{NNBSP}%",
-            annotation_position="top right",  # the spot starts at the left
+            annotation_position=ann_pos,
             annotation_font={"color": viz.INK_SECONDARY, "size": 11},
             annotation_bgcolor=viz.SURFACE,
             annotation_bordercolor=viz.GRID,
@@ -466,7 +547,12 @@ def replay_figure(res: Replay, ts: TermSheet | None = None) -> go.Figure:
             col=1,
         )
     ki_level = float(res.levels.get("ki", 0.0))
-    if monitoring == "maturity" and math.isfinite(ki_level) and ki_level > 0.0 and y1[0] < ki_level:
+    if (
+        monitoring == "maturity"
+        and math.isfinite(ki_level)
+        and ki_level > 0.0
+        and y1[0] < ki_level
+    ):
         red = viz.STATUS["critical"]
         cap_half = 0.012 * t_end
         fig.add_shape(
@@ -506,8 +592,9 @@ def replay_figure(res: Replay, ts: TermSheet | None = None) -> go.Figure:
 
     def subtitle(i: int) -> str:
         return (
-            f"À {_years(float(res.times[i]))}{NNBSP}: spot "
-            f"{fr_num(float(res.spot[i]), 1)}, note {_pct(series[0][i])} du nominal"
+            f"t = {_years(float(res.times[i]))} · spot "
+            f"{fr_num(float(res.spot[i]), 1)} · MTM {_pct(series[0][i])} "
+            "(P&L PV t = 0)"
         )
 
     fig.frames = [
@@ -580,7 +667,7 @@ def replay_figure(res: Replay, ts: TermSheet | None = None) -> go.Figure:
                             {
                                 **animate,
                                 "frame": {"duration": _FRAME_MS, "redraw": True},
-                                "fromcurrent": False,
+                                "fromcurrent": True,
                             },
                         ],
                         "args2": [
@@ -668,5 +755,10 @@ def replay_figure(res: Replay, ts: TermSheet | None = None) -> go.Figure:
         row=1,
         col=1,
     )
-    fig.update_yaxes(range=y2, title={"text": "% du nominal"}, row=2, col=1)
+    fig.update_yaxes(
+        range=y2,
+        title={"text": "% du nominal (MTM t / P&L PV t = 0)"},
+        row=2,
+        col=1,
+    )
     return fig

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -53,6 +54,11 @@ from streamlit_app.replication.components.format import (
     fr_trim,
     fr_years,
 )
+
+if TYPE_CHECKING:
+    from streamlit_app.replication.charts.hedge_stepwise_3d import (
+        stepwise_surface_figure,
+    )
 
 __all__ = [
     "STEPWISE_FORMATS",
@@ -161,6 +167,7 @@ def build_stepwise_trace(
     spot: float,
     *,
     preserve_order: bool = True,
+    notional: float = 100.0,
 ) -> tuple[HedgeStep, ...]:
     """Build step 0 (note alone) then one cumulative step per active option.
 
@@ -227,6 +234,7 @@ def build_stepwise_trace(
     cum_book = np.zeros_like(t_flat)
     cum_cost = 0.0
     prev_red = 0.0
+    cost_scale = 100.0 / float(notional)
     for step_idx, pos_idx in enumerate(order, start=1):
         inst = active_insts[pos_idx]
         q = float(active_qs[pos_idx])
@@ -235,7 +243,7 @@ def build_stepwise_trace(
         resid = t_flat - cum_book
         ratio = float(np.linalg.norm(resid)) / t_norm if t_norm > 0.0 else 0.0
         red = 1.0 - ratio if t_norm > 0.0 else 0.0
-        step_cost = float(inst.half_spread) * abs(q)
+        step_cost = cost_scale * float(inst.half_spread) * abs(q)
         cum_cost += step_cost
         steps.append(
             HedgeStep(
@@ -334,8 +342,15 @@ def _frame_subtitle(step: HedgeStep, total_positions: int, spot: float) -> str:
     return f"#{step.step}/{total_positions}{NNBSP}: {short} → rés. {res_pct}"
 
 
-def _profile_1d(buckets: np.ndarray, layout: str, n_horizon: int | None) -> np.ndarray:
-    arr = _PER_POINT * np.asarray(buckets, dtype=np.float64)
+def _profile_1d(
+    buckets: np.ndarray,
+    layout: str,
+    n_horizon: int | None,
+    *,
+    notional: float = 100.0,
+) -> np.ndarray:
+    scale = _PER_POINT * (100.0 / float(notional))
+    arr = scale * np.asarray(buckets, dtype=np.float64)
     if layout == "Heston" and arr.ndim == 2:
         return arr.sum(axis=0)
     flat = arr.ravel()
@@ -381,7 +396,7 @@ def _player_controls(
                         {
                             **animate,
                             "frame": {"duration": 900, "redraw": True},
-                            "fromcurrent": False,
+                            "fromcurrent": True,
                         },
                     ],
                     "args2": [
@@ -431,6 +446,7 @@ def stepwise_figure(
     sign: float = -1.0,
     sign_text: str = "signe du desk",
     show_challenge_target: bool = False,
+    notional: float = 100.0,
 ) -> go.Figure:
     """Two-panel animated chart: vega profile per added position + residual path.
 
@@ -468,21 +484,35 @@ def stepwise_figure(
         x_title = "Exposition"
         x_hover_ctx = "vega parallèle"
 
-    note_y = sign * _profile_1d(steps[0].residual_buckets, layout, n_horizon)
+    note_y = sign * _profile_1d(
+        steps[0].residual_buckets, layout, n_horizon, notional=notional
+    )
     if xs.size != note_y.size:
         n_common = min(xs.size, note_y.size)
         xs = xs[:n_common]
         note_y = note_y[:n_common]
     n_pts = xs.size
+    # Desk hedge legs keep their physical desk sign (+q * vega), matching leg_builder:
+    # - In desk view (sign = -1): note = -t, book = +q*A, residual = note + book = -t + q*A.
+    # - In investor view (sign = +1): note = +t, book = +q*A (replication), residual = note - book.
     added_ys = [
-        sign * _profile_1d(s.added_buckets, layout, n_horizon)[:n_pts] for s in steps
+        _profile_1d(s.added_buckets, layout, n_horizon, notional=notional)[:n_pts]
+        for s in steps
     ]
     book_ys = [
-        sign * _profile_1d(s.book_buckets, layout, n_horizon)[:n_pts] for s in steps
+        _profile_1d(s.book_buckets, layout, n_horizon, notional=notional)[:n_pts]
+        for s in steps
     ]
     resid_ys = [
-        sign * _profile_1d(s.residual_buckets, layout, n_horizon)[:n_pts] for s in steps
+        sign
+        * _profile_1d(s.residual_buckets, layout, n_horizon, notional=notional)[:n_pts]
+        for s in steps
     ]
+    profile_subtitle = (
+        "Profil de vega (résiduel = note + book)"
+        if sign < 0.0
+        else "Profil de vega (résiduel = note − book)"
+    )
 
     span = float(xs.max() - xs.min()) if xs.size > 1 else 1.0
     if layout == "GBM" and n_horizon:
@@ -510,7 +540,7 @@ def stepwise_figure(
         column_widths=[0.62, 0.38],
         horizontal_spacing=0.11,
         subplot_titles=(
-            "Profil de vega (résiduel = note − book)",
+            profile_subtitle,
             "Résiduel total par position ajoutée",
         ),
     )
@@ -776,7 +806,7 @@ def stepwise_figure(
     )
     for note in fig.layout.annotations:
         if note.text in (
-            "Profil de vega (résiduel = note − book)",
+            profile_subtitle,
             "Résiduel total par position ajoutée",
         ):
             note.font = {"color": viz.INK_SECONDARY, "size": 12}
@@ -790,6 +820,7 @@ def stepwise_heatmap_figure(
     maturity: float,
     *,
     sign: float = -1.0,
+    notional: float = 100.0,
 ) -> go.Figure:
     """Animated 2D K × T bucket heatmaps: before (note) vs. residual at step k."""
     if not steps:
@@ -800,14 +831,15 @@ def stepwise_heatmap_figure(
     n_pos = len(steps) - 1
     k_last = len(steps) - 1
 
-    before = _PER_POINT * sign * np.asarray(steps[0].residual_buckets, dtype=np.float64)
+    scale = _PER_POINT * (100.0 / float(notional))
+    before = scale * sign * np.asarray(steps[0].residual_buckets, dtype=np.float64)
     resids = [
-        _PER_POINT
+        scale
         * sign
         * np.asarray(s.residual_buckets, dtype=np.float64).reshape(before.shape)
         for s in steps
     ]
-    se_grid = _PER_POINT * np.asarray(se, dtype=np.float64).reshape(before.shape)
+    se_grid = scale * np.asarray(se, dtype=np.float64).reshape(before.shape)
     bound = (
         float(max(np.max(np.abs(before)), *(np.max(np.abs(r)) for r in resids))) or 1.0
     )
@@ -942,6 +974,12 @@ def stepwise_heatmap_figure(
     return fig
 
 
-from streamlit_app.replication.charts.hedge_stepwise_3d import (
-    stepwise_surface_figure,
-)
+def __getattr__(name: str) -> object:
+    """Lazy re-export of ``stepwise_surface_figure`` to avoid circular imports."""
+    if name == "stepwise_surface_figure":
+        from streamlit_app.replication.charts.hedge_stepwise_3d import (
+            stepwise_surface_figure,
+        )
+
+        return stepwise_surface_figure
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -32,6 +32,7 @@ and serve the NLL and custom-model MC backends.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -224,6 +225,7 @@ def _batch_losses(
     objective: ObjectiveStrategy | None,
     n_paths_mc: int | None,
     cells: list[dict[str, float]],
+    penalty_fn: Callable[[dict[str, float]], float] | None = None,
 ) -> np.ndarray:
     """Loss of every parameter dict in ``cells``; NaN where a cell fails.
 
@@ -242,12 +244,17 @@ def _batch_losses(
             order = _NLL_ORDER[model_key]
             params_grid = _f64([[float(p[name]) for name in order] for p in cells])
             returns = _f64(market_data.log_returns)
-            return np.asarray(
+            out = np.asarray(
                 rs.garch_mle_grid(
                     kind, params_grid, returns, GARCH_CALIBRATION_VARIANCE_FLOOR
                 ),
                 dtype=np.float64,
             )
+            if penalty_fn is not None:
+                for k, params in enumerate(cells):
+                    if np.isfinite(out[k]):
+                        out[k] += float(penalty_fn(params))
+            return out
     batched = backend == "fft" or (
         backend == "mc" and model_key in RN_GARCH_SURFACE_MODELS
     )
@@ -256,7 +263,10 @@ def _batch_losses(
         out = np.full(len(cells), np.nan)
         for k, params in enumerate(cells):
             try:
-                out[k] = cell_loss(params)
+                val = cell_loss(params)
+                if penalty_fn is not None and np.isfinite(val):
+                    val += float(penalty_fn(params))
+                out[k] = val
             except _CELL_ERRORS:
                 pass
         return out
@@ -281,7 +291,10 @@ def _batch_losses(
         if np.isnan(row).all():  # model rejected or pricing raised
             continue
         try:
-            out[k] = float(objective.compute_loss(row, market_data))
+            val = float(objective.compute_loss(row, market_data))
+            if penalty_fn is not None and np.isfinite(val):
+                val += float(penalty_fn(cells[k]))
+            out[k] = val
         except _CELL_ERRORS:
             pass
     return out
@@ -298,6 +311,7 @@ def evaluate_slice_points(
     objective: ObjectiveStrategy | None,
     objective_key: str | None = None,
     n_paths_mc: int | None = None,
+    penalty_fn: Callable[[dict[str, float]], float] | None = None,
 ) -> np.ndarray:
     """Exact slice loss at arbitrary ``(x, y)`` points — the same cell loss
     the grid sweeps, with every other parameter frozen at ``base_params``.
@@ -314,7 +328,9 @@ def evaluate_slice_points(
     cells = [
         {**base_params, param_x: float(xv), param_y: float(yv)} for xv, yv in points
     ]
-    return _batch_losses(model_key, market_data, objective, n_paths_mc, cells)
+    return _batch_losses(
+        model_key, market_data, objective, n_paths_mc, cells, penalty_fn=penalty_fn
+    )
 
 
 def compute_loss_grid(
@@ -330,6 +346,7 @@ def compute_loss_grid(
     resolution: int = 30,
     objective_key: str | None = None,
     n_paths_mc: int | None = None,
+    penalty_fn: Callable[[dict[str, float]], float] | None = None,
 ) -> LandscapeResult:
     """Sweep a ``resolution × resolution`` grid of ``(p_x, p_y)`` values.
 
@@ -340,10 +357,14 @@ def compute_loss_grid(
     target. It is ignored (pass ``None``) for the returns-GARCH family, whose
     cell loss is the MLE negative log-likelihood itself. ``n_paths_mc``
     overrides the ``LANDSCAPE_MC_PATHS`` budget for the MC backend (tests).
-    NaN cells correspond to model invocations that failed (e.g.
-    Feller-violating Heston configurations). ``meta`` is retained for call
-    compatibility with the cached wrapper; ``objective_key`` is a cache-key
-    hint consumed by that wrapper and ignored by the direct computation.
+    NaN cells correspond to model invocations that raised or produced
+    non-finite prices (e.g. numerical overflow or extreme ``|ρ| → 1``).
+    Heston/Bates characteristic functions remain finite even when the Feller
+    condition ``2κθ ≥ α²`` is violated; the dotted Feller curve marks the
+    boundary while optional ``penalty_fn`` can add a constraint penalty per
+    cell. ``meta`` is retained for call compatibility with the cached
+    wrapper; ``objective_key`` is a cache-key hint consumed by that wrapper
+    and ignored by the direct computation.
     """
     if param_x == param_y:
         raise ValueError("param_x and param_y must differ to form a 2-D slice")
@@ -356,9 +377,9 @@ def compute_loss_grid(
         for yv in y_values
         for xv in x_values
     ]
-    loss = _batch_losses(model_key, market_data, objective, n_paths_mc, cells).reshape(
-        len(y_values), len(x_values)
-    )
+    loss = _batch_losses(
+        model_key, market_data, objective, n_paths_mc, cells, penalty_fn=penalty_fn
+    ).reshape(len(y_values), len(x_values))
 
     return LandscapeResult(
         param_x=param_x,
@@ -592,10 +613,11 @@ def feller_feasible_window(
     """Bounding box of the Feller-feasible region (``2κθ ≥ α²``) inside
     ``[x_range] × [y_range]`` for a κ/θ/α slice.
 
-    Used to crop the landscape window onto the feasible side so the infeasible
-    band — which prices to NaN and renders blank — doesn't waste the plot
-    (notably in Feller-HARD mode, where the optimum sits on the boundary). The
-    test is purely algebraic (no pricing), so this is instant.
+    Used to crop the landscape window onto the feasible side so the
+    Feller-violating band (marked by the dotted Feller boundary and penalised
+    or capped under SOFT/HARD modes) doesn't waste the plot (notably in
+    Feller-HARD mode, where the optimum sits on the boundary). The test is
+    purely algebraic (no pricing), so this is instant.
 
     Returns ``(x_lo, x_hi, y_lo, y_hi)``, or ``None`` when the pair isn't
     Feller-constrained or no cell in the window is feasible.
@@ -738,8 +760,14 @@ def stationarity_boundary_segments(
         return None
     x_arr = np.linspace(float(x_lo), float(x_hi), n_gen)
 
-    def _solve_other(x_vals: np.ndarray) -> np.ndarray:
-        """Solve persistence(α, β, γ) = 1 for ``param_y`` given ``param_x``."""
+    def _solve_branches(x_vals: np.ndarray) -> list[np.ndarray]:
+        """Solve persistence(α, β, γ) = 1 for ``param_y`` given ``param_x``.
+
+        Returns one or two branches (quadratic forms in ``γ`` yield both
+        ``+sqrt(rad)`` and ``-sqrt(rad)``). Regions where the radicand is
+        negative (e.g. ``α + β > 1`` for NGARCH) stay ``NaN`` rather than
+        being clamped to 0 in the explosive region.
+        """
         fixed = {
             name: float(base_params.get(name, 0.0))
             for name in ("alpha", "beta", "gamma")
@@ -748,46 +776,72 @@ def stationarity_boundary_segments(
         coords[param_x] = x_vals
         if param_y == "beta":
             # persistence is linear in β with unit coefficient in every form.
-            return 1.0 - (
-                _persistence_terms(form, coords["alpha"], 0.0, coords["gamma"])
-            )
+            return [
+                1.0
+                - _persistence_terms(form, coords["alpha"], 0.0, coords["gamma"])
+            ]
         if param_y == "alpha":
             denom = {
                 "garch": 1.0,
                 "ngarch": 1.0 + coords["gamma"] ** 2,
                 "gjr": 1.0,
-                "heston_nandi": max(coords["gamma"] ** 2, 1e-12),
+                "heston_nandi": np.maximum(coords["gamma"] ** 2, 1e-12),
             }[form]
             extra = 0.5 * coords["gamma"] if form == "gjr" else 0.0
-            return (1.0 - coords["beta"] - extra) / denom
+            return [(1.0 - coords["beta"] - extra) / denom]
         # param_y == "gamma"
-        alpha = np.maximum(np.asarray(coords["alpha"], dtype=float), 1e-12)
+        alpha = np.asarray(coords["alpha"], dtype=float)
+        valid_alpha = alpha > 1e-12
+        alpha_safe = np.where(valid_alpha, alpha, 1.0)
         if form == "ngarch":
-            return np.sqrt(np.clip((1.0 - coords["beta"]) / alpha - 1.0, 0.0, None))
+            rad = np.where(valid_alpha, (1.0 - coords["beta"]) / alpha_safe - 1.0, np.nan)
+            pos = np.where(rad >= 0.0, np.sqrt(np.where(rad >= 0.0, rad, 0.0)), np.nan)
+            return [pos, -pos]
         if form == "gjr":
-            return 2.0 * (1.0 - coords["alpha"] - coords["beta"])
+            return [2.0 * (1.0 - coords["alpha"] - coords["beta"])]
         # heston_nandi
-        return np.sqrt(np.clip((1.0 - coords["beta"]) / alpha, 0.0, None))
+        rad = np.where(valid_alpha, (1.0 - coords["beta"]) / alpha_safe, np.nan)
+        pos = np.where(rad >= 0.0, np.sqrt(np.where(rad >= 0.0, rad, 0.0)), np.nan)
+        return [pos, -pos]
 
+    x_parts: list[np.ndarray] = []
+    y_parts: list[np.ndarray] = []
     with np.errstate(invalid="ignore", divide="ignore"):
-        y_arr = np.broadcast_to(
-            np.asarray(_solve_other(x_arr), dtype=float), x_arr.shape
-        ).copy()
+        branches = _solve_branches(x_arr)
+    y_spec = spec_lookup.get(param_y)
+    # Clip to visible window if provided; otherwise restrict multi-branch
+    # solutions (e.g. ±gamma) to the parameter's declared spec domain so
+    # non-negative parameters such as Heston-Nandi gamma >= 0 never emit a
+    # spurious negative mirror branch.
+    for raw_y in branches:
+        y_b = np.broadcast_to(np.asarray(raw_y, dtype=float), x_arr.shape).copy()
+        finite = np.isfinite(y_b)
+        if not np.any(finite):
+            continue
+        xb, yb = x_arr[finite], y_b[finite]
+        if clip:
+            mask = (
+                (xb >= x_range[0])
+                & (xb <= x_range[1])
+                & (yb >= y_range[0])
+                & (yb <= y_range[1])
+            )
+            if not np.any(mask):
+                continue
+            xb, yb = xb[mask], yb[mask]
+        elif len(branches) > 1 and y_spec is not None:
+            mask = (yb >= float(y_spec[0])) & (yb <= float(y_spec[1]))
+            if not np.any(mask):
+                continue
+            xb, yb = xb[mask], yb[mask]
+        if x_parts:
+            # NaN break prevents Plotly from drawing a diagonal jump between
+            # disconnected +gamma and -gamma branches.
+            x_parts.append(np.array([np.nan]))
+            y_parts.append(np.array([np.nan]))
+        x_parts.append(xb)
+        y_parts.append(yb)
 
-    finite = np.isfinite(y_arr)
-    if not np.any(finite):
+    if not x_parts:
         return None
-    x_arr, y_arr = x_arr[finite], y_arr[finite]
-
-    if clip:
-        mask = (
-            (x_arr >= x_range[0])
-            & (x_arr <= x_range[1])
-            & (y_arr >= y_range[0])
-            & (y_arr <= y_range[1])
-        )
-        if not np.any(mask):
-            return None
-        x_arr, y_arr = x_arr[mask], y_arr[mask]
-
-    return {"x": x_arr, "y": y_arr}
+    return {"x": np.concatenate(x_parts), "y": np.concatenate(y_parts)}

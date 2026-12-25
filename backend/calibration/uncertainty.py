@@ -108,6 +108,57 @@ def least_squares_covariance(
     return _summary(cov, jtj, method="gauss-newton")
 
 
+def delta_method_least_squares_covariance(
+    jac_u: np.ndarray,
+    residuals: np.ndarray,
+    dp_dtheta: np.ndarray,
+    regularize: float = 1e-12,
+) -> UncertaintySummary:
+    """Gauss-Newton covariance mapped from unconstrained to natural space via Delta method.
+
+    Given ``J_u = dr / dtheta_u`` and ``D = dp / dtheta_u``, the unconstrained
+    covariance ``Cov(theta_u) = sigma^2 * (J_u^T J_u + reg * I)^{-1}`` maps to
+    natural parameter space as ``Cov(p) = D @ Cov(theta_u) @ D^T``.
+
+    Algebraically equivalent to ``sigma^2 * (J_p^T J_p)^{-1}`` with
+    ``J_p = J_u @ D^{-1}`` whenever ``D`` is invertible, while keeping the
+    Tikhonov ridge in the well-scaled unconstrained coordinates and avoiding
+    division by zero when a parameter sits near a box boundary (``dp/du -> 0``).
+    """
+    jac_u = np.asarray(jac_u, dtype=float)
+    residuals = np.asarray(residuals, dtype=float)
+    dp = np.asarray(dp_dtheta, dtype=float)
+    n, p = jac_u.shape
+    if n <= p:
+        raise ValueError(
+            f"need more observations ({n}) than parameters ({p}) "
+            "for a valid least-squares covariance estimate"
+        )
+    if dp.ndim == 1:
+        if dp.shape != (p,):
+            raise ValueError(f"dp_dtheta length {dp.shape} != n_params ({p})")
+        d_mat = np.diag(dp)
+    elif dp.ndim == 2 and dp.shape == (p, p):
+        d_mat = dp
+    else:
+        raise ValueError(f"dp_dtheta must have shape ({p},) or ({p}, {p}), got {dp.shape}")
+
+    rss = float(residuals @ residuals)
+    sigma2 = rss / (n - p)
+
+    jtj_u = jac_u.T @ jac_u + regularize * np.eye(p)
+    try:
+        jtj_u_inv = np.linalg.inv(jtj_u)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("J_u^T J_u is singular after regularization") from exc
+
+    cov_u = sigma2 * jtj_u_inv
+    cov_p = d_mat @ cov_u @ d_mat.T
+    # Symmetrise against round-off
+    cov_p = 0.5 * (cov_p + cov_p.T)
+    return _summary(cov_p, jtj_u, method="gauss-newton")
+
+
 def bhhh_covariance(
     scores: np.ndarray,
     regularize: float = 1e-12,

@@ -230,10 +230,16 @@ def _implied_volatility_jax_jvp(
     sigmas = _iv_primal(
         prices, spot, strikes, maturities, rate, is_calls, dividend_yield,
     )
-    vegas = _bs_vega_jax(spot, strikes, maturities, rate, sigmas, dividend_yield)
+    # Double-where guard so both forward-mode (jacfwd) and reverse-mode
+    # (jax.grad / VJP) stay finite when a price falls outside arbitrage bounds
+    # and _iv_primal returns NaN. Replacing invalid sigmas with a finite
+    # placeholder before _bs_vega_jax prevents 0 * NaN = NaN in the VJP.
+    valid = jnp.isfinite(sigmas) & (sigmas > 0.0)
+    sigmas_safe = jnp.where(valid, sigmas, 0.2)
+    vegas = _bs_vega_jax(spot, strikes, maturities, rate, sigmas_safe, dividend_yield)
     # Safeguard against vega ≈ 0 at the wings — see ``_EPS_VEGA`` doc.
     vegas_safe = jnp.maximum(vegas, _EPS_VEGA)
-    sigmas_dot = prices_dot / vegas_safe
+    sigmas_dot = jnp.where(valid, prices_dot / vegas_safe, 0.0)
     return sigmas, sigmas_dot
 
 

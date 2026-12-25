@@ -65,19 +65,28 @@ def render(ctx: dict) -> None:
     )
     _render_run_metadata()
     recap_df = pd.DataFrame(multi_comparison_table(results_all))
-    styled = recap_df.style.format(
-        {
-            "RMSE price": "{:.3e}",
-            "RMSE IV (bps)": "{:.2f}",
-            "Final loss": "{:.3e}",
-            "Grad norm": "{:.3e}",
-            "Iterations": "{:d}",
-            "Elapsed (s)": "{:.2f}",
-        },
-        na_rep="—",
-    )
+    # Format numeric columns into display strings so all-NaN columns (e.g.
+    # Grad norm for derivative-free solvers) render cleanly as "—" rather than
+    # literal "None" under Streamlit 1.67's Arrow serialisation.
+    _fmt_specs = {
+        "RMSE price": "{:.3e}",
+        "RMSE IV (bps)": "{:.2f}",
+        "Final loss": "{:.3e}",
+        "Grad norm": "{:.3e}",
+        "Iterations": "{:d}",
+        "Elapsed (s)": "{:.2f}",
+    }
+    display_df = recap_df.copy()
+    for col, fmt in _fmt_specs.items():
+        if col in display_df.columns:
+            display_df[col] = [
+                "—"
+                if pd.isna(v) or (isinstance(v, float) and not pd.notna(v))
+                else (fmt.format(int(v)) if fmt == "{:d}" else fmt.format(float(v)))
+                for v in display_df[col]
+            ]
     st.dataframe(
-        styled,
+        display_df,
         width="stretch",
         hide_index=True,
         column_config={

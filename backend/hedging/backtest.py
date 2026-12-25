@@ -166,10 +166,11 @@ from backend.utils.constants.replication import (
     DECREMENT_PERCENT,
     DECREMENT_POINTS,
     MODEL_NORMALS_PER_STEP,
+    NOTE_KIND_CAPITAL_PROTECTED,
+    NOTE_KIND_REVERSE_CONVERTIBLE,
     PRICING_CHUNK_BYTES,
     PRICING_STEPS_PER_YEAR,
     REPRICE_COS_N,
-    STRESS_DELTA_BUMP_REL,
     STRESS_N_PATHS,
     STRESS_SEED,
 )
@@ -202,6 +203,11 @@ SHOCK_NAMES: tuple[str, ...] = ("vol_parallel", "skew_steepen", "spot_jump")
 SHIFTED_FAMILIES: frozenset[str] = frozenset({"gbm", "heston"})
 _SHIFTED_FAMILIES: frozenset[str] = SHIFTED_FAMILIES
 _MATURITY_TOL = 1e-12
+# Antithetic CRN delta of discontinuous autocall/barrier notes: 100 000 paths
+# with a 1 % central bump cuts jump/barrier MC noise by ~4-5x while keeping
+# curvature bias below 5e-4 on smooth vanilla payoffs.
+_NOTE_DELTA_N_PATHS = 100_000
+_NOTE_DELTA_BUMP_REL = 0.01
 # NGARCH-Q unwind: a call date needs this many paths for its regression (ten per
 # coefficient of the default cubic basis in (ln S, var)), else it keeps its payoffs.
 _REGRESSION_MIN_PATHS = 100
@@ -261,7 +267,12 @@ class BacktestResult:
         Underlying index level at the path's stop step, in % of ``market.spot``.
     outcome : np.ndarray
         Classification per path: ``"called"`` (early autocall before maturity),
-        ``"loss"`` (capital redemption below par at maturity), or ``"intact"``.
+        ``"touched_par"`` (barrier breached before maturity, then redeemed at
+        par), ``"loss"`` (capital redemption below par at maturity), or
+        ``"intact"``.
+    notional : float
+        Notional of the replayed note, used to normalise display values in %
+        of nominal.
     """
 
     pnl: np.ndarray
@@ -285,6 +296,7 @@ class BacktestResult:
     outcome: np.ndarray = dataclasses.field(
         default_factory=lambda: np.array([], dtype=object)
     )
+    notional: float = 100.0
 
 
 # --- shared helpers -----------------------------------------------------------------
@@ -331,7 +343,9 @@ def kernel_model(model: Model) -> tuple[str, np.ndarray]:
                 f"GARCH kernels step daily: steps_per_year must be "
                 f"{PRICING_STEPS_PER_YEAR}, got {model.steps_per_year}"
             )
-        name = "heston_nandi" if isinstance(model, HestonNandiGARCHModel) else "ngarch_q"
+        name = (
+            "heston_nandi" if isinstance(model, HestonNandiGARCHModel) else "ngarch_q"
+        )
         return name, np.array(
             [model.omega, model.alpha, model.beta, model.gamma, model.h0],
             dtype=np.float64,
@@ -466,7 +480,9 @@ def _unwind_gain(
                     np.asarray(stop, dtype=np.int64),
                     _f64([inst.strike for inst in hedge.instruments]),
                     np.asarray(steps, dtype=np.int64),
-                    np.asarray([inst.is_call for inst in hedge.instruments], dtype=bool),
+                    np.asarray(
+                        [inst.is_call for inst in hedge.instruments], dtype=bool
+                    ),
                     _f64(q),
                     _f64(pay),
                     float(dt),
@@ -552,6 +568,8 @@ def book_payoffs_with_market_spot(
     else:
         s_mkt_stop = paths.s_stop
     return paths, pay, np.asarray(s_mkt_stop, dtype=np.float64)
+
+
 def run_backtest(
     product: StructuredProduct,
     market: SyntheticMarket,
@@ -617,6 +635,7 @@ def run_backtest(
     unhedged = note_price - paths.pv
     vanillas = pay @ q
     under_leg = hedge.underlying_qty * underlying
+    called_mask = np.asarray(paths.stop_step < n, dtype=bool)
     unwind = np.zeros(n_paths)
     if unwind_at_call and insts:
         paths_mkt = (
@@ -625,7 +644,7 @@ def run_backtest(
             else paths
         )
         unwind = _unwind_gain(paths_mkt, pay, hedge, steps, replay_model, market, dt)
-        if isinstance(replay_model, NGARCHRiskNeutralModel):
+        if isinstance(replay_model, NGARCHRiskNeutralModel) and bool(called_mask.any()):
             message += _REGRESSION_NOTE
     pnl = unhedged - mid - hedge.cost + vanillas + unwind + under_leg
     quantiles, var, cvar = _risk_stats(pnl)
@@ -647,7 +666,6 @@ def run_backtest(
         pnl.std(),
         unhedged.std(),
     )
-    called_mask = np.asarray(paths.stop_step < n, dtype=bool)
     final_level_pct = (
         100.0 * np.asarray(paths.s_stop, dtype=np.float64) / float(market.spot)
     )
@@ -656,10 +674,54 @@ def run_backtest(
     )
     par_pv = float(spec.notional) * math.exp(-float(market.rate) * T)
     tol = 1e-6 * float(spec.notional)
+    loss_mask = (~called_mask) & (capital_pv < par_pv - tol)
+    touched_par_mask = np.zeros(n_paths, dtype=bool)
+    if (
+        spec.kind_id != NOTE_KIND_CAPITAL_PROTECTED
+        and not spec.ki_at_maturity
+        and spec.ki_barrier > 0.0
+        and par_pv > 0.0
+    ):
+        cand_mask = (~called_mask) & (~loss_mask)
+        if bool(cand_mask.any()):
+            scale_f = 1000.0
+            probe_spec = dataclasses.replace(
+                spec,
+                kind_id=NOTE_KIND_REVERSE_CONVERTIBLE,
+                coupon_per_obs=0.0,
+                autocall=math.inf,
+                coupon_barrier=0.0,
+                ki_barrier=spec.ki_barrier / scale_f,
+                memory=False,
+                decrement_rate=(
+                    spec.decrement_rate / scale_f
+                    if spec.decrement_mode == DECREMENT_POINTS
+                    else spec.decrement_rate
+                ),
+            )
+            probe = price_note(
+                probe_spec,
+                kernel_model(replay_model),
+                market.spot,
+                market.rate,
+                market.dividend_yield,
+                T,
+                n,
+                n_paths,
+                seed,
+                fixing=scale_f * market.spot,
+            )
+            touched_par_mask = cand_mask & (
+                np.asarray(probe.pv, dtype=np.float64) < 0.99 * par_pv
+            )
     outcome = np.where(
         called_mask,
         "called",
-        np.where(capital_pv < par_pv - tol, "loss", "intact"),
+        np.where(
+            loss_mask,
+            "loss",
+            np.where(touched_par_mask, "touched_par", "intact"),
+        ),
     ).astype(object)
     return BacktestResult(
         pnl=pnl,
@@ -677,6 +739,7 @@ def run_backtest(
         unwind=unwind,
         final_level_pct=final_level_pct,
         outcome=outcome,
+        notional=float(spec.notional),
     )
 
 
@@ -701,7 +764,9 @@ def shift_first_step(
         return out
     v0, rho = float(params[0]), float(params[4])
     if not (v0 > 0.0 and math.isfinite(v0)) or abs(rho) >= 1.0:
-        raise ValueError(f"Heston shift_first_step requires v0 > 0 and |rho| < 1, got v0={v0}, rho={rho}")
+        raise ValueError(
+            f"Heston shift_first_step requires v0 > 0 and |rho| < 1, got v0={v0}, rho={rho}"
+        )
     c = shift / math.sqrt(v0 * dt)
     out[:, 0] += c
     out[:, 1] -= rho * c / math.sqrt(1.0 - rho * rho)
@@ -765,9 +830,9 @@ def note_delta(
     product: StructuredProduct,
     market: SyntheticMarket,
     model: Model,
-    n_paths: int = STRESS_N_PATHS,
+    n_paths: int = _NOTE_DELTA_N_PATHS,
     seed: int = STRESS_SEED,
-    bump: float = STRESS_DELTA_BUMP_REL,
+    bump: float = _NOTE_DELTA_BUMP_REL,
 ) -> float:
     """dV/dS0 at fixed model parameters and fixing, antithetic CRN central diff."""
     T = float(product.maturity)

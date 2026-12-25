@@ -46,9 +46,12 @@ Solved by ``scipy.optimize.lsq_linear`` on the scaled quantities split into a
 long and a short part, ``x = x+ - x-`` with ``x+, x- >= 0``, so that
 ``sum h |q|`` is linear and fits one augmented row. The ridge rows act on
 ``x+`` and ``x-`` separately (equal to the ridge on ``x`` at the optimum,
-where one of the two is zero). Then greedy pruning: the ``max_instruments``
-largest ``|q_i| ||w a_i||`` (largest vega contributions, raw ``|q|`` depends on
-each instrument's size) are kept and the problem is solved again on them.
+where one of the two is zero). When the active set exceeds ``max_instruments``,
+sparse support selection builds a cardinality-constrained subset by forward
+greedy screening (exact 1-D quadratic gain on the split ridge+cost objective,
+breaking collinear ties by lowest half-spread per unit vega) followed by
+1-exchange swap refinement, keeping the better objective between that subset
+and one-shot top-``k`` pruning before refitting.
 
 Bucket matching only addresses vega. ``underlying_qty`` is 0 there: the delta of
 the note plus options is neutralised separately with the underlying.
@@ -295,10 +298,182 @@ def _top_indices(x: np.ndarray, k: int) -> np.ndarray:
     mag = np.abs(x)
     top = float(mag.max()) if mag.size else 0.0
     thresh = max(HEDGE_QTY_ZERO_TOL * top, HEDGE_QTY_ZERO_TOL)
-    live = np.flatnonzero(mag > thresh) if top > HEDGE_QTY_ZERO_TOL else np.zeros(0, int)
+    live = (
+        np.flatnonzero(mag > thresh) if top > HEDGE_QTY_ZERO_TOL else np.zeros(0, int)
+    )
     if live.size > k:
         live = live[np.argsort(mag[live])[::-1][:k]]
     return np.sort(live)
+
+
+def _eval_split_obj(
+    basis: np.ndarray,
+    rhs: np.ndarray,
+    ridge: float,
+    cost_row: np.ndarray,
+    idx: np.ndarray,
+    x: np.ndarray,
+) -> float:
+    """Exact dimensionless objective ``||B_S x - u||^2 + ridge ||x||^2 + (g_S . |x|)^2``."""
+    if idx.size == 0:
+        return float(np.dot(rhs, rhs))
+    resid = basis[:, idx] @ x - rhs
+    cost_val = float(np.dot(cost_row[idx], np.abs(x)))
+    return float(np.dot(resid, resid) + ridge * np.dot(x, x) + cost_val * cost_val)
+
+
+def _screen_best(
+    basis: np.ndarray,
+    residual: np.ndarray,
+    cur_cost: float,
+    cost_row: np.ndarray,
+    denom: np.ndarray,
+    cost_rank: np.ndarray,
+    exclude: np.ndarray,
+) -> tuple[int, float]:
+    """Candidate column maximizing the 1-D exact decrease of the split objective."""
+    proj = np.abs(basis.T @ residual)
+    margin = np.maximum(proj - cur_cost * cost_row, 0.0)
+    gain = (margin * margin) / denom
+    gain[exclude] = -1.0
+    best = float(np.max(gain)) if gain.size else -1.0
+    if best <= 0.0:
+        return -1, 0.0
+    ties = np.flatnonzero(gain >= best * (1.0 - 1e-6))
+    if ties.size > 1:
+        j = int(ties[int(np.argmin(cost_rank[ties]))])
+    else:
+        j = int(ties[0])
+    return j, best
+
+
+def _prune_support(
+    basis: np.ndarray,
+    rhs: np.ndarray,
+    ridge: float,
+    cost_row: np.ndarray,
+    cost_per_col: np.ndarray,
+    max_instruments: int,
+    x_full: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cardinality-constrained support selection on the full usable basis.
+
+    When ``x_full`` already has at most ``max_instruments`` active entries, it
+    is the global optimum of the constrained problem (refit on the live subset
+    when smaller than the full basis). Otherwise, forward greedy selection with
+    1-exchange swap refinement avoids collinearity collapse under L2 ridge at
+    small or zero ``cost_weight``, compared against one-shot top-``k`` pruning.
+    """
+    n = basis.shape[1]
+    active_full = _top_indices(x_full, n)
+    if active_full.size == 0:
+        return np.zeros(0, dtype=int), np.zeros(0, dtype=np.float64)
+    if active_full.size <= max_instruments:
+        if active_full.size < n:
+            x = _solve_split(basis[:, active_full], rhs, ridge, cost_row[active_full])
+            live = _top_indices(x, max_instruments)
+            keep = active_full[live]
+            if keep.size == 0:
+                return np.zeros(0, dtype=int), np.zeros(0, dtype=np.float64)
+            if keep.size < active_full.size:
+                x = _solve_split(basis[:, keep], rhs, ridge, cost_row[keep])
+                return keep, x
+            return keep, x[live]
+        return active_full, x_full[active_full]
+
+    denom = 1.0 + ridge + cost_row * cost_row
+    max_cpc = float(np.max(cost_per_col)) if cost_per_col.size else 0.0
+    cost_rank = cost_per_col / max_cpc if max_cpc > 0.0 else np.zeros(n)
+
+    selected: list[int] = []
+    in_sel = np.zeros(n, dtype=bool)
+    x_cur = np.zeros(0, dtype=np.float64)
+    resid = rhs.copy()
+    cur_cost = 0.0
+    obj_cur = float(np.dot(rhs, rhs))
+
+    for _ in range(max_instruments):
+        j, gain = _screen_best(
+            basis, resid, cur_cost, cost_row, denom, cost_rank, in_sel
+        )
+        if j < 0 or gain <= 1e-15 * max(obj_cur, 1.0):
+            break
+        selected.append(j)
+        in_sel[j] = True
+        idx = np.array(selected, dtype=int)
+        x_new = _solve_split(basis[:, idx], rhs, ridge, cost_row[idx])
+        obj_new = _eval_split_obj(basis, rhs, ridge, cost_row, idx, x_new)
+        if obj_new >= obj_cur - 1e-14 * max(obj_cur, 1.0):
+            selected.pop()
+            in_sel[j] = False
+            break
+        x_cur = x_new
+        obj_cur = obj_new
+        resid = rhs - basis[:, idx] @ x_cur
+        cur_cost = float(np.dot(cost_row[idx], np.abs(x_cur)))
+
+    # Up to two passes of 1-exchange swap refinement to escape greedy myopia.
+    for _ in range(2):
+        improved = False
+        for pos in range(len(selected)):
+            old_j = selected[pos]
+            rest = [s for k, s in enumerate(selected) if k != pos]
+            if rest:
+                idx_r = np.array(rest, dtype=int)
+                x_r = _solve_split(basis[:, idx_r], rhs, ridge, cost_row[idx_r])
+                r_r = rhs - basis[:, idx_r] @ x_r
+                c_r = float(np.dot(cost_row[idx_r], np.abs(x_r)))
+            else:
+                r_r = rhs.copy()
+                c_r = 0.0
+            excl = in_sel.copy()
+            excl[old_j] = False
+            j_new, _ = _screen_best(basis, r_r, c_r, cost_row, denom, cost_rank, excl)
+            if j_new < 0 or j_new == old_j:
+                continue
+            cand = sorted([*rest, j_new])
+            idx_c = np.array(cand, dtype=int)
+            x_c = _solve_split(basis[:, idx_c], rhs, ridge, cost_row[idx_c])
+            obj_c = _eval_split_obj(basis, rhs, ridge, cost_row, idx_c, x_c)
+            if obj_c < obj_cur - 1e-12 * max(obj_cur, 1.0):
+                in_sel[old_j] = False
+                in_sel[j_new] = True
+                selected = cand
+                x_cur = x_c
+                obj_cur = obj_c
+                improved = True
+        if not improved:
+            break
+
+    idx_g = np.sort(np.array(selected, dtype=int))
+    if idx_g.size:
+        x_g = _solve_split(basis[:, idx_g], rhs, ridge, cost_row[idx_g])
+        live = _top_indices(x_g, max_instruments)
+        idx_g = idx_g[live]
+        x_g = (
+            _solve_split(basis[:, idx_g], rhs, ridge, cost_row[idx_g])
+            if idx_g.size
+            else np.zeros(0, dtype=np.float64)
+        )
+        obj_g = _eval_split_obj(basis, rhs, ridge, cost_row, idx_g, x_g)
+    else:
+        x_g = np.zeros(0, dtype=np.float64)
+        obj_g = float(np.dot(rhs, rhs))
+
+    # Compare against one-shot top-k pruning and keep the strictly better objective.
+    tk = _top_indices(x_full, max_instruments)
+    if tk.size > 0:
+        x_tk = _solve_split(basis[:, tk], rhs, ridge, cost_row[tk])
+        tk2 = tk[_top_indices(x_tk, max_instruments)]
+        x_tk = (
+            _solve_split(basis[:, tk2], rhs, ridge, cost_row[tk2])
+            if tk2.size
+            else np.zeros(0, dtype=np.float64)
+        )
+        obj_tk = _eval_split_obj(basis, rhs, ridge, cost_row, tk2, x_tk)
+        if obj_tk < obj_g - 1e-12 * max(obj_g, 1.0):
+            return tk2, x_tk
+    return idx_g, x_g
 
 
 def match_buckets(
@@ -364,16 +539,15 @@ def match_buckets(
     g = np.sqrt(cost_weight) * half * t_norm_w / (col * HEDGE_COST_VOL_REF * t_l1)
     u = tw / t_norm_w
 
-    def solve(idx: np.ndarray) -> np.ndarray:
-        basis = (aw[idx] / col[idx, None]).T
-        return _solve_split(basis, u, ridge, g[idx])
+    basis_all = (aw[usable] / col[usable, None]).T
+    g_u = g[usable]
+    cost_per_col = half[usable] / col[usable]
 
-    x = solve(usable)
-    keep = usable[_top_indices(x, max_instruments)]
-    if keep.size < usable.size and keep.size > 0:
-        x = solve(keep)
-        keep = keep[_top_indices(x, max_instruments)]
-        x = solve(keep) if keep.size else x
+    x_full = _solve_split(basis_all, u, ridge, g_u)
+    keep_u, x = _prune_support(
+        basis_all, u, ridge, g_u, cost_per_col, max_instruments, x_full
+    )
+    keep = usable[keep_u]
     if keep.size == 0:
         return _empty(tgt, "buckets", "L'optimiseur ne retient aucune option.")
     q = x * t_norm_w / col[keep]

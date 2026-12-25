@@ -57,17 +57,29 @@ def render_metrics_row(
 
     with col3:
         if max_loss == float("-inf"):
+            loss_label = "Maximum Loss"
             loss_text = "Unlimited"
             value_class = "unlimited-loss"
             subtext = "theoretically infinite"
+        elif max_loss > 0:
+            loss_label = "Guaranteed Min Profit"
+            loss_text = f"+${max_loss:,.2f}"
+            value_class = "profit"
+            subtext = "minimum gain (no loss)"
+        elif max_loss == 0:
+            loss_label = "Maximum Loss"
+            loss_text = "$0.00"
+            value_class = "profit"
+            subtext = "no downside risk"
         else:
+            loss_label = "Maximum Loss"
             loss_text = f"${abs(max_loss):,.2f}"
             value_class = "loss"
             subtext = "maximum risk"
 
         st.markdown(
             metric_card_html(
-                label="Maximum Loss",
+                label=loss_label,
                 value=loss_text,
                 value_class=value_class,
                 subtext=subtext,
@@ -178,9 +190,10 @@ def render_chart_controls(
     """
     options = ["DTE", "IV", "Strike"] if is_single_leg else ["DTE", "IV"]
 
-    # Initialize session state for this control
+    # Initialize or reset session state when selected mode is unavailable
+    # (e.g. switching from a single vanilla leg in Strike mode to an exotic or multi-leg)
     state_key = f"{slider_key}_selected"
-    if state_key not in st.session_state:
+    if state_key not in st.session_state or st.session_state[state_key] not in options:
         st.session_state[state_key] = "DTE" if default_dte else "IV"
 
     # Create button-based toggle with professional styling

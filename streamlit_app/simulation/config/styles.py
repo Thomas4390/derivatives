@@ -64,10 +64,21 @@ CUSTOM_CSS = """
 
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
+    [data-testid="stAppDeployButton"] {display: none !important;}
+
+    /* WCAG SC 2.5.8 minimum 24x24px touch target for help tooltip icons */
+    [data-testid="stTooltipHoverTarget"],
+    [data-testid="stTooltipIcon"] {
+        min-width: 24px;
+        min-height: 24px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
 
     /* ========== Header Styles ========== */
     .main-header {
-        background: linear-gradient(135deg, #0d9488 0%, #0f766e 50%, #1a365d 100%);
+        background: linear-gradient(135deg, #0f766e 0%, #115e59 50%, #1a365d 100%);
         padding: 2rem 2.5rem;
         border-radius: 16px;
         margin-bottom: 2rem;
@@ -83,7 +94,7 @@ CUSTOM_CSS = """
     }
 
     .main-header p {
-        color: rgba(255, 255, 255, 0.85);
+        color: rgba(255, 255, 255, 0.96);
         font-size: 1.1rem;
         margin: 0;
         font-weight: 400;
@@ -91,8 +102,8 @@ CUSTOM_CSS = """
 
     .header-badge {
         display: inline-block;
-        background: rgba(255, 255, 255, 0.15);
-        color: #fbbf24;
+        background: rgba(15, 23, 42, 0.55);
+        color: #fde68a;
         padding: 0.25rem 0.75rem;
         border-radius: 9999px;
         font-size: 0.75rem;
@@ -103,14 +114,33 @@ CUSTOM_CSS = """
     }
 
     /* ========== Metric Cards ========== */
+    [data-testid="stHorizontalBlock"]:has(.metric-card) {
+        align-items: stretch;
+    }
+
+    [data-testid="stHorizontalBlock"]:has(.metric-card) > [data-testid="stColumn"] {
+        display: flex;
+        flex-direction: column;
+    }
+
+    [data-testid="stHorizontalBlock"]:has(.metric-card) [data-testid="stElementContainer"],
+    [data-testid="stHorizontalBlock"]:has(.metric-card) [data-testid="stMarkdown"],
+    [data-testid="stHorizontalBlock"]:has(.metric-card) [data-testid="stMarkdownContainer"] {
+        height: 100%;
+    }
+
     .metric-card {
         background: #ffffff;
-        padding: 1.25rem 1.5rem;
+        padding: 1.15rem 1.35rem;
         border-radius: 12px;
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.06);
         border: 1px solid #e2e8f0;
         transition: all 0.2s ease;
+        min-height: 108px;
         height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
     }
 
     .metric-card:hover {
@@ -121,34 +151,33 @@ CUSTOM_CSS = """
     .metric-card .label {
         font-size: 0.75rem;
         font-weight: 600;
-        color: #64748b;
+        color: #475569;
         text-transform: uppercase;
         letter-spacing: 0.05em;
-        margin-bottom: 0.5rem;
+        margin-bottom: 0.45rem;
     }
 
     .metric-card .value {
-        font-size: clamp(0.9rem, 2vw, 1.5rem);
+        font-size: clamp(0.9rem, 1.45vw, 1.35rem);
         font-weight: 700;
         color: #1e293b;
-        line-height: 1.2;
+        line-height: 1.25;
         font-family: 'JetBrains Mono', monospace;
         overflow-wrap: break-word;
         word-break: break-word;
-        hyphens: auto;
     }
 
     .metric-card .value.positive {
-        color: #059669;
+        color: #047857;
     }
 
     .metric-card .value.negative {
-        color: #dc2626;
+        color: #b91c1c;
     }
 
     .metric-card .subtext {
         font-size: 0.8rem;
-        color: #94a3b8;
+        color: #475569;
         margin-top: 0.25rem;
     }
 
@@ -243,26 +272,28 @@ CUSTOM_CSS = """
        and role="tab" exist in both DOMs. */
     .stTabs [role="tablist"] {
         gap: 0.25rem;
-        background: #f1f5f9;
+        background: #e2e8f0;
         padding: 0.35rem;
-        border-radius: 999px;
+        border-radius: 14px;
+        flex-wrap: wrap;
+        max-width: 100%;
     }
 
     .stTabs [role="tab"] {
         height: auto;
-        padding: 0.65rem 1.35rem;
+        padding: 0.6rem 1.2rem;
         border-radius: 999px;
         font-weight: 500;
         font-size: 0.875rem;
-        color: #64748b;
+        color: #334155;
         background: transparent;
         transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
     }
 
     .stTabs [role="tab"][aria-selected="true"] {
-        background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%) !important;
+        background: linear-gradient(135deg, #0f766e 0%, #115e59 100%) !important;
         color: #ffffff !important;
-        box-shadow: 0 2px 8px rgba(13, 148, 136, 0.25);
+        box-shadow: 0 2px 8px rgba(15, 118, 110, 0.28);
     }
 
     /* React Aria draws the active underline inside the tab: push it down
@@ -272,25 +303,50 @@ CUSTOM_CSS = """
         bottom: -0.35rem;
     }
 
+    @media (max-width: 768px) {
+        .stTabs [role="tab"] {
+            padding: 0.45rem 0.85rem;
+            font-size: 0.8rem;
+        }
+        .compact-header {
+            flex-direction: column;
+            align-items: flex-start;
+        }
+    }
+
     /* ========== Sidebar Styling ========== */
     section[data-testid="stSidebar"] {
         background: #f8fafc;
         border-right: 1px solid #e2e8f0;
     }
 
-    section[data-testid="stSidebar"][aria-expanded="true"] {
-        min-width: 380px !important;
-        width: 380px !important;
+    /* Streamlit 1.67 drops aria-expanded="true" on expanded sidebars: apply the
+       380px desktop width whenever the sidebar is not explicitly collapsed. */
+    @media (min-width: 769px) {
+        section[data-testid="stSidebar"]:not([aria-expanded="false"]) {
+            min-width: 380px !important;
+            width: 380px !important;
+        }
+
+        section[data-testid="stSidebar"]:not([aria-expanded="false"]) > div:first-child {
+            width: 380px !important;
+        }
     }
 
-    section[data-testid="stSidebar"][aria-expanded="true"] > div:first-child {
-        width: 380px !important;
+    section[data-testid="stSidebar"] [data-testid="stCaptionContainer"],
+    section[data-testid="stSidebar"] .stCaption {
+        color: #475569 !important;
+    }
+
+    section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stWidgetLabel"] p {
+        white-space: nowrap;
+        font-size: 0.82rem;
     }
 
     .sidebar-header {
         font-size: 0.7rem;
         font-weight: 700;
-        color: #0d9488;
+        color: #0f766e;
         text-transform: uppercase;
         letter-spacing: 0.1em;
         margin: 1.5rem 0 0.75rem 0;
@@ -315,17 +371,17 @@ CUSTOM_CSS = """
         box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15), 0 2px 4px rgba(0, 0, 0, 0.08);
     }
 
-    /* Primary buttons - Teal gradient */
+    /* Primary buttons - WCAG AA compliant deep teal gradient */
     .stButton > button[kind="primary"] {
-        background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%);
+        background: linear-gradient(135deg, #0f766e 0%, #115e59 100%);
         color: #ffffff;
         border: none;
-        box-shadow: 0 2px 8px rgba(13, 148, 136, 0.25), 0 1px 3px rgba(13, 148, 136, 0.15);
+        box-shadow: 0 2px 8px rgba(15, 118, 110, 0.25), 0 1px 3px rgba(15, 118, 110, 0.15);
     }
 
     .stButton > button[kind="primary"]:hover {
-        background: linear-gradient(135deg, #0f766e 0%, #115e59 100%);
-        box-shadow: 0 6px 20px rgba(13, 148, 136, 0.35), 0 3px 8px rgba(13, 148, 136, 0.2);
+        background: linear-gradient(135deg, #115e59 0%, #134e4a 100%);
+        box-shadow: 0 6px 20px rgba(15, 118, 110, 0.35), 0 3px 8px rgba(15, 118, 110, 0.2);
     }
 
     /* Secondary buttons */
@@ -333,29 +389,30 @@ CUSTOM_CSS = """
     .stButton > button:not([kind="primary"]) {
         background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
         color: #1e293b;
-        border: 1px solid #e2e8f0;
+        border: 1px solid #cbd5e1;
     }
 
     .stButton > button[kind="secondary"]:hover,
     .stButton > button:not([kind="primary"]):hover {
         background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
-        border-color: #cbd5e1;
-        color: #0d9488;
+        border-color: #94a3b8;
+        color: #0f766e;
     }
 
     /* Sidebar buttons styling */
     section[data-testid="stSidebar"] .stButton > button {
-        font-size: 0.8rem !important;
-        padding: 0.5rem 0.75rem !important;
+        font-size: 0.78rem !important;
+        padding: 0.45rem 0.4rem !important;
         border-radius: 8px !important;
         font-weight: 500 !important;
+        white-space: nowrap !important;
     }
 
     section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
-        background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%) !important;
+        background: linear-gradient(135deg, #0f766e 0%, #115e59 100%) !important;
         color: #ffffff !important;
         border: none !important;
-        box-shadow: 0 2px 8px rgba(13, 148, 136, 0.25) !important;
+        box-shadow: 0 2px 8px rgba(15, 118, 110, 0.25) !important;
     }
 
     /* ========== Input Fields ========== */
@@ -463,12 +520,12 @@ CUSTOM_CSS = """
         padding: 2rem 0;
         margin-top: 3rem;
         border-top: 1px solid #e2e8f0;
-        color: #94a3b8;
+        color: #475569;
         font-size: 0.85rem;
     }
 
     .app-footer a {
-        color: #0d9488;
+        color: #0f766e;
         text-decoration: none;
         font-weight: 500;
     }
@@ -733,7 +790,7 @@ CUSTOM_CSS = """
 
     /* ========== Compact Header ========== */
     .compact-header {
-        background: linear-gradient(135deg, #0d9488 0%, #0f766e 50%, #1a365d 100%);
+        background: linear-gradient(135deg, #0f766e 0%, #115e59 50%, #1a365d 100%);
         padding: 1.05rem 1.45rem;
         border-radius: 12px;
         margin-bottom: 0.9rem;
@@ -761,14 +818,14 @@ CUSTOM_CSS = """
     }
 
     .compact-header-left p {
-        color: rgba(255, 255, 255, 0.85);
+        color: rgba(255, 255, 255, 0.96);
         font-size: 0.88rem;
         margin: 0.22rem 0 0 0;
     }
 
     .compact-header-badge {
-        background: rgba(255, 255, 255, 0.16);
-        color: #fbbf24;
+        background: rgba(15, 23, 42, 0.55);
+        color: #fde68a;
         padding: 0.32rem 0.82rem;
         border-radius: 9999px;
         font-size: 0.72rem;
@@ -890,7 +947,7 @@ CUSTOM_CSS = """
 
     .stats-card .stats-subtitle {
         font-size: 0.75rem;
-        color: #94a3b8;
+        color: #475569;
         margin-top: 0.25rem;
     }
 

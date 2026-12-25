@@ -26,11 +26,16 @@ Created: 2026
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import html
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any
 
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
+from streamlit.runtime.scriptrunner_utils.script_run_context import get_script_run_ctx
 
 from streamlit_app.replication.components.format import fr_pct, fr_pct_trim, fr_years
 
@@ -38,17 +43,47 @@ if TYPE_CHECKING:
     from streamlit_app.replication.services.termsheet import TermSheet
 
 __all__ = [
+    "FORCE_WEBGL_DEFER_KEY",
+    "OPEN_STAGE_KEY",
     "PANEL_LABELS",
+    "RENDERING_STAGE_KEY",
     "SUMMARY",
     "TAB_KEY",
+    "WEBGL_TRACE_TYPES",
     "active_note_card",
     "brand",
+    "has_webgl_trace",
+    "install_webgl_guard",
+    "is_apptest_session",
     "panel",
     "panel_note",
+    "should_defer_webgl",
     "show_only",
+    "webgl_defer_context",
 ]
 
 TAB_KEY = "replication_tab"
+OPEN_STAGE_KEY = "_replication_open_stage"
+RENDERING_STAGE_KEY = "_replication_rendering_stage"
+FORCE_WEBGL_DEFER_KEY = "_replication_force_webgl_defer"
+WEBGL_TRACE_TYPES: frozenset[str] = frozenset(
+    {
+        "surface",
+        "scatter3d",
+        "mesh3d",
+        "cone",
+        "streamtube",
+        "volume",
+        "isosurface",
+        "scattergl",
+        "heatmapgl",
+        "splom",
+        "parcoords",
+        "pointcloud",
+        "scatterpolargl",
+    }
+)
+_DEFER_WEBGL_CTX: ContextVar[bool] = ContextVar("_rep_defer_webgl", default=False)
 SUMMARY = "summary"
 PANEL_LABELS: dict[str, str] = {
     "structure": "📝 Produit et modèle",
@@ -138,3 +173,119 @@ def panel_note(text: str) -> None:
     st.markdown(
         f'<p class="rep-panel-note">{html.escape(text)}</p>', unsafe_allow_html=True
     )
+
+
+def _trace_type(trace: Any) -> str:
+    if isinstance(trace, dict):
+        return str(trace.get("type", "")).lower()
+    return str(getattr(trace, "type", "")).lower()
+
+
+def has_webgl_trace(fig: Any) -> bool:
+    """Return True when ``fig`` mounts at least one Plotly WebGL trace or 3D scene."""
+    if fig is None:
+        return False
+    traces = fig.get("data") if isinstance(fig, dict) else getattr(fig, "data", None)
+    if traces is not None:
+        for tr in traces:
+            if _trace_type(tr) in WEBGL_TRACE_TYPES:
+                return True
+    frames = (
+        fig.get("frames") if isinstance(fig, dict) else getattr(fig, "frames", None)
+    )
+    if frames:
+        for frame in frames:
+            fdata = (
+                frame.get("data")
+                if isinstance(frame, dict)
+                else getattr(frame, "data", None)
+            )
+            if fdata:
+                for tr in fdata:
+                    if _trace_type(tr) in WEBGL_TRACE_TYPES:
+                        return True
+    layout = (
+        fig.get("layout") if isinstance(fig, dict) else getattr(fig, "layout", None)
+    )
+    if isinstance(layout, dict):
+        return any(k.startswith("scene") for k in layout)
+    if layout is not None and hasattr(layout, "to_plotly_json"):
+        layout_json = layout.to_plotly_json()
+        if isinstance(layout_json, dict):
+            return any(k.startswith("scene") for k in layout_json)
+    return False
+
+
+def is_apptest_session() -> bool:
+    """Return True inside Streamlit's headless ``AppTest`` harness."""
+    ctx = get_script_run_ctx()
+    if ctx is None:
+        return False
+    if getattr(ctx, "session_id", None) == "test session id":
+        return True
+    try:
+        return "$$STREAMLIT_INTERNAL_KEY_TESTING" in st.session_state
+    except (AttributeError, KeyError, RuntimeError, TypeError):
+        return False
+
+
+def should_defer_webgl(
+    rendering_stage: str | None,
+    open_stage: str | None,
+) -> bool:
+    """Defer mounting WebGL charts in hidden tabs during live browser sessions.
+
+    All five tabs execute on every rerun to preserve sidebar widgets and the
+    ``ReplicationState`` chain, yet mounting every hidden 3D surface at once
+    exhausts Chromium's 16-context WebGL cap and leaves active 3D charts blank.
+    Inside headless ``AppTest`` (which inspects hidden tabs without firing tab
+    click reruns), WebGL charts still render unless ``FORCE_WEBGL_DEFER_KEY``
+    is explicitly set to ``True``.
+    """
+    if not rendering_stage or not open_stage or rendering_stage == open_stage:
+        return False
+    try:
+        forced = st.session_state.get(FORCE_WEBGL_DEFER_KEY)
+    except (AttributeError, KeyError, RuntimeError, TypeError):
+        forced = None
+    if isinstance(forced, bool):
+        return forced
+    return not is_apptest_session()
+
+
+@contextlib.contextmanager
+def webgl_defer_context(defer: bool) -> Iterator[None]:
+    """Scope WebGL deferral for the currently rendering tab."""
+    token = _DEFER_WEBGL_CTX.set(defer)
+    try:
+        yield
+    finally:
+        _DEFER_WEBGL_CTX.reset(token)
+
+
+def _wrap_plotly_for_webgl(orig: Callable[..., Any]) -> Callable[..., Any]:
+    if getattr(orig, "_rep_webgl_guard", False):
+        return orig
+
+    @functools.wraps(orig)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if _DEFER_WEBGL_CTX.get():
+            idx = 1 if (args and isinstance(args[0], DeltaGenerator)) else 0
+            fig = args[idx] if len(args) > idx else kwargs.get("figure_or_data")
+            if has_webgl_trace(fig):
+                dg = args[0] if (args and isinstance(args[0], DeltaGenerator)) else st
+                return dg.empty()
+        return orig(*args, **kwargs)
+
+    wrapper._rep_webgl_guard = True  # type: ignore[attr-defined]
+    return wrapper
+
+
+def install_webgl_guard() -> None:
+    """Idempotently guard ``st.plotly_chart`` against hidden-tab WebGL mounts."""
+    if hasattr(st, "plotly_chart"):
+        st.plotly_chart = _wrap_plotly_for_webgl(st.plotly_chart)
+    if hasattr(DeltaGenerator, "plotly_chart"):
+        DeltaGenerator.plotly_chart = _wrap_plotly_for_webgl(  # type: ignore[method-assign]
+            DeltaGenerator.plotly_chart
+        )

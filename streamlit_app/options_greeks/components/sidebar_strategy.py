@@ -120,10 +120,10 @@ def render_strategy_builder(
         st.session_state.sp_mode = False
         st.markdown(
             """
-        <div style="text-align: center; padding: 2rem 1rem; color: #94a3b8; font-size: 0.85rem; background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-radius: 10px; border: 1px dashed #cbd5e1; margin-top: 0.5rem;">
+        <div style="text-align: center; padding: 2rem 1rem; color: #475569; font-size: 0.85rem; background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-radius: 10px; border: 1px dashed #cbd5e1; margin-top: 0.5rem;">
             <div style="font-size: 2rem; margin-bottom: 0.75rem; opacity: 0.7;">📈</div>
-            <div style="font-weight: 500; color: #64748b;">Select a strategy to begin</div>
-            <div style="font-size: 0.75rem; margin-top: 0.5rem; color: #94a3b8;">Choose from vanilla options, spreads,<br/>straddles, and more complex strategies</div>
+            <div style="font-weight: 500; color: #334155;">Select a strategy to begin</div>
+            <div style="font-size: 0.75rem; margin-top: 0.5rem; color: #475569;">Choose from vanilla options, spreads,<br/>straddles, and more complex strategies</div>
         </div>
         """,
             unsafe_allow_html=True,
@@ -242,8 +242,8 @@ def render_strategy_builder(
                     {num_legs} leg{"s" if num_legs > 1 else ""}{" + 100 shares" if has_stock else ""}
                 </div>
             </div>
-            <div style="background: rgba(255,255,255,0.15); padding: 0.35rem 0.65rem; border-radius: 6px;">
-                <span style="color: #fbbf24; font-size: 0.7rem; font-weight: 600; text-transform: uppercase;">{"Multi-Leg" if num_legs > 1 else "Single"}</span>
+            <div style="background: rgba(15, 23, 42, 0.35); padding: 0.35rem 0.65rem; border-radius: 6px;">
+                <span style="color: #fde68a; font-size: 0.7rem; font-weight: 600; text-transform: uppercase;">{"Multi-Leg" if num_legs > 1 else "Single"}</span>
             </div>
         </div>
         {tooltip_html}
@@ -522,6 +522,7 @@ def _initialize_strategy_state(
                     "payout",
                     "choice_time_pct",
                     "power_n",
+                    "cap",
                 ):
                     if ekey in leg:
                         state[ekey] = leg[ekey]
@@ -529,15 +530,24 @@ def _initialize_strategy_state(
                     state["gap_trigger"] = round(
                         spot_price * leg["gap_trigger_factor"], 2
                     )
-                # Compute extra1 for types that need it
+                # Compute type-specific fields. Chooser stores choice_time_pct
+                # (resolved dynamically against T on every 2D/3D evaluation)
+                # instead of freezing an absolute choice_time at DEFAULT_DTE.
                 if inst_class == "chooser":
-                    maturity = DEFAULT_DTE / 365.0
-                    state["extra1"] = leg.get("choice_time_pct", 0.5) * maturity
+                    state["choice_time_pct"] = leg.get("choice_time_pct", 0.5)
+                    state["extra1"] = 0.0
                 elif inst_class == "power":
                     n_val = leg.get("power_n", 2.0)
                     state["extra1"] = n_val
                     # Strike must be in S^n space for ATM: K = S^n
                     state["strike"] = round(spot_price**n_val, 2)
+                elif inst_class == "capped_power":
+                    n_val = leg.get("power_n", 2.0)
+                    state["extra1"] = n_val
+                    state["strike"] = round(spot_price**n_val, 2)
+                    state["cap"] = leg.get("cap", round(0.5 * state["strike"], 2))
+                elif inst_class == "powered":
+                    state["extra1"] = float(leg.get("power_n", 2))
                 elif inst_class == "gap":
                     state["extra1"] = round(
                         spot_price * leg.get("gap_trigger_factor", 1.05), 2

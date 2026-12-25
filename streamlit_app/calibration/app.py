@@ -59,6 +59,7 @@ from config.constants import (
     SNAPSHOT_CACHE_MAX_ENTRIES,
     SURFACE_CACHE_MAX_ENTRIES,
 )
+from config.styles import inject_calibration_styles
 from services import (
     custom_model_service,
     data_loader,
@@ -78,6 +79,7 @@ from tabs import (
 )
 from tabs._helpers import render_tab_safe
 
+from streamlit_app.common.plotly_fullscreen_fix import inject_plotly_fullscreen_fix
 from streamlit_app.i18n import activate_translation, language_selector, t
 from streamlit_app.i18n.catalog_calibration import CALIBRATION_EN_TO_FR
 from streamlit_app.simulation.config.styles import (  # type: ignore
@@ -261,30 +263,54 @@ def _evaluate_slice_points_cached(
 # Page setup
 # ======================================================================
 
+def _header_badge_text(results_map: dict) -> str:
+    """Accurate model / solver / run counts for the compact header badge."""
+    if not results_map:
+        return "Educational Tool"
+    n_models = len(results_map)
+    solvers_seen: set[str] = set()
+    n_runs = 0
+    for per_solver in results_map.values():
+        if not isinstance(per_solver, dict):
+            continue
+        for solver_name, slot in per_solver.items():
+            solvers_seen.add(solver_name)
+            n_runs += len(slot) if isinstance(slot, dict) else 1
+    n_solvers = len(solvers_seen)
+    return (
+        f"{n_models} model{'s' if n_models != 1 else ''} · "
+        f"{n_solvers} solver{'s' if n_solvers != 1 else ''} · "
+        f"{n_runs} run{'s' if n_runs != 1 else ''}"
+    )
+
+
+def _render_header(slot, results_map: dict) -> None:
+    with slot.container():
+        render_compact_header(
+            title="Model Calibration Explorer",
+            subtitle="Watch stochastic-model calibration converge in real time — "
+            "compare LM-JAX, Differential Evolution, Nelder-Mead and L-BFGS-B "
+            "on synthetic ground truth or real SPX option chains.",
+            badge=_header_badge_text(results_map),
+        )
+
+
 st.set_page_config(
     page_title=t("Model Calibration Explorer", "Explorateur de calibration de modèles"),
     page_icon="🎯",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 inject_styles()
+inject_calibration_styles()
+inject_plotly_fullscreen_fix()
 language_selector()
 activate_translation(CALIBRATION_EN_TO_FR, source_lang="en")
 state_manager.init_state()
 
 results = state_manager.get("calib_results") or {}
-header_badge = (
-    f"{len(results)} solver{'s' if len(results) > 1 else ''} · ready to inspect"
-    if results
-    else "Educational Tool"
-)
-render_compact_header(
-    title="Model Calibration Explorer",
-    subtitle="Watch stochastic-model calibration converge in real time — "
-    "compare LM-JAX, Differential Evolution, Nelder-Mead and L-BFGS-B "
-    "on synthetic ground truth or real SPX option chains.",
-    badge=header_badge,
-)
+header_slot = st.empty()
+_render_header(header_slot, results)
 
 # One-shot banner consumed when the previous script run ended because
 # the user pressed the ⏹ Stop button. The flag is flipped by the Stop
@@ -558,6 +584,9 @@ if run_clicked:
                     "de_seed": int(solver_settings.get("de_seed", 42)),
                 },
             )
+            # Refresh the header badge immediately after committing results so
+            # it never stays stuck on "Educational Tool" until the next rerun.
+            _render_header(header_slot, results)
 
 
 # ======================================================================

@@ -37,7 +37,7 @@ import pandas as pd
 import streamlit as st
 
 from backend.hedging import HedgePortfolio
-from backend.hedging.backtest import BacktestResult
+from backend.hedging.backtest import _REGRESSION_NOTE, BacktestResult
 from backend.utils.constants.replication import BACKTEST_N_PATHS
 from backend.utils.logging import get_logger
 from streamlit_app.replication.charts import viz
@@ -76,6 +76,7 @@ from streamlit_app.replication.components.backtest_pedagogy import (
     render_backtest_overview,
     render_distribution_guide,
     render_replay_guide,
+    static_hedge_worsening_warning,
 )
 from streamlit_app.replication.components.chart_help import plot_chart
 from streamlit_app.replication.components.format import (
@@ -157,9 +158,10 @@ def called_answer(split: pd.DataFrame) -> str:
     return CALLED_OPTIONS[0 if row.std_hedged < row.std_unhedged else 1]
 
 
-def called_why(split: pd.DataFrame, answer: str) -> str:
+def called_why(split: pd.DataFrame, answer: str, *, notional: float = 100.0) -> str:
     """« Pourquoi » of the call card: the note dies at the call, the vanillas do
     not, with the std of each group of paths. True for either answer."""
+    scale = 100.0 / float(notional) if float(notional) > 0.0 else 1.0
     s = split.set_index("subset")
     c, n = s.loc["called"], s.loc["not_called"]
     head = (
@@ -175,13 +177,13 @@ def called_why(split: pd.DataFrame, answer: str) -> str:
         )
     text = (
         f"{head} Écart type sur les trajectoires rappelées : "
-        f"{fr_num(c.std_hedged, 1)} couvert contre {fr_num(c.std_unhedged, 1)} "
-        "non couvert."
+        f"{fr_num(scale * c.std_hedged, 1)} couvert contre "
+        f"{fr_num(scale * c.std_unhedged, 1)} non couvert."
     )
     if np.isfinite(n.std_hedged):
         text += (
-            f" Non rappelées : {fr_num(n.std_hedged, 1)} contre "
-            f"{fr_num(n.std_unhedged, 1)}."
+            f" Non rappelées : {fr_num(scale * n.std_hedged, 1)} contre "
+            f"{fr_num(scale * n.std_unhedged, 1)}."
         )
     return text
 
@@ -275,8 +277,9 @@ def tail_warning(res: BacktestResult, callable_note: bool) -> str | None:
     """
     if tail_change(res) is None:
         return None
-    var = res.var[0.99] - res.unhedged_var[0.99]
-    cvar = res.cvar[0.99] - res.unhedged_cvar[0.99]
+    scale = 100.0 / float(res.notional) if float(res.notional) > 0.0 else 1.0
+    var = scale * (res.var[0.99] - res.unhedged_var[0.99])
+    cvar = scale * (res.cvar[0.99] - res.unhedged_cvar[0.99])
     text = (
         f"La queue s’alourdit : VaR 99 % {fr_signed(var, 2)} pt et "
         f"CVaR 99 % {fr_signed(cvar, 2)} pt contre le book non couvert. "
@@ -353,9 +356,18 @@ def _book_caption(hedge: HedgeResult) -> None:
 
 def _books_strip(books: backtest.ThreeBooks, notional: float = 100.0) -> None:
     """Five summary KPIs of the hedged vs unhedged books on one strip."""
-    scale = 100.0 / float(notional)
+    scale = 100.0 / float(notional) if float(notional) > 0.0 else 1.0
     unh, held, unw = (books.stats.loc[b] for b in backtest.BOOKS)
-    red = 0.0 if float(unh["std"]) == 0.0 else 1.0 - float(held["std"]) / float(unh["std"])
+    show_unwound = bool(np.any(books.called)) or any(
+        abs(float(held[c]) - float(unw[c])) > 1e-9
+        for c in ("mean", "std", "var_99", "cvar_99")
+        if c in books.stats.columns
+    )
+    red = (
+        0.0
+        if float(unh["std"]) == 0.0
+        else 1.0 - float(held["std"]) / float(unh["std"])
+    )
     whole = round(100.0 * red)
     red_str = f"0{NNBSP}%" if whole == 0 else f"{fr_signed(float(whole), 0)}{NNBSP}%"
     red_tone = "gain" if whole > 0 else ("loss" if whole < 0 else "neutral")
@@ -364,13 +376,32 @@ def _books_strip(books: backtest.ThreeBooks, notional: float = 100.0) -> None:
     cvar_val = scale * float(held.cvar_99)
     var_tone = "loss" if var_val > 0.0 else ("gain" if var_val < 0.0 else "neutral")
     cvar_tone = "loss" if cvar_val > 0.0 else ("gain" if cvar_val < 0.0 else "neutral")
+    unw_std_txt = (
+        f", statique débouclé au rappel{NNBSP}: {_pct(scale * float(unw['std']))}"
+        if show_unwound
+        else ""
+    )
+    unw_var_txt = (
+        f", statique débouclé au rappel{NNBSP}: {_pct(scale * float(unw.var_99))}"
+        if show_unwound
+        else ""
+    )
+    unw_cvar_txt = (
+        f", statique débouclé au rappel{NNBSP}: {_pct(scale * float(unw.cvar_99))}"
+        if show_unwound
+        else ""
+    )
+    unw_red_txt = (
+        f", contre {_pct(scale * float(unw['std']))} en statique débouclé au rappel"
+        if show_unwound
+        else ""
+    )
     stat_strip(
         [
             Stat(
                 "Écart type couvert",
                 _pct(scale * float(held["std"])),
-                f"Statique tenu{NNBSP}: {_pct(scale * float(held['std']))}, statique "
-                f"débouclé au rappel{NNBSP}: {_pct(scale * float(unw['std']))}, "
+                f"Statique tenu{NNBSP}: {_pct(scale * float(held['std']))}{unw_std_txt}, "
                 f"non couvert{NNBSP}: {_pct(scale * float(unh['std']))}.",
             ),
             Stat(
@@ -383,16 +414,14 @@ def _books_strip(books: backtest.ThreeBooks, notional: float = 100.0) -> None:
             Stat(
                 f"VaR 99{NNBSP}% couverte",
                 _pct(var_val),
-                f"Statique tenu{NNBSP}: {_pct(var_val)}, statique "
-                f"débouclé au rappel{NNBSP}: {_pct(scale * float(unw.var_99))}, "
+                f"Statique tenu{NNBSP}: {_pct(var_val)}{unw_var_txt}, "
                 f"non couvert{NNBSP}: {_pct(scale * float(unh.var_99))}.",
                 var_tone,
             ),
             Stat(
                 f"CVaR 99{NNBSP}% couverte",
                 _pct(cvar_val),
-                f"Statique tenu{NNBSP}: {_pct(cvar_val)}, statique "
-                f"débouclé au rappel{NNBSP}: {_pct(scale * float(unw.cvar_99))}, "
+                f"Statique tenu{NNBSP}: {_pct(cvar_val)}{unw_cvar_txt}, "
                 f"non couvert{NNBSP}: {_pct(scale * float(unh.cvar_99))}.",
                 cvar_tone,
             ),
@@ -400,8 +429,7 @@ def _books_strip(books: backtest.ThreeBooks, notional: float = 100.0) -> None:
                 "Réduction du risque",
                 red_str,
                 f"{red_noun} de l’écart type du statique tenu ({_pct(scale * float(held['std']))}) "
-                f"face au non couvert ({_pct(scale * float(unh['std']))}), contre "
-                f"{_pct(scale * float(unw['std']))} en statique débouclé au rappel.",
+                f"face au non couvert ({_pct(scale * float(unh['std']))}){unw_red_txt}.",
                 red_tone,
             ),
         ]
@@ -413,7 +441,9 @@ def _distribution_section(
     res: BacktestResult,
     split: pd.DataFrame,
     ts: TermSheet,
+    hp: HedgePortfolio,
     model: str,
+    mode: str,
     callable_note: bool,
 ) -> None:
     """Chart 2: unified P&L distribution & 3-book risk + scatter / split views."""
@@ -456,9 +486,9 @@ def _distribution_section(
         table = scatter_table(res, ts)
         formats = SCATTER_FORMATS
     else:
-        fig = split_figure(split)
-        example = split_example(split)
-        table = split_table(split)
+        fig = split_figure(split, notional=ts.notional)
+        example = split_example(split, notional=ts.notional)
+        table = split_table(split, notional=ts.notional)
         formats = SPLIT_FORMATS
 
     plot_chart(
@@ -468,7 +498,7 @@ def _distribution_section(
         **viz.STREAMLIT_CHART_KWARGS,
     )
     if view == DIST_VIEW_SPLIT:
-        reading_line(called_why(split, called_answer(split)))
+        reading_line(called_why(split, called_answer(split), notional=ts.notional))
     elif view == DIST_VIEW_SCATTER:
         reading_line(
             "Chaque point place une trajectoire selon le niveau final du sous-jacent"
@@ -476,11 +506,20 @@ def _distribution_section(
             "statique décroche de la note."
         )
     else:
-        reading_line(books_reading(books.stats, callable_note=callable_note))
+        reading_line(
+            books_reading(
+                books.stats, callable_note=callable_note, notional=ts.notional
+            )
+        )
     if view == DIST_VIEW_COMBINED:
         warning = tail_warning(res, callable_note)
         if warning is not None:
             st.warning(warning)
+        mismatch_warn = static_hedge_worsening_warning(res, hp, ts, mode)
+        if mismatch_warn is not None:
+            st.warning(mismatch_warn)
+        if callable_note and "régression" in books.message:
+            st.info(_REGRESSION_NOTE.strip())
     gain = None
     if callable_note:
         mean = books.stats["mean"]
@@ -654,7 +693,9 @@ def render(state: ReplicationState) -> None:
                 underlying_qty=float(hedge.portfolio.underlying_qty),
             )
         else:
-            panel_note("La couverture rejouée se règle dans l’onglet «\u00a0Couvrir\u00a0».")
+            panel_note(
+                "La couverture rejouée se règle dans l’onglet «\u00a0Couvrir\u00a0»."
+            )
         shocks = stress_controls_card(active_model)
     st.markdown(
         section_header_html("📉", "Rejouer le book couvert"),
@@ -668,9 +709,7 @@ def render(state: ReplicationState) -> None:
         render_stale_banner(state, "backtest")
         if not state.chain_ready("hedge"):
             verb = "Corrigez" if state.status("hedge") == "invalid" else "Recalculez"
-            st.info(
-                f"{verb} d’abord l’onglet «\u00a0Couvrir\u00a0», puis revenez ici."
-            )
+            st.info(f"{verb} d’abord l’onglet «\u00a0Couvrir\u00a0», puis revenez ici.")
             return
         if not st.button(
             "Recalculer sur la couverture actuelle",
@@ -685,9 +724,7 @@ def render(state: ReplicationState) -> None:
     hedge_key = fingerprint(ts, model, hp)
     premium = _cached_note_price(state, ts, ts_key, model)
     start = time.perf_counter()
-    with st.spinner(
-        f"Rejeu du book sur {fr_num(BACKTEST_N_PATHS, 0)} trajectoires…"
-    ):
+    with st.spinner(f"Rejeu du book sur {fr_num(BACKTEST_N_PATHS, 0)} trajectoires…"):
         res, books = _backtest_and_books(hedge_key, ts, hp, model, premium)
     split = backtest.split_by_call(res)
     state.put(
@@ -700,13 +737,9 @@ def render(state: ReplicationState) -> None:
     _book_caption(hedge)
     render_backtest_overview(ts)
     _books_strip(books, notional=ts.notional)
-    stress_surface_section(
-        ts, hp, model, hedge_key, ts_key=ts_key, shocks=shocks
-    )
-    _distribution_section(books, res, split, ts, model, callable_note)
-    _replay_section(
-        ts, hp, model, ts_key, hedge_key, callable_note, note_price=premium
-    )
+    stress_surface_section(ts, hp, model, hedge_key, ts_key=ts_key, shocks=shocks)
+    _distribution_section(books, res, split, ts, hp, model, hedge.mode, callable_note)
+    _replay_section(ts, hp, model, ts_key, hedge_key, callable_note, note_price=premium)
     st.markdown(
         section_header_html("📘", "Fondements théoriques du backtest"),
         unsafe_allow_html=True,

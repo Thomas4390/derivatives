@@ -17,23 +17,20 @@ fixing ``S0``) and the remaining time ``τ``. Hypotheses, stated in the app:
   remaining observation dates ``t_k > T - τ`` count. A date falling exactly on
   ``T - τ`` is past.
 
-Engine: ``backend.accel`` (Rust, Numba fallback) on explicit normals, the
-``SURFACE_STEPS_PER_YEAR`` grid (the Greeks grid, 48 steps per year), so every
-node ``τ = k / 48`` and every remaining date fall on grid steps. Heston-Nandi
-and NGARCH-Q step one trading day, so their grid is the daily pricing grid
-(``PRICING_STEPS_PER_YEAR``, nodes ``τ = k / 252``). The path starts from ``S``
-against a fixing at ``S0``, by the device of
-``backend.hedging.backtest.note_values``: under GBM and Heston the first step's
-normals carry the jump (``_shift_first_step``, the device of the stress), the
-four others start from ``S`` with the kernel's ``fixing`` at ``S0`` on unchanged
-normals. The two routes agree to rounding above the knock-in barrier (checked
-under GBM). On the barrier itself the kernel counts a start at ``S <= KI`` as
-knocked in, while the shifted normals only check from the first step: under the
-four others that one column reads the note already knocked in. One matrix of normals serves the whole grid (common random numbers):
-node ``τ`` uses its first ``k`` steps, so the surface is smooth in both
-directions. The Rust kernel compiles nothing
-per shape, so no grid padding is needed (the padded grid of ruling R34 exists
-for the JAX Greeks only).
+Engine: ``backend.accel`` (Rust, Numba fallback) through
+``price_note_spot_ladder(..., fixing=market.spot)``. Notes with a continuously
+monitored knock-in barrier and daily GARCH models (Heston-Nandi, NGARCH-Q) run
+on the daily pricing grid (``PRICING_STEPS_PER_YEAR = 252``), matching the
+Pricer tab without Broadie-Glasserman-Kou discretisation bias. Discrete,
+maturity-only and capital-protected notes under continuous-time models use
+``SURFACE_STEPS_PER_YEAR`` (48 steps per year), so every node ``τ = k / 48``
+and every remaining observation date fall on grid steps. Each path starts at
+``S`` against the original fixing ``S0`` on common random numbers across the
+whole grid: under continuous monitoring, starting at ``S <= KI`` activates the
+knock-in barrier immediately, whereas under discrete or maturity monitoring
+the barrier is only checked on future observation dates. The Rust kernel
+compiles nothing per shape, so no grid padding is needed (the padded grid of
+ruling R34 exists for the JAX Greeks only).
 
 Implied volatility surface
 --------------------------
@@ -108,7 +105,7 @@ class NoteSurface:
     n_paths : int
         Paths per grid point (the same normals everywhere).
     steps_per_year : int
-        Simulation grid, 252 under the GARCH models, else 48.
+        Simulation grid: 252 under GARCH models or continuous-barrier notes, else 48.
     model : str
         One of ``MODEL_NAMES``.
     elapsed_s : float
@@ -148,6 +145,15 @@ class VolSurface:
 _DAILY_FAMILIES: frozenset[str] = frozenset({"heston_nandi", "ngarch_q"})
 
 
+def _surface_steps_per_year(ts: TermSheet, kernel_name: str) -> int:
+    """Daily grid (252/yr) for GARCH models and continuous-barrier notes, else 48/yr."""
+    if kernel_name in _DAILY_FAMILIES or (
+        ts.kind != "capital_protected" and ts.barrier_monitoring == "continuous"
+    ):
+        return PRICING_STEPS_PER_YEAR
+    return SURFACE_STEPS_PER_YEAR
+
+
 def surface_spots(ts: TermSheet | None = None) -> np.ndarray:
     """Spot axis of V(S, τ), as fractions of ``S0`` (expanded for CPN caps)."""
     hi = float(SURFACE_SPOT_MAX)
@@ -185,7 +191,7 @@ def note_value_surface(
     start = time.perf_counter()
     km = kernel_model(calibrate_models(market, ts.maturity)[model_name])
     name = km[0]
-    spy = PRICING_STEPS_PER_YEAR if name in _DAILY_FAMILIES else SURFACE_STEPS_PER_YEAR
+    spy = _surface_steps_per_year(ts, name)
     n_full = max(1, round(spy * ts.maturity))
     dt = ts.maturity / n_full
     full = note_spec_from_product(ts.build_note(), n_full, market.rate)
@@ -342,7 +348,9 @@ def _phoenix_fair_coupon(
         alive = j <= stop_obs
         pay = alive & (obs_lv[:, j] >= cb)
         if memory:
-            unit_pv += np.where(pay, (1.0 + unpaid) * per_obs_unit * 100.0 * obs_df[j], 0.0)
+            unit_pv += np.where(
+                pay, (1.0 + unpaid) * per_obs_unit * 100.0 * obs_df[j], 0.0
+            )
             unpaid = np.where(pay, 0.0, np.where(alive, unpaid + 1.0, unpaid))
         else:
             unit_pv += np.where(pay, per_obs_unit * 100.0 * obs_df[j], 0.0)
@@ -376,7 +384,7 @@ def design_surface(
     start = time.perf_counter()
     km = kernel_model(calibrate_models(market, ts.maturity)[model_name])
     name = km[0]
-    spy = PRICING_STEPS_PER_YEAR if name in _DAILY_FAMILIES else SURFACE_STEPS_PER_YEAR
+    spy = _surface_steps_per_year(ts, name)
     n_steps = max(1, round(spy * ts.maturity))
     spec = note_spec_from_product(ts.build_note(), n_steps, market.rate)
     time_grid = np.linspace(0.0, ts.maturity, n_steps + 1)
@@ -416,7 +424,11 @@ def design_surface(
         )
 
     def _rust_point(
-        grid_arr: np.ndarray, xs_arr: np.ndarray, ys_arr: np.ndarray, cx: float, cy: float
+        grid_arr: np.ndarray,
+        xs_arr: np.ndarray,
+        ys_arr: np.ndarray,
+        cx: float,
+        cy: float,
     ) -> float:
         """Reuse ``grid[iy, ix]`` when ``(cx, cy)`` is already on the grid to avoid a 2nd MC run."""
         ix_hits = np.flatnonzero(np.abs(xs_arr - cx) <= 1e-12)
@@ -427,28 +439,41 @@ def design_surface(
         return float(cur_grid[0, 0]) if cur_grid is not None else float("nan")
 
     if ts.kind == "phoenix":
-        xs = _axis_including(np.arange(50.0, 90.0, 5.0), 100.0 * ts.ki_barrier, 35.0, 90.0)
+        xs = _axis_including(
+            np.arange(50.0, 90.0, 5.0), 100.0 * ts.ki_barrier, 35.0, 100.0
+        )
         ys = _axis_including(
             np.arange(85.0, 120.0, 5.0), 100.0 * ts.autocall_trigger, 75.0, 130.0
         )
         grid = _rust_grid(xs, ys)
         if grid is not None:
-            cur_z = _rust_point(grid, xs, ys, 100.0 * ts.ki_barrier, 100.0 * ts.autocall_trigger)
+            cur_z = _rust_point(
+                grid, xs, ys, 100.0 * ts.ki_barrier, 100.0 * ts.autocall_trigger
+            )
         else:
             _, spots = spot_paths(
-                spec, km, market.spot, market.rate, market.dividend_yield,
-                ts.maturity, n_steps, n_paths, seed,
+                spec,
+                km,
+                market.spot,
+                market.rate,
+                market.dividend_yield,
+                ts.maturity,
+                n_steps,
+                n_paths,
+                seed,
             )
             levels = spots / market.spot
             target_val = 100.0 * (1.0 - target_margin)
             grid = np.full((ys.size, xs.size), np.nan, dtype=np.float64)
+            cb = ts.coupon_barrier
             for iy, trig_pct in enumerate(ys):
                 trig = float(trig_pct) / 100.0
+                if trig < cb - 1e-9:
+                    continue
                 for ix, ki_pct in enumerate(xs):
                     ki = float(ki_pct) / 100.0
-                    if ki > trig + 1e-9:
+                    if ki > cb + 1e-9 or ki > trig + 1e-9:
                         continue
-                    cb = min(max(ts.coupon_barrier, ki), trig)
                     grid[iy, ix] = _phoenix_fair_coupon(
                         levels,
                         spec.obs_steps,
@@ -499,15 +524,26 @@ def design_surface(
         )
 
     if ts.kind == "reverse_convertible":
-        xs = _axis_including(np.arange(50.0, 95.0, 5.0), 100.0 * ts.ki_barrier, 35.0, 95.0)
+        xs = _axis_including(
+            np.arange(50.0, 95.0, 5.0), 100.0 * ts.ki_barrier, 35.0, 100.0
+        )
         ys = _axis_including(np.arange(0.0, 7.0, 1.0), 100.0 * target_margin, 0.0, 10.0)
         grid = _rust_grid(xs, ys)
         if grid is not None:
-            cur_z = _rust_point(grid, xs, ys, 100.0 * ts.ki_barrier, 100.0 * target_margin)
+            cur_z = _rust_point(
+                grid, xs, ys, 100.0 * ts.ki_barrier, 100.0 * target_margin
+            )
         else:
             _, spots = spot_paths(
-                spec, km, market.spot, market.rate, market.dividend_yield,
-                ts.maturity, n_steps, n_paths, seed,
+                spec,
+                km,
+                market.spot,
+                market.rate,
+                market.dividend_yield,
+                ts.maturity,
+                n_steps,
+                n_paths,
+                seed,
             )
             levels = spots / market.spot
             s_mat = levels[:, -1]
@@ -524,7 +560,8 @@ def design_surface(
                 ki = float(ki_pct) / 100.0
                 ki_hit = min_path <= ki
                 cap_by_ki[ix] = float(
-                    np.mean(np.where(ki_hit & (s_mat < 1.0), 100.0 * s_mat, 100.0)) * mat_df
+                    np.mean(np.where(ki_hit & (s_mat < 1.0), 100.0 * s_mat, 100.0))
+                    * mat_df
                 )
             for iy, m_pct in enumerate(ys):
                 target_val = 100.0 - float(m_pct)
@@ -532,7 +569,8 @@ def design_surface(
                 grid[iy, :] = np.where(rate >= 0.0, rate, np.nan)
             cur_ki_hit = min_path <= ts.ki_barrier
             cur_cap = float(
-                np.mean(np.where(cur_ki_hit & (s_mat < 1.0), 100.0 * s_mat, 100.0)) * mat_df
+                np.mean(np.where(cur_ki_hit & (s_mat < 1.0), 100.0 * s_mat, 100.0))
+                * mat_df
             )
             cur_z = 100.0 * (100.0 * (1.0 - target_margin) - cur_cap) / leg
         return DesignSurface(
@@ -575,15 +613,24 @@ def design_surface(
             cur_z = None
     else:
         _, spots = spot_paths(
-            spec, km, market.spot, market.rate, market.dividend_yield,
-            ts.maturity, n_steps, n_paths, seed,
+            spec,
+            km,
+            market.spot,
+            market.rate,
+            market.dividend_yield,
+            ts.maturity,
+            n_steps,
+            n_paths,
+            seed,
         )
         levels = spots / market.spot
         upside = np.maximum(levels[:, -1] - 1.0, 0.0)
         prot_pv = 100.0 * ts.protection_level * mat_df
         grid = np.empty((ys.size, xs.size), dtype=np.float64)
         for iy, cap_pct in enumerate(ys):
-            capped_mean = float(np.mean(np.minimum(upside, float(cap_pct) / 100.0 - 1.0)))
+            capped_mean = float(
+                np.mean(np.minimum(upside, float(cap_pct) / 100.0 - 1.0))
+            )
             grid[iy, :] = prot_pv + xs * capped_mean * mat_df
         cur_z = None
         if cur_cap is not None:

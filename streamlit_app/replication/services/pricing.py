@@ -140,6 +140,7 @@ __all__ = [
     "fair_coupon_from_price",
     "fair_coupon_from_view",
     "issuer_view",
+    "paired_std_error",
     "price",
 ]
 
@@ -202,6 +203,8 @@ class PriceResult:
     sampling_s: float = 0.0
     engine_s: float = 0.0
     option_bricks: dict[str, float] = dataclasses.field(default_factory=dict)
+    unit_residuals: np.ndarray | None = None
+    crn_key: tuple[int, tuple[str, ...]] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -373,6 +376,44 @@ def _option_bricks(
     return {"Call acheté": options}
 
 
+def _unit_residuals(y: np.ndarray, samples: Samples) -> np.ndarray:
+    """Centered sampling-unit means (float32) for paired CRN SE across models."""
+    arr = np.asarray(y, dtype=np.float64)
+    if samples.control is not None:
+        x = samples.control
+        xc = x - x.mean()
+        var_x = float(xc @ xc)
+        beta = float((arr - arr.mean()) @ xc) / var_x if var_x > 0.0 else 0.0
+        arr = arr - beta * (x - samples.control_mean)
+    units = arr.reshape(-1, samples.unit_size).mean(axis=1)
+    return np.asarray(units - units.mean(), dtype=np.float32)
+
+
+def paired_std_error(res_a: PriceResult, res_b: PriceResult) -> float:
+    """Standard error of ``res_b.price - res_a.price``, using CRN pairing when valid.
+
+    When both results share the same seed, variance-reduction switches and
+    sampling-unit layout, computes the paired sample standard error of the
+    per-unit differences so common-random-number correlation is accounted for.
+    Otherwise falls back to independent quadrature ``hypot(se_a, se_b)``.
+    """
+    ra = getattr(res_a, "unit_residuals", None)
+    rb = getattr(res_b, "unit_residuals", None)
+    ka = getattr(res_a, "crn_key", None)
+    kb = getattr(res_b, "crn_key", None)
+    if (
+        ra is not None
+        and rb is not None
+        and ka is not None
+        and ka == kb
+        and ra.shape == rb.shape
+        and ra.size > 1
+    ):
+        diff = rb.astype(np.float64) - ra.astype(np.float64)
+        return float(diff.std(ddof=1) / math.sqrt(diff.size))
+    return math.hypot(res_a.std_error, res_b.std_error)
+
+
 # --- pricing ------------------------------------------------------------------
 
 
@@ -410,6 +451,8 @@ def price(
     pv = samples.pv[0]
     pv_no_coupon = pv - samples.coupon_pv
     value, std_error = estimate(pv, samples)
+    residuals = _unit_residuals(pv, samples)
+    crn_key = (int(seed), tuple(sorted(variance_reduction)))
     zero_coupon = _zero_coupon(spec, sim)
     coupons = estimate(samples.coupon_pv, samples)[0] if spec.coupon_per_obs else 0.0
     options = estimate(pv_no_coupon, samples)[0] - zero_coupon
@@ -426,8 +469,7 @@ def price(
         else:
             idx = np.searchsorted(spec.obs_steps, called_steps)
             valid = (idx < spec.obs_steps.size) & (
-                spec.obs_steps[np.minimum(idx, spec.obs_steps.size - 1)]
-                == called_steps
+                spec.obs_steps[np.minimum(idx, spec.obs_steps.size - 1)] == called_steps
             )
             autocall_probs = (
                 np.bincount(idx[valid], minlength=spec.obs_steps.size).astype(
@@ -466,6 +508,8 @@ def price(
         sampling_s=samples.sampling_s,
         engine_s=samples.engine_s,
         option_bricks=opt_bricks,
+        unit_residuals=residuals,
+        crn_key=crn_key,
     )
 
 
@@ -744,11 +788,7 @@ def _rc_option_column(
         no_coupon, sim.model, s0, sim.r, sim.q, sim.T, sim.n_steps, n_paths, seed
     ).pv
     barrier = ts.ki_barrier * s0
-    q_eff = (
-        spec.decrement_rate
-        if spec.decrement_mode == 1
-        else sim.q
-    )
+    q_eff = spec.decrement_rate if spec.decrement_mode == 1 else sim.q
     if spec.ki_at_maturity:
         # European maturity barrier: exact Put(K=B) + (S0 - B) * DigitalPut(K=B).
         put_b = float(bs_price(s0, barrier, sim.T, sim.r, sigma, False, q_eff))
@@ -865,9 +905,7 @@ def closed_form_checks(
         columns.append((label, payoffs[:, j], float(formula)))
     # BGK is an O(1/m) asymptotic approximation valid for frequent monitoring
     # (daily or >= 52 dates) or exact European maturity barriers.
-    rc_cf_valid = (
-        spec.ki_at_maturity or spec.ki_every_step or len(spec.obs_steps) >= 52
-    )
+    rc_cf_valid = spec.ki_at_maturity or spec.ki_every_step or len(spec.obs_steps) >= 52
     if ts.kind == "reverse_convertible" and spec.decrement_mode != 2 and rc_cf_valid:
         columns.append(_rc_option_column(ts, spec, sim, n_paths, seed, sigma))
     for label, sample, formula in columns:

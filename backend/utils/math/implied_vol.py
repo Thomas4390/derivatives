@@ -18,7 +18,7 @@ from backend.utils.math.black_scholes import bs_price, d1_d2
 from backend.utils.math.distributions import norm_pdf
 
 
-@njit(fastmath=True, cache=True)
+@njit(cache=True)
 def implied_volatility(
     price: float,
     spot: float,
@@ -64,7 +64,18 @@ def implied_volatility(
         ``[IV_SIGMA_MIN, VOLATILITY_MAX]``, which converges for deep
         ITM/OTM inputs where a bare Newton step overshoots and oscillates.
     """
-    if time_to_expiry <= 0:
+    if not (
+        math.isfinite(price)
+        and math.isfinite(spot)
+        and math.isfinite(strike)
+        and math.isfinite(time_to_expiry)
+        and math.isfinite(rate)
+        and math.isfinite(dividend_yield)
+        and spot > 0.0
+        and strike > 0.0
+        and price > 0.0
+        and time_to_expiry > 0.0
+    ):
         return math.nan
 
     # No-arbitrage bounds: a European price outside [intrinsic, forward
@@ -78,8 +89,7 @@ def implied_volatility(
     else:
         lower_bound = disc_strike - disc_spot
         upper_bound = disc_strike
-    if lower_bound < 0.0:
-        lower_bound = 0.0
+    lower_bound = max(lower_bound, 0.0)
     if price <= 0.0 or price < lower_bound - tol or price > upper_bound + tol:
         return math.nan
 

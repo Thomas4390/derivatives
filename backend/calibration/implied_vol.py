@@ -46,7 +46,7 @@ class ImpliedVolCalibrator(BaseCalibrator):
     def calibrate(self, market_data: OptionMarketData) -> CalibrationResult:
         t0 = time.time()
 
-        iv_mat_pairs = []
+        iv_quote_triples = []
         for q in market_data.quotes:
             try:
                 iv = implied_volatility(
@@ -59,13 +59,13 @@ class ImpliedVolCalibrator(BaseCalibrator):
                     dividend_yield=market_data.dividend_yield,
                 )
                 if iv > 0 and np.isfinite(iv):
-                    iv_mat_pairs.append((iv, q.maturity))
+                    iv_quote_triples.append((iv, q.strike, q.maturity))
             except (ValueError, RuntimeError) as e:
                 logger.debug(
                     "IV inversion failed for K=%.1f T=%.3f: %s", q.strike, q.maturity, e
                 )
 
-        if not iv_mat_pairs:
+        if not iv_quote_triples:
             return CalibrationResult(
                 model=GBMModel(sigma=0.20),
                 objective_value=float("inf"),
@@ -76,14 +76,34 @@ class ImpliedVolCalibrator(BaseCalibrator):
                 diagnostics={"error": "all IV inversions failed"},
             )
 
-        iv_arr = np.array([p[0] for p in iv_mat_pairs])
+        iv_arr = np.array([p[0] for p in iv_quote_triples], dtype=float)
 
         if self.weighting == "vega" and len(iv_arr) > 1:
-            # Weight by sqrt(T) as vega proxy (higher T → more weight)
-            mats = np.array([p[1] for p in iv_mat_pairs])
-            if len(mats) == len(iv_arr):
-                weights = np.sqrt(mats)
-                weights /= np.sum(weights)
+            # Weight by true Black-Scholes Vega so ATM options carry higher
+            # weight than deep-OTM/ITM wings even within a single maturity.
+            strikes = np.array([p[1] for p in iv_quote_triples], dtype=float)
+            mats = np.array([p[2] for p in iv_quote_triples], dtype=float)
+            sqrt_t = np.sqrt(np.maximum(mats, 1e-10))
+            d1 = (
+                np.log(market_data.spot / strikes)
+                + (
+                    market_data.rate
+                    - market_data.dividend_yield
+                    + 0.5 * iv_arr * iv_arr
+                )
+                * mats
+            ) / (iv_arr * sqrt_t)
+            pdf_d1 = np.exp(-0.5 * d1 * d1) / np.sqrt(2.0 * np.pi)
+            vegas = (
+                market_data.spot
+                * np.exp(-market_data.dividend_yield * mats)
+                * pdf_d1
+                * sqrt_t
+            )
+            vegas = np.maximum(vegas, 0.0)
+            total_vega = float(np.sum(vegas))
+            if total_vega > 0.0 and np.isfinite(total_vega):
+                weights = vegas / total_vega
                 sigma = float(np.dot(weights, iv_arr))
             else:
                 sigma = float(np.mean(iv_arr))
@@ -131,7 +151,7 @@ class ImpliedVolCalibrator(BaseCalibrator):
         return CalibrationResult(
             model=model,
             objective_value=rmse,
-            n_iterations=len(iv_mat_pairs),
+            n_iterations=len(iv_quote_triples),
             success=True,
             method="iv_inversion",
             rmse_price=rmse,
@@ -140,7 +160,7 @@ class ImpliedVolCalibrator(BaseCalibrator):
             else 0.0,
             elapsed_seconds=elapsed,
             diagnostics={
-                "n_successful_inversions": len(iv_mat_pairs),
+                "n_successful_inversions": len(iv_quote_triples),
                 "n_total_quotes": market_data.n_quotes,
                 "iv_mean": float(np.mean(iv_arr)),
                 "iv_std": float(np.std(iv_arr)) if len(iv_arr) > 1 else 0.0,

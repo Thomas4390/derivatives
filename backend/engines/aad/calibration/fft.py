@@ -181,6 +181,44 @@ def price_call_strikes_jax(
     )
 
 
+def price_put_strikes_jax(
+    cf_fn: Callable[[jnp.ndarray], jnp.ndarray],
+    spot: float,
+    strikes: jnp.ndarray,
+    tau: float,
+    rate: float,
+    grids: JaxFFTGrids,
+) -> jnp.ndarray:
+    """Price a vector of European put strikes via negative-damping Carr-Madan FFT.
+
+    Uses ``alpha_put = -grids.alpha - 1`` (Lee duality, matching
+    :meth:`CarrMadanFFTEngine.price_strikes`), avoiding the catastrophic
+    cancellation of recovering deep-OTM puts by call-put parity.
+    """
+    alpha_put = -grids.alpha - 1.0
+    u = grids.v_grid - (alpha_put + 1.0) * 1j
+    log_spot = jnp.log(spot)
+    cf_vals = cf_fn(u) * jnp.exp(1j * u * log_spot)
+    damped, log_strikes_grid = carr_madan_call_prices(
+        cf_vals,
+        grids.v_grid,
+        grids.simpson,
+        grids.lambda_spacing,
+        alpha_put,
+        spot,
+        rate,
+        tau,
+    )
+    return interpolate_strikes(
+        damped,
+        log_strikes_grid,
+        jnp.log(strikes),
+        grids.lambda_spacing,
+        spot,
+        grids.n_fft,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Convenience: price_call wrapper matching the numpy engine API
 # --------------------------------------------------------------------------- #

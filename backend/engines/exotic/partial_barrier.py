@@ -70,6 +70,23 @@ def partial_time_barrier_price(
     float
         Option price.
     """
+    if T2 <= 0.0 or sigma <= 0.0 or S <= 0.0 or K <= 0.0 or H <= 0.0:
+        return 0.0
+
+    # Type A barriers monitor [0, t1] starting at t = 0: if spot is already on
+    # or past the barrier, the knock-out option is immediately worthless.
+    if (barrier_type == PTB_CDOA or barrier_type == PTB_PDOA) and S <= H:
+        return 0.0
+    if (barrier_type == PTB_CUOA or barrier_type == PTB_PUOA) and S >= H:
+        return 0.0
+    # Directional Type B2 boundary guards:
+    # - Call up-out B2 with K >= H: surviving paths end with S_T2 < H <= K -> 0.
+    # - Put down-out B2 with K <= H: surviving paths end with S_T2 > H >= K -> 0.
+    if barrier_type == PTB_CUOB2 and K >= H:
+        return 0.0
+    if barrier_type == PTB_PDOB2 and K <= H:
+        return 0.0
+
     b = r - q
     # Keep t1 strictly inside (0, T2]: t1=0 would divide by sqrt(t1)=0, and the
     # near-zero limit reproduces the no-monitoring / full-monitoring boundary.
@@ -158,13 +175,16 @@ def partial_time_barrier_price(
             call_val = S * df_b * (
                 cbnd(d1, e1, rho) - hs1 * cbnd(f1, -e3, -rho)
             ) - K * df * (cbnd(d2, e2, rho) - hs0 * cbnd(f2, -e4, -rho))
-    else:  # PTB_CUOB2 (defined for X < H)
-        call_val = (
-            S * df_b * (cbnd(-g1, -e1, rho) - hs1 * cbnd(-g3, e3, -rho))
-            - K * df * (cbnd(-g2, -e2, rho) - hs0 * cbnd(-g4, e4, -rho))
-            - S * df_b * (cbnd(-d1, -e1, rho) - hs1 * cbnd(e3, -f1, -rho))
-            + K * df * (cbnd(-d2, -e2, rho) - hs0 * cbnd(e4, -f2, -rho))
-        )
+    else:  # PTB_CUOB2 (defined for X < H; call_val = 0 for X >= H)
+        if K >= H:
+            call_val = 0.0
+        else:
+            call_val = (
+                S * df_b * (cbnd(-g1, -e1, rho) - hs1 * cbnd(-g3, e3, -rho))
+                - K * df * (cbnd(-g2, -e2, rho) - hs0 * cbnd(-g4, e4, -rho))
+                - S * df_b * (cbnd(-d1, -e1, rho) - hs1 * cbnd(e3, -f1, -rho))
+                + K * df * (cbnd(-d2, -e2, rho) - hs0 * cbnd(e4, -f2, -rho))
+            )
 
     if not is_put:
         return call_val

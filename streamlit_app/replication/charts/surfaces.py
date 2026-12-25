@@ -238,7 +238,8 @@ def note_surface_example(surf: NoteSurface, ts: TermSheet) -> str:
     """
     x = 100.0 * np.asarray(surf.spots, dtype=np.float64)
     row = np.asarray(surf.value, dtype=np.float64)[0]
-    tau = f"τ = {fr_num(float(surf.taus[0]), 2)} an"
+    tau_val = float(surf.taus[0])
+    tau = f"τ = {fr_num(tau_val, 3 if tau_val < 0.01 else 2)} an"
     level = 100.0 * ts.ki_barrier
     below = np.flatnonzero(x < level - 1e-9)
     above = np.flatnonzero(x > level + 1e-9)
@@ -480,7 +481,11 @@ def design_surface_figure(surf: DesignSurface) -> go.Figure:
     """3D structuring trade-off surface + 2D contour twin, marking the active sheet."""
     hover = viz.surface_hovertemplate(
         (surf.x_short.split(" (")[0], ".0f", "%"),
-        (surf.y_short.split(" (")[0], ".1f" if surf.kind == "reverse_convertible" else ".0f", "%"),
+        (
+            surf.y_short.split(" (")[0],
+            ".1f" if surf.kind == "reverse_convertible" else ".0f",
+            "%",
+        ),
         (surf.z_short.split(" (")[0], ".2f", "%"),
     )
     title, subtitle = _design_titles(surf)
@@ -612,8 +617,7 @@ def design_surface_example(surf: DesignSurface) -> str:
     finite = np.isfinite(surf.values)
     if not np.any(finite):
         return (
-            "Aucun couple de la grille n’atteint la marge visée avec un coupon "
-            "positif."
+            "Aucun couple de la grille n’atteint la marge visée avec un coupon positif."
         )
     if surf.current_y is not None and surf.current_z is not None:
         iy = int(np.argmin(np.abs(surf.y_values - surf.current_y)))
@@ -621,11 +625,13 @@ def design_surface_example(surf: DesignSurface) -> str:
         ok = np.flatnonzero(np.isfinite(row))
         if ok.size >= 2:
             lo, hi = int(ok[0]), int(ok[-1])
+            z_noun = surf.z_short.split(" (")[0].lower()
+            z_label = f"la {z_noun}" if z_noun == "valeur" else f"le {z_noun}"
             return (
                 f"Au term sheet actuel ({surf.x_short.split(' (')[0]} = "
                 f"{_pct(surf.current_x)}, {surf.y_short.split(' (')[0]} = "
                 f"{_pct(surf.current_y, 1 if surf.kind == 'reverse_convertible' else 0)}"
-                f"), {surf.z_short.split(' (')[0].lower()} vaut "
+                f"), {z_label} vaut "
                 f"{_pct(surf.current_z, 2)} — de {_pct(float(row[lo]), 2)} à "
                 f"{_pct(float(surf.x_values[lo]))} jusqu’à {_pct(float(row[hi]), 2)} "
                 f"à {_pct(float(surf.x_values[hi]))}."

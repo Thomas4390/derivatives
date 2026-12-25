@@ -16,8 +16,10 @@ strike profile shows where each option lands (a put 80 % fills the left
 wing). Right, the objective and the residual left (1 - reduction) on one
 axis, both 1 for the empty book, with a point that moves along.
 
-Values arrive in the note's sign and are multiplied by ``sign`` (the caller
-passes ``viewpoint.note_sign()`` and ``sign_label()``).
+Note and residual arrive in the note's sign and are multiplied by ``sign``
+(the caller passes ``viewpoint.note_sign()`` and ``sign_label()``). The hedge
+book keeps its physical desk sign (``+q @ A``), so in desk view
+``residual = note + book`` and in investor view ``residual = note - book``.
 
 Author: Thomas Vaudescal
 Created: 2026
@@ -114,23 +116,24 @@ def convergence_example(
     )
 
 
-def _profile(buckets: np.ndarray, model: str) -> np.ndarray:
+def _profile(buckets: np.ndarray, model: str, *, notional: float = 100.0) -> np.ndarray:
     del model
-    b = _PER_POINT * np.asarray(buckets, dtype=np.float64)
+    scale = _PER_POINT * (100.0 / float(notional))
+    b = scale * np.asarray(buckets, dtype=np.float64)
     return b.sum(axis=0) if b.ndim == 2 else b.ravel()
 
 
 def convergence_table(
     steps: Sequence[OptimizerStep], instruments: Sequence[HedgeInstrument], spot: float
 ) -> pd.DataFrame:
-    """One row per frame: label, active options, objective, residual reduction."""
+    """One row per frame: label, active options, objective, residual reduction (%)."""
     return pd.DataFrame(
         {
             "Itération": [s.iteration for s in steps],
             "Étape": [step_label(s, instruments, spot) for s in steps],
             "Options actives": [int(s.active.size) for s in steps],
             "Objectif": [s.objective for s in steps],
-            "Réduction du résidu": [s.reduction for s in steps],
+            "Réduction du résidu": [100.0 * s.reduction for s in steps],
         }
     )
 
@@ -145,6 +148,8 @@ def convergence_figure(
     spot: float,
     sign: float = -1.0,
     sign_text: str = "signe du desk",
+    *,
+    notional: float = 100.0,
 ) -> go.Figure:
     """Animated convergence: vega profile at iteration k and the objective path.
 
@@ -154,11 +159,13 @@ def convergence_figure(
     """
     if not steps:
         raise ValueError("convergence_figure needs at least one step.")
-    note = sign * _profile(target, model)
+    note = sign * _profile(target, model, notional=notional)
     n = min(note.size, np.asarray(x_values).size)
     xs, note = np.asarray(x_values, dtype=np.float64)[:n], note[:n]
-    books = [sign * _profile(s.book_buckets, model)[:n] for s in steps]
-    resid = [sign * _profile(s.residual_buckets, model)[:n] for s in steps]
+    books = [_profile(s.book_buckets, model, notional=notional)[:n] for s in steps]
+    resid = [
+        sign * _profile(s.residual_buckets, model, notional=notional)[:n] for s in steps
+    ]
     it = np.array([s.iteration for s in steps], dtype=np.float64)
     obj0 = 1.0  # objective and residual of the empty book
     obj = np.array([s.objective for s in steps]) / obj0
@@ -293,7 +300,7 @@ def convergence_figure(
                             {
                                 **animate,
                                 "frame": {"duration": 600, "redraw": True},
-                                "fromcurrent": False,
+                                "fromcurrent": True,
                             },
                         ],
                         "args2": [

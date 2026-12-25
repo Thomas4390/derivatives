@@ -228,7 +228,7 @@ class MertonJD(Model):
     EQUATION_LATEX = {
         "main": r"\\frac{dS}{S} = (r - q - \\lambda k) \\, dt + \\sigma \\, dW + (e^J - 1) \\, dN",
         "jump": r"dN \\sim \\mathrm{Poisson}(\\lambda \\, dt), \\quad J \\sim \\mathcal{N}(\\mu_J, \\sigma_J^2), \\quad k = e^{\\mu_J + \\frac{1}{2}\\sigma_J^2} - 1",
-        "cf": r"\\varphi(u) = \\varphi_{\\text{GBM}}(u) \\cdot \\exp\\!\\left[\\lambda T\\!\\left(e^{iu\\mu_J - \\frac{1}{2}\\sigma_J^2 u^2} - 1\\right)\\right]",
+        "cf": r"\\varphi(u) = \\varphi_{\\text{GBM}}(u) \\cdot \\exp\\!\\left[-i u \\lambda k T + \\lambda T\\!\\left(e^{iu\\mu_J - \\frac{1}{2}\\sigma_J^2 u^2} - 1\\right)\\right]",
         "mc": r"S_{t+\\Delta t} = S_t \\exp\\!\\left[(r-q-\\lambda k - \\tfrac{\\sigma^2}{2})\\Delta t + \\sigma\\sqrt{\\Delta t}\\, Z\\right] \\cdot \\prod_{j=1}^{N_t} e^{J_j}",
     }
 
@@ -310,20 +310,35 @@ class MertonJD(Model):
         # Continuous (Brownian) part only; the jumps are added by jump().
         return self._sigma * s
 
-    def jump(self, s: np.ndarray, dt: float) -> np.ndarray:
+    def jump(self, s: np.ndarray, dt: float, rng=None) -> np.ndarray:
         """Compound Poisson jump at each timestep.
-        Returns additive jump increment: S * sum(exp(J_i) - 1)."""
-        n = len(s) if hasattr(s, \'__len__\') else 1
-        n_jumps = np.random.poisson(self._lambda_j * dt, n)
+        Returns additive jump increment: S * sum(exp(J_i) - 1).
+        Uses a local Generator (never global np.random) so runs are deterministic."""
+        arr = np.atleast_1d(np.ascontiguousarray(s, dtype=np.float64))
+        n = arr.size
+        if rng is None:
+            bits = arr.view(np.uint64)
+            seed_seq = np.random.SeedSequence(
+                [
+                    int(bits[0]),
+                    int(bits[n // 2]),
+                    int(bits[-1]),
+                    int(np.bitwise_xor.reduce(bits)),
+                    n,
+                    int(round(dt * 1e12)),
+                ]
+            )
+            rng = np.random.default_rng(seed_seq)
+        n_jumps = rng.poisson(self._lambda_j * dt, n)
         total = np.zeros(n)
-        max_j = n_jumps.max() if n > 0 else 0
+        max_j = int(n_jumps.max()) if n > 0 else 0
         # One masked pass per jump-count level k: add the k-th jump to every
         # path that drew at least k jumps in this step.
         for k in range(1, max_j + 1):
             mask = n_jumps >= k
-            j = np.random.normal(self._mu_j, self._sigma_j, mask.sum())
+            j = rng.normal(self._mu_j, self._sigma_j, int(mask.sum()))
             total[mask] += np.exp(j) - 1
-        return s * total
+        return arr * total if np.ndim(s) > 0 else float(arr[0] * total[0])
 
     # ── Characteristic function for FFT ──
     def characteristic_function(

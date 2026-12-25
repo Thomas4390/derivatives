@@ -116,6 +116,7 @@ def render_leg_editor(
         new_strike = st.number_input(
             "Strike ($)",
             value=float(default_strike),
+            min_value=0.01,
             step=1.0,
             format="%.2f",
             key=f"leg_{leg_index}_strike_v{version}",
@@ -249,6 +250,7 @@ def render_exotic_leg_editor(
         new_strike = st.number_input(
             "Strike ($)",
             value=float(default_strike),
+            min_value=0.01,
             step=1.0,
             format="%.2f",
             key=f"leg_{leg_index}_strike_v{version}",
@@ -295,6 +297,7 @@ def render_exotic_leg_editor(
                         "barrier", round(spot_price * DEFAULT_BARRIER_UP_FACTOR, 2)
                     )
                 ),
+                min_value=0.01,
                 step=1.0,
                 format="%.2f",
                 key=f"leg_{leg_index}_barrier_v{version}",
@@ -319,6 +322,7 @@ def render_exotic_leg_editor(
             new_rebate = st.number_input(
                 "Rebate ($)",
                 value=float(leg_state.get("rebate", 0.0)),
+                min_value=0.0,
                 step=0.1,
                 format="%.2f",
                 key=f"leg_{leg_index}_rebate_v{version}",
@@ -371,6 +375,7 @@ def render_exotic_leg_editor(
         new_gap_trigger = st.number_input(
             "Trigger strike K2 ($)",
             value=float(leg_state.get("gap_trigger", round(spot_price * 1.05, 2))),
+            min_value=0.01,
             step=1.0,
             format="%.2f",
             key=f"leg_{leg_index}_gap_trigger_v{version}",
@@ -418,6 +423,7 @@ def render_exotic_leg_editor(
             new_lower = st.number_input(
                 "Lower X_L ($)",
                 value=float(leg_state.get("lower_strike", round(0.9 * new_strike, 2))),
+                min_value=0.01,
                 step=1.0,
                 format="%.2f",
                 key=f"leg_{leg_index}_lower_v{version}",
@@ -427,6 +433,7 @@ def render_exotic_leg_editor(
             new_upper = st.number_input(
                 "Upper X_H ($)",
                 value=float(leg_state.get("upper_strike", round(1.1 * new_strike, 2))),
+                min_value=0.01,
                 step=1.0,
                 format="%.2f",
                 key=f"leg_{leg_index}_upper_v{version}",
@@ -442,6 +449,7 @@ def render_exotic_leg_editor(
             new_dbl_lower = st.number_input(
                 "Lower barrier L ($)",
                 value=float(leg_state.get("dbl_lower", round(0.8 * new_strike, 2))),
+                min_value=0.01,
                 step=1.0,
                 format="%.2f",
                 key=f"leg_{leg_index}_dbl_lower_v{version}",
@@ -453,6 +461,7 @@ def render_exotic_leg_editor(
                 value=float(
                     leg_state.get("dbl_upper", round(_hi_default * new_strike, 2))
                 ),
+                min_value=0.01,
                 step=1.0,
                 format="%.2f",
                 key=f"leg_{leg_index}_dbl_upper_v{version}",
@@ -470,6 +479,7 @@ def render_exotic_leg_editor(
             new_adv_barrier = st.number_input(
                 "Barrier H ($)",
                 value=float(leg_state.get("adv_barrier", round(1.1 * new_strike, 2))),
+                min_value=0.01,
                 step=1.0,
                 format="%.2f",
                 key=f"leg_{leg_index}_adv_barrier_v{version}",
@@ -505,6 +515,7 @@ def render_exotic_leg_editor(
             new_adv_barrier = st.number_input(
                 "Barrier H ($)",
                 value=float(leg_state.get("adv_barrier", round(1.1 * new_strike, 2))),
+                min_value=0.01,
                 step=1.0,
                 format="%.2f",
                 key=f"leg_{leg_index}_pb_barrier_v{version}",
@@ -534,6 +545,7 @@ def render_exotic_leg_editor(
             new_adv_barrier = st.number_input(
                 "Barrier H ($)",
                 value=float(leg_state.get("adv_barrier", round(1.1 * new_strike, 2))),
+                min_value=0.01,
                 step=1.0,
                 format="%.2f",
                 key=f"leg_{leg_index}_bb_barrier_v{version}",
@@ -589,9 +601,10 @@ def render_exotic_leg_editor(
     new_gap_trigger_val = leg_state.get("gap_trigger", new_strike * 1.05)
 
     if inst_class == "chooser":
+        # Store choice_time_pct dynamically (resolved against T on every 2D/3D
+        # evaluation instead of freezing an absolute choice_time at DEFAULT_DTE).
         new_choice_time_pct = new_choice_pct
-        maturity = DEFAULT_DTE / 365.0
-        new_extra1 = new_choice_time_pct * maturity
+        new_extra1 = 0.0
     elif inst_class == "power":
         new_power_n_val = new_power_n
         new_extra1 = new_power_n_val
@@ -607,7 +620,9 @@ def render_exotic_leg_editor(
 
     # Family-specific named params for the registry-priced analytic exotics.
     new_params: dict = {}
-    if inst_class == "supershare":
+    if inst_class == "chooser":
+        new_params = {"choice_time_pct": new_choice_time_pct}
+    elif inst_class == "supershare":
         new_params = {"lower_strike": new_lower, "upper_strike": new_upper}
     elif inst_class == "double_barrier":
         new_params = {
@@ -783,6 +798,7 @@ def render_stock_leg_editor(
     stock_entry = st.number_input(
         "Entry Price ($)",
         value=float(stock_state.get("entry_price", spot_price)),
+        min_value=0.01,
         step=1.0,
         format="%.2f",
         key=f"stock_leg_entry_v{version}",

@@ -248,6 +248,18 @@ def evaluate_structured_product_on_paths(
     std_err = float(np.std(per_path_pv) / np.sqrt(n_paths))  # pyright: ignore[reportCallIssue]
     fair_value = mean_pv / notional * 100
 
+    # Nominal capital loss probability: compare undiscounted terminal value
+    # (not present value) against notional so a 100%-protected note does not
+    # falsely report capital loss simply due to risk-free discounting.
+    if product_type in ("cpn", "shark_note", "twin_win"):
+        nominal_payoff = per_path_pv / max(df_terminal, 1e-12)
+        prob_capital_loss = float(np.mean(nominal_payoff < notional - 1e-6 * notional))
+    else:
+        # For coupon / autocallable products, capital loss occurs when not
+        # autocalled, KI barrier breached, and terminal spot ends below S0.
+        cap_loss_mask = (~autocall_called) & barrier_breached & (paths[:, -1] < s0)
+        prob_capital_loss = float(np.mean(cap_loss_mask))
+
     pricing_summary = {
         "fair_value": fair_value,
         "price": mean_pv,
@@ -258,7 +270,7 @@ def evaluate_structured_product_on_paths(
         "worst_case_return": float(np.percentile(per_path_returns, 5)),
         "best_case_return": float(np.percentile(per_path_returns, 95)),
         "prob_profit": float(np.mean(per_path_returns >= 0)),  # pyright: ignore[reportCallIssue]
-        "prob_capital_loss": float(np.mean(per_path_pv < notional)),
+        "prob_capital_loss": prob_capital_loss,
         "autocall_probability": autocall_prob
         if product_type in ("autocallable", "phoenix", "snowball")
         else None,
@@ -302,8 +314,12 @@ def _detect_barrier_breaches(
     """Detect which paths breach the barrier and return boolean array."""
     n_paths = paths.shape[0]
 
-    if product_type in ("cpn", "shark_note"):
+    if product_type == "cpn":
         return np.zeros(n_paths, dtype=bool)
+
+    if product_type == "shark_note":
+        ko_level = product_params.get("ko_barrier", 1.40) * s0
+        return np.any(paths >= ko_level, axis=1)
 
     if product_type == "reverse_convertible":
         barrier_level = product_params["barrier"] * s0
@@ -383,7 +399,8 @@ def compute_structured_scenario_analysis(
     Returns dict with keys: spots, fair_values, prices, deltas.
     """
     from backend.models.gbm import GBMModel
-    from backend.models.heston import HestonModel
+    from services.pricing_service import _create_model
+    from services.simulation_service import get_initial_volatility
 
     product_type = product_config["product_type"]
     product_params = product_config["product_params"]
@@ -391,22 +408,17 @@ def compute_structured_scenario_analysis(
 
     spot = market_params.get("spot", 100.0)
     rate = market_params.get("risk_free_rate", 0.05)
-    sigma = market_params.get("sigma", 0.20)
+    q = float(market_params.get("dividend_yield", 0.0))
 
-    # Build model based on what's available
+    # Build the actual selected model (GBM, Heston, Merton, Bates, custom)
+    # instead of silently falling back to GBM; only GARCH/unknown falls back.
     model_key = market_params.get("model", "gbm")
-    if model_key == "heston":
-        model = HestonModel(
-            v0=market_params.get("v0", 0.04),
-            kappa=market_params.get("kappa", 2.0),
-            theta=market_params.get("theta", 0.04),
-            alpha=market_params.get("alpha", 0.3),
-            rho=market_params.get("rho", -0.7),
-        )
-    else:
+    model = _create_model(model_key, market_params)
+    if model is None:
+        sigma = get_initial_volatility(model_key, market_params)
         model = GBMModel(sigma=sigma)
 
-    market = MarketEnvironment(spot=spot, rate=rate)
+    market = MarketEnvironment(spot=spot, rate=rate, dividend_yield=q)
     spot_range = np.linspace(spot * 0.6, spot * 1.4, n_scenarios)
 
     engine = StructuredProductMCEngine(n_paths=n_paths, seed=seed)

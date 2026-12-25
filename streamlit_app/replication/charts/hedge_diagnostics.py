@@ -138,15 +138,18 @@ def hedge_greeks_profile_table(diag: HedgeGreeksDiagnostic) -> pd.DataFrame:
     )
 
 
-def hedge_greeks_profile_example(diag: HedgeGreeksDiagnostic, metric: str = "Gamma") -> str:
+def hedge_greeks_profile_example(
+    diag: HedgeGreeksDiagnostic, metric: str = "Gamma", *, sign: float = -1.0
+) -> str:
     """Read the largest residual Greek at ``S0`` and the peak spot-profile gap."""
     if metric not in _METRIC_SPEC:
         raise ValueError(f"Unknown metric {metric!r}, expected one of {GREEK_PROFILE_METRICS}")
+    mult = -1.0 if sign > 0.0 else 1.0
     top = max(diag.impacts, key=lambda imp: abs(imp.net))
     lead = (
         f"En S₀, le principal résiduel vient de {top.label} "
-        f"({fr_signed(top.net, 2)}{NNBSP}% du nominal, note "
-        f"{fr_signed(top.note_desk, 2)} contre couverture {fr_signed(top.hedge_desk, 2)})."
+        f"({fr_signed(mult * top.net, 2)}{NNBSP}% du nominal, note "
+        f"{fr_signed(mult * top.note_desk, 2)} contre couverture {fr_signed(mult * top.hedge_desk, 2)})."
     )
     x = np.asarray(diag.spots_pct, dtype=np.float64)
     if x.size == 0:
@@ -168,10 +171,15 @@ def hedge_greeks_profile_figure(
     ts: TermSheet,
     *,
     metric: str = "Gamma",
+    sign: float = -1.0,
 ) -> go.Figure:
     """Two stacked rows: 4-Greek balance at ``S0`` and switchable spot profile."""
     if metric not in _METRIC_SPEC:
         raise ValueError(f"Unknown metric {metric!r}, expected one of {GREEK_PROFILE_METRICS}")
+
+    mult = -1.0 if sign > 0.0 else 1.0
+    sign_txt = "signe de l’investisseur" if sign > 0.0 else "signe du desk"
+    note_bar_name = "Note détenue" if sign > 0.0 else "Note vendue"
 
     note_attr, hedge_attr, y2_title, val_fmt, _, unit = _METRIC_SPEC[metric]
     x = np.asarray(diag.spots_pct, dtype=np.float64)
@@ -187,18 +195,21 @@ def hedge_greeks_profile_figure(
         row_heights=[0.42, 0.58],
         vertical_spacing=0.14,
         subplot_titles=(
-            "Bilan des 4 Grecs en S₀ (% du nominal, signe du desk)",
+            f"Bilan des 4 Grecs en S₀ (% du nominal, {sign_txt})",
             f"Profil {metric} selon le spot (orientation réplication)",
         ),
     )
     fig.update_annotations(font={"color": viz.INK_SECONDARY, "size": 12})
 
     cats = [imp.label for imp in diag.impacts]
-    custom_bar = [[imp.shock_desc, imp.note_desk, imp.hedge_desk, imp.net] for imp in diag.impacts]
+    custom_bar = [
+        [imp.shock_desc, mult * imp.note_desk, mult * imp.hedge_desk, mult * imp.net]
+        for imp in diag.impacts
+    ]
     bar_series = (
-        ("Note vendue", "avant", [imp.note_desk for imp in diag.impacts]),
-        ("Couverture", "Position ajoutée", [imp.hedge_desk for imp in diag.impacts]),
-        ("Résiduel net", "après", [imp.net for imp in diag.impacts]),
+        (note_bar_name, "avant", [mult * imp.note_desk for imp in diag.impacts]),
+        ("Couverture", "Position ajoutée", [mult * imp.hedge_desk for imp in diag.impacts]),
+        ("Résiduel net", "après", [mult * imp.net for imp in diag.impacts]),
     )
     for idx, (name, entity, vals) in enumerate(bar_series):
         fig.add_trace(
@@ -278,7 +289,12 @@ def hedge_greeks_profile_figure(
     fig.update_xaxes(title={"text": "Spot (% du spot initial)"}, row=2, col=1)
     fig.update_yaxes(**yaxis)
 
-    b_vals = [v for i in diag.impacts for v in (i.note_desk, i.hedge_desk, i.net) if math.isfinite(v)]
+    b_vals = [
+        mult * v
+        for i in diag.impacts
+        for v in (i.note_desk, i.hedge_desk, i.net)
+        if math.isfinite(v)
+    ]
     b_lo, b_hi = (min(b_vals + [0.0]), max(b_vals + [0.0])) if b_vals else (-1.0, 1.0)
     b_span = max(b_hi - b_lo, 0.5)
     fig.update_yaxes(
@@ -385,7 +401,9 @@ def _thin_obs_times(obs_times: np.ndarray, max_lines: int = 12) -> np.ndarray:
     return np.asarray(obs_times[idx], dtype=np.float64)
 
 
-def _add_vega_backdrop(fig: go.Figure, arch: HedgeArchitecture) -> None:
+def _add_vega_backdrop(
+    fig: go.Figure, arch: HedgeArchitecture, *, sign: float = -1.0
+) -> None:
     if (
         arch.note_vega_2d is None
         or arch.strikes_pct is None
@@ -393,7 +411,7 @@ def _add_vega_backdrop(fig: go.Figure, arch: HedgeArchitecture) -> None:
         or arch.note_vega_2d.size == 0
     ):
         return
-    z = np.asarray(arch.note_vega_2d, dtype=np.float64)
+    z = float(sign) * np.asarray(arch.note_vega_2d, dtype=np.float64)
     bound = float(np.nanmax(np.abs(z))) or 1.0
     common = {
         "z": z, "x": arch.strikes_pct, "y": arch.maturities,
@@ -411,7 +429,9 @@ def _add_vega_backdrop(fig: go.Figure, arch: HedgeArchitecture) -> None:
     fig.add_trace(trace, row=1, col=1)
 
 
-def hedge_architecture_figure(arch: HedgeArchitecture, ts: TermSheet) -> go.Figure:
+def hedge_architecture_figure(
+    arch: HedgeArchitecture, ts: TermSheet, *, sign: float = -1.0
+) -> go.Figure:
     """Two side-by-side panels: K x T bubble map and shield survival calendar."""
     fig = make_subplots(
         rows=1,
@@ -423,7 +443,7 @@ def hedge_architecture_figure(arch: HedgeArchitecture, ts: TermSheet) -> go.Figu
     fig.update_annotations(font={"color": viz.INK_SECONDARY, "size": 12})
     T = float(arch.maturity)
 
-    _add_vega_backdrop(fig, arch)
+    _add_vega_backdrop(fig, arch, sign=sign)
 
     if arch.legs:
         max_w = max(leg.vega_weight for leg in arch.legs) or 1.0

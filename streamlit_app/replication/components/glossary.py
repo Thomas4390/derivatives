@@ -310,8 +310,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
         ),
         _entry(
             "Temps restant τ",
-            "Durée résiduelle avant l’échéance finale, égale à τ = T − t (en "
-            "années).",
+            "Durée résiduelle avant l’échéance finale, égale à τ = T − t (en années).",
             "Quand τ est grand, la valeur temps adoucit le profil. Lorsque τ "
             "tend vers 0, la surface épouse le payoff terminal et chaque seuil "
             "devient nettement plus abrupt.",
@@ -629,7 +628,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
         _entry(
             "Choc sur le term sheet",
             "Déplacement contrôlé d’une clause du produit (barrière KI décalée "
-            "de 10 points, ou plafond et participation) pour observer la "
+            "de 10 points, ou déplacement et ajout de plafond) pour observer la "
             "redistribution du vega par strike.",
             "Activée dans les paramètres d’affichage, cette vue compare les "
             "barres grises (avant) et violettes (après) sur la même échelle "
@@ -1017,10 +1016,7 @@ def _thresholds_clause(ts: TermSheet) -> str:
             f"rappel à {fr_pct_trim(ts.autocall_trigger)}"
         )
     if ts.kind == "reverse_convertible":
-        return (
-            f"barrière KI à {fr_pct_trim(ts.ki_barrier)} "
-            f"({_monitoring_clause(ts)})"
-        )
+        return f"barrière KI à {fr_pct_trim(ts.ki_barrier)} ({_monitoring_clause(ts)})"
     return (
         f"protection à {fr_pct_trim(ts.protection_level)}, "
         f"participation à {fr_pct_trim(ts.participation_rate)}, "
@@ -1056,8 +1052,7 @@ def _dynamic_note(term: str, ts: TermSheet) -> str | None:
         "Seuil de rappel (★) et période non rappelable",
     ):
         base = (
-            f"Note active{NNBSP}: seuil de rappel à "
-            f"{fr_pct_trim(ts.autocall_trigger)}"
+            f"Note active{NNBSP}: seuil de rappel à {fr_pct_trim(ts.autocall_trigger)}"
         )
         if ts.first_call_time > 1e-6:
             base += f", non rappelable avant {fr_years(ts.first_call_time)}"
@@ -1132,9 +1127,7 @@ def _dynamic_note(term: str, ts: TermSheet) -> str | None:
     return None
 
 
-def glossary_entries_for(
-    key: str, ts: TermSheet | None = None
-) -> list[GlossaryEntry]:
+def glossary_entries_for(key: str, ts: TermSheet | None = None) -> list[GlossaryEntry]:
     """Entries for chart ``key``, filtered by ``ts.kind`` and dynamically enriched."""
     raw = CHART_GLOSSARY.get(key, ())
     out: list[GlossaryEntry] = []

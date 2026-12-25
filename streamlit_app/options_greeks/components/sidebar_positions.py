@@ -31,10 +31,10 @@ def render_positions_section(positions: list, stock_position) -> None:
     if not positions and not stock_position:
         st.markdown(
             """
-        <div style="text-align: center; padding: 1.5rem 1rem; color: #94a3b8; font-size: 0.85rem; background: #f8fafc; border-radius: 8px; border: 1px dashed #cbd5e1;">
+        <div style="text-align: center; padding: 1.5rem 1rem; color: #475569; font-size: 0.85rem; background: #f8fafc; border-radius: 8px; border: 1px dashed #cbd5e1;">
             <div style="font-size: 1.25rem; margin-bottom: 0.5rem; opacity: 0.6;">∅</div>
-            <div style="font-weight: 500; color: #64748b;">No active positions</div>
-            <div style="font-size: 0.75rem; margin-top: 0.25rem;">Apply a strategy above to begin</div>
+            <div style="font-weight: 500; color: #334155;">No active positions</div>
+            <div style="font-size: 0.75rem; margin-top: 0.25rem; color: #475569;">Apply a strategy above to begin</div>
         </div>
         """,
             unsafe_allow_html=True,
@@ -164,8 +164,8 @@ def render_strategy_summary(total_net_cost: float, has_stock: bool) -> None:
             <div style="display: flex; align-items: center; gap: 0.5rem;">
                 <span style="font-size: 1.25rem;">{summary_icon}</span>
                 <div>
-                    <div style="font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; font-weight: 600;">{summary_label}</div>
-                    <div style="font-size: 0.7rem; color: #94a3b8;">{"Incl. stock" if has_stock else "Options only"}</div>
+                    <div style="font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; font-weight: 600;">{summary_label}</div>
+                    <div style="font-size: 0.7rem; color: #475569;">{"Incl. stock" if has_stock else "Options only"}</div>
                 </div>
             </div>
             <div style="font-size: 1.35rem; font-weight: 700; color: {summary_color}; font-family: 'JetBrains Mono', monospace;">

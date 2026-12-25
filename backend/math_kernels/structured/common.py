@@ -13,13 +13,11 @@ Created: 2026
 
 from __future__ import annotations
 
-
 import math
 
 import numba as nb
-from numba import prange
 import numpy as np
-
+from numba import prange
 
 # =============================================================================
 # Barrier-type and fixings-mode sentinels (shared module globals;
@@ -106,7 +104,12 @@ def aggregate_result_stats(
     sum_cpn = 0.0
     loss_count = 0
 
-    capital_threshold = notional
+    # Compare nominal (undiscounted) terminal payoff against notional:
+    # pv[i] / df_terminal < notional  <=>  pv[i] < notional * df_terminal.
+    # A small relative tolerance avoids 1-ULP false positives on 100%-protected notes.
+    capital_threshold = (
+        notional * df_terminal * (1.0 - 1e-9) if df_terminal > 0.0 else notional
+    )
 
     for i in range(n):
         v = pv[i]

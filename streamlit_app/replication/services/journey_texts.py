@@ -103,9 +103,7 @@ def _facts(ts: TermSheet, pool: JourneyPool) -> dict[str, str]:
             else f"sous {fr_pct(ts.ki_barrier, 0)}"
         ),
         "loss_total": (
-            _pct(_mean(pool.total[loss]))
-            if np.any(loss)
-            else f"moins de 100{NNBSP}%"
+            _pct(_mean(pool.total[loss])) if np.any(loss) else f"moins de 100{NNBSP}%"
         ),
         "mem": ", et les coupons manqués grâce à la mémoire"
         if ts.memory_coupon
@@ -120,8 +118,10 @@ _TEXTS: dict[str, dict[str, tuple[str, str, str]]] = {
     "phoenix": {
         "called": (
             "Une date d’observation au-dessus de {trig} du fixing.",
-            "Clause de rappel{nnbsp}: la note s’arrête dès que le marché a monté. "
-            "{p_first} des notes s’arrêtent dès la première date ({t1}).",
+            (
+                "Clause de rappel{nnbsp}: la note s’arrête dès que le marché a monté. "
+                "{p_first} des notes s’arrêtent dès la première date ({t1})."
+            ),
             "Le nominal et le coupon de la date{mem}.",
         ),
         "intact": (
@@ -137,8 +137,10 @@ _TEXTS: dict[str, dict[str, tuple[str, str, str]]] = {
         "loss": (
             "Passe sous {ki} et finit sous le fixing.",
             "Le put down-and-in vendu, qui finance le coupon, est exercé.",
-            "Le niveau final ({loss_level} en moyenne) et les coupons{nnbsp}: "
-            "{loss_total} au total.",
+            (
+                "Le niveau final ({loss_level} en moyenne) et les coupons{nnbsp}: "
+                "{loss_total} au total."
+            ),
         ),
     },
     "reverse_convertible": {
@@ -160,8 +162,10 @@ _TEXTS: dict[str, dict[str, tuple[str, str, str]]] = {
         "loss": (
             "Passe sous {ki} et finit loin sous le fixing.",
             "La baisse dépasse ce que les coupons rapportent.",
-            "Le niveau final ({loss_level} en moyenne) et les coupons{nnbsp}: "
-            "{loss_total} au total.",
+            (
+                "Le niveau final ({loss_level} en moyenne) et les coupons{nnbsp}: "
+                "{loss_total} au total."
+            ),
         ),
     },
     "capital_protected": {
@@ -294,7 +298,7 @@ _TEXTS_BY_MONITORING: dict[str, dict[str, dict[str, tuple[str, str, str]]]] = {
 
 
 def _templates(ts: TermSheet, key: str) -> tuple[str, str, str]:
-    """Sentence templates for ``key``, adapted to monitoring and non-call period."""
+    """Sentence templates for ``key``, adapted to monitoring, non-call and thresholds."""
     if ts.kind == "phoenix" and key == "called" and ts.first_call_time > 1e-6:
         return (
             "Une date rappelable au-dessus de {trig} du fixing.",
@@ -304,6 +308,56 @@ def _templates(ts: TermSheet, key: str) -> tuple[str, str, str]:
             ),
             "Le nominal et le coupon de la date{mem}.",
         )
+    if (
+        ts.kind == "phoenix"
+        and ts.barrier_monitoring != "maturity"
+        and ts.autocall_trigger < 1.0 - 1e-9
+        and ts.maturity >= ts.first_call_time - 1e-9
+    ):
+        obs_clause = (
+            " à une date d’observation" if ts.barrier_monitoring == "discrete" else ""
+        )
+        if key == "touched_par":
+            return (
+                f"Passe sous {{ki}}{obs_clause}, puis finit au-dessus du seuil de rappel ({{trig}}).",
+                (
+                    "Le remboursement au seuil de rappel à l’échéance ({trig}) "
+                    "rend le nominal et neutralise le put activé."
+                ),
+                "Le nominal et les coupons gagnés.",
+            )
+        if key == "loss":
+            return (
+                f"Passe sous {{ki}}{obs_clause} et finit sous le seuil de rappel ({{trig}}).",
+                "Le put down-and-in vendu, qui finance le coupon, est exercé.",
+                (
+                    "Le niveau final ({loss_level} en moyenne) et les coupons{nnbsp}: "
+                    "{loss_total} au total."
+                ),
+            )
+    if ts.kind == "capital_protected":
+        floor_txt = (
+            "Le nominal"
+            if abs(ts.protection_level - 1.0) <= 1e-9
+            else "{prot} du nominal"
+        )
+        if key == "participation":
+            when_txt = (
+                "Finit au-dessus du fixing."
+                if ts.cap is None
+                else "Finit entre le fixing et le plafond."
+            )
+            return (
+                when_txt,
+                "Le call acheté paie {part} de la hausse.",
+                f"{floor_txt} et {{part}} de la hausse.",
+            )
+        if key == "capped":
+            return (
+                "Finit au-dessus du plafond ({cap}).",
+                "Un call vendu au plafond finance la participation.",
+                f"{floor_txt} et {{part}} de la hausse, jusqu’au plafond.",
+            )
     override = _TEXTS_BY_MONITORING.get(ts.barrier_monitoring, {}).get(ts.kind, {})
     if key in override:
         return override[key]

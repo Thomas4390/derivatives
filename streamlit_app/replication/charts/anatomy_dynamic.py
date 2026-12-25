@@ -251,9 +251,7 @@ def _align_curve_to_grid(
         if ir < sx.size and abs(float(sx[ir]) - float(x_val)) <= 1e-9:
             if not np.isfinite(sy[ir]):
                 out[j] = np.nan
-        elif 0 < ir < sx.size and not (
-            np.isfinite(sy[ir - 1]) and np.isfinite(sy[ir])
-        ):
+        elif 0 < ir < sx.size and not (np.isfinite(sy[ir - 1]) and np.isfinite(sy[ir])):
             out[j] = np.nan
     return out
 
@@ -338,7 +336,11 @@ def _anatomy_subtitle(evo: AnatomyEvolution, ti: int, spot_pct: float) -> str:
         c2_parts.append(status)
     if m_cnt > 0:
         c2_parts.append(f"{m_cnt} mém.")
-    c3_parts = [f"t = {t_str}", status] if status else [f"t = {t_str}", f"τ = {tau_str}", sc_lbl]
+    c3_parts = (
+        [f"t = {t_str}", status]
+        if status
+        else [f"t = {t_str}", f"τ = {tau_str}", sc_lbl]
+    )
     if m_cnt > 0 and status:
         c3_parts.append(f"{m_cnt} mém.")
     line1 = _fit_candidates(
@@ -512,7 +514,9 @@ def _anatomy_frame_traces(
             [
                 go.Scatter(x=x, y=cpn_y),
                 go.Scatter(x=x, y=put_y),
-                go.Scatter(x=[sx, sx], y=[float(cpn_y[spot_idx]), float(put_y[spot_idx])]),
+                go.Scatter(
+                    x=[sx, sx], y=[float(cpn_y[spot_idx]), float(put_y[spot_idx])]
+                ),
             ]
         )
     else:
@@ -893,7 +897,11 @@ def anatomy_animated_figure(
                 name="Briques à Sₜ",
                 showlegend=False,
                 marker={
-                    "color": [viz.DIVERGING_COOL, viz.DIVERGING_COOL, viz.DIVERGING_WARM],
+                    "color": [
+                        viz.DIVERGING_COOL,
+                        viz.DIVERGING_COOL,
+                        viz.DIVERGING_WARM,
+                    ],
                     "size": 8,
                     "line": {"color": viz.SURFACE, "width": 2},
                 },
@@ -1047,9 +1055,7 @@ def anatomy_animated_figure(
             name="Payoff à l’échéance",
             showlegend=False,
             line={"color": viz.BASELINE, "width": 1.4, "dash": "dashdot"},
-            hovertemplate=viz.hovertemplate(
-                "%{y:.1f}", _PCT_NOMINAL, name="Échéance"
-            ),
+            hovertemplate=viz.hovertemplate("%{y:.1f}", _PCT_NOMINAL, name="Échéance"),
         ),
         row=1,
         col=3,
@@ -1160,7 +1166,10 @@ def anatomy_animated_figure(
 
     def _frame_anns(ti: int) -> list[dict]:
         t_pair = _panel_titles_at(evo, ti, spot_idx)
-        dyn = [{**tpl, "text": txt} for tpl, txt in zip(title_templates, t_pair, strict=True)]
+        dyn = [
+            {**tpl, "text": txt}
+            for tpl, txt in zip(title_templates, t_pair, strict=True)
+        ]
         return [*dyn, *static_anns]
 
     anim_idx = list(range(n_anim_traces))
@@ -1411,8 +1420,14 @@ def _cascade_frame_data(
             ]
         )
 
+    rep_keys = ["Zéro-coupon", *evo.option_keys] + (["Coupons"] if has_coupons else [])
     colors = (
-        [viz.DIVERGING_COOL if v >= 0 else viz.DIVERGING_WARM for v in rep_vals]
+        [
+            viz.DIVERGING_WARM
+            if (v < 0.0 or (v <= 0.0 and k in ("Put KI vendu", "Call plafond vendu")))
+            else viz.DIVERGING_COOL
+            for k, v in zip(rep_keys, rep_vals, strict=True)
+        ]
         + [viz.TOTAL_FILL]
         + [viz.DIVERGING_COOL if -funding >= 0 else viz.DIVERGING_WARM]
         + [viz.TOTAL_FILL] * 3
@@ -1427,8 +1442,7 @@ def _cascade_frame_data(
         f"<b>{fr_num(100.0)}</b>",
     ]
     hovers = [
-        viz.hovertemplate("%{y:.2f}", _PCT_NOMINAL, context=name)
-        for name in full_names
+        viz.hovertemplate("%{y:.2f}", _PCT_NOMINAL, context=name) for name in full_names
     ]
     return labels, values, bases, colors, text, hovers, cost_idx, inception
 
@@ -1464,7 +1478,9 @@ def _cascade_title_sub(
         [
             " · ".join([*base_parts, f"{fr_num(spread_bp, 0)}{NNBSP}pb"]),
             " · ".join(base_parts),
-            f"Sₜ = {_fmt_spot(s_pct)} · {status}" if status else f"Sₜ = {_fmt_spot(s_pct)} · τ = {tau_str}",
+            f"Sₜ = {_fmt_spot(s_pct)} · {status}"
+            if status
+            else f"Sₜ = {_fmt_spot(s_pct)} · τ = {tau_str}",
             f"Sₜ = {_fmt_spot(s_pct)} · τ = {tau_str}",
         ],
         viz.SUBTITLE_MAX_CHARS,
@@ -1550,9 +1566,7 @@ def _cascade_shapes_and_anns(
         }
     )
     near_first = bool(ends) and abs(ends[0] - 100.0) < 10.0
-    par_label = (
-        f"Prix d’émission 100{NNBSP}%" if inception else f"Nominal 100{NNBSP}%"
-    )
+    par_label = f"Prix d’émission 100{NNBSP}%" if inception else f"Nominal 100{NNBSP}%"
     anns.append(
         {
             "x": n - 0.54 if near_first else -0.46,
@@ -1672,7 +1686,11 @@ def issuer_waterfall_animated_figure(
         tickvals=x_pos,
         ticktext=labels0,
         tickangle=0,
-        title={"text": "Brique de la note", "standoff": 14, "font": {"color": viz.INK_SECONDARY, "size": 12}},
+        title={
+            "text": "Brique de la note",
+            "standoff": 14,
+            "font": {"color": viz.INK_SECONDARY, "size": 12},
+        },
         tickfont={"color": viz.INK_SECONDARY, "size": 11, "family": viz.FONT_FAMILY},
     )
     layout["shapes"] = shapes0
@@ -1702,9 +1720,7 @@ def issuer_waterfall_animated_table(
     return df
 
 
-def issuer_waterfall_animated_example(
-    evo: AnatomyEvolution, spot_pct: float
-) -> str:
+def issuer_waterfall_animated_example(evo: AnatomyEvolution, spot_pct: float) -> str:
     """One French sentence reading the issuer cascade at ``S_t``."""
     spot_idx = nearest_spot_index(evo, spot_pct)
     sx = float(evo.spots_pct[spot_idx])
@@ -2010,7 +2026,9 @@ def _balance_frame_payload(
             " · ".join(l1_full),
             " · ".join(l1_mid),
             " · ".join(l1_short),
-            f"Sₜ = {_fmt_spot(s_pct)} · {status}" if status else f"Sₜ = {_fmt_spot(s_pct)} · τ = {tau_str}",
+            f"Sₜ = {_fmt_spot(s_pct)} · {status}"
+            if status
+            else f"Sₜ = {_fmt_spot(s_pct)} · τ = {tau_str}",
             f"Sₜ = {_fmt_spot(s_pct)} · τ = {tau_str}",
         ],
         viz.SUBTITLE_MAX_CHARS,
@@ -2033,8 +2051,7 @@ def funding_balance_animated_figure(
     y_max = max(100.0, *totals)
 
     payloads = [
-        _balance_frame_payload(evo, ti, spot_idx, y_max)
-        for ti in range(evo.times.size)
+        _balance_frame_payload(evo, ti, spot_idx, y_max) for ti in range(evo.times.size)
     ]
     bar0, anns0, title0, sub0 = payloads[init_idx]
 
@@ -2113,9 +2130,7 @@ def funding_balance_animated_table(
     )
 
 
-def funding_balance_animated_example(
-    evo: AnatomyEvolution, spot_pct: float
-) -> str:
+def funding_balance_animated_example(evo: AnatomyEvolution, spot_pct: float) -> str:
     """One French sentence reading the instantaneous funding balance at ``S_t``."""
     spot_idx = nearest_spot_index(evo, spot_pct)
     sx = float(evo.spots_pct[spot_idx])
@@ -2143,9 +2158,7 @@ def funding_balance_animated_example(
 # --- View 4: Static Time Trajectory at Fixed S_t ----------------------------------
 
 
-def _trajectory_leg_label(
-    key: str, *, barrier_monitoring: str, ki_hit0: bool
-) -> str:
+def _trajectory_leg_label(key: str, *, barrier_monitoring: str, ki_hit0: bool) -> str:
     """Concise legend label for an option leg on the time trajectory chart."""
     if key == "Put KI vendu" and ki_hit0:
         return "Put vanille activé"
@@ -2162,9 +2175,7 @@ def _trajectory_leg_label(
     return short_map.get(full_lbl, full_lbl)
 
 
-def anatomy_time_trajectory_figure(
-    evo: AnatomyEvolution, spot_pct: float
-) -> go.Figure:
+def anatomy_time_trajectory_figure(evo: AnatomyEvolution, spot_pct: float) -> go.Figure:
     """Full timeline ``t ∈ [0, T]`` at fixed ``S_t``: stacked bricks + cost/value lines."""
     ts = evo.term_sheet
     spot_idx = nearest_spot_index(evo, spot_pct)
@@ -2208,7 +2219,8 @@ def anatomy_time_trajectory_figure(
             continue
         all_nonneg = bool(np.all(finite_leg >= -1e-6))
         all_nonpos = bool(np.all(finite_leg <= 1e-6))
-        if all_nonneg:
+        is_short_leg = key in ("Put KI vendu", "Call plafond vendu")
+        if all_nonneg and not (all_nonpos and is_short_leg):
             vals = np.where(np.isfinite(leg), np.maximum(leg, 0.0), np.nan)
             col = viz.SEQUENTIAL[4] if key == "Rappel anticipé" else viz.DIVERGING_COOL
             alpha = 0.34 if key == "Rappel anticipé" else 0.26
@@ -2239,9 +2251,7 @@ def anatomy_time_trajectory_figure(
                     stackgroup="neg",
                     line={"color": viz.DIVERGING_WARM, "width": 1.0},
                     fillcolor=viz.fill_color(viz.DIVERGING_WARM, 0.24),
-                    hovertemplate=viz.hovertemplate(
-                        "%{y:.2f}", _PCT_NOMINAL, name=lbl
-                    ),
+                    hovertemplate=viz.hovertemplate("%{y:.2f}", _PCT_NOMINAL, name=lbl),
                 )
             )
         else:
@@ -2274,9 +2284,7 @@ def anatomy_time_trajectory_figure(
                 mode="lines",
                 name=lbl,
                 line=viz.line_style(viz.SEQUENTIAL[6], "dot"),
-                hovertemplate=viz.hovertemplate(
-                    "%{y:+.2f}", _PCT_NOMINAL, name=lbl
-                ),
+                hovertemplate=viz.hovertemplate("%{y:+.2f}", _PCT_NOMINAL, name=lbl),
             )
         )
 
@@ -2424,9 +2432,7 @@ def anatomy_time_trajectory_table(
     return df
 
 
-def anatomy_time_trajectory_example(
-    evo: AnatomyEvolution, spot_pct: float
-) -> str:
+def anatomy_time_trajectory_example(evo: AnatomyEvolution, spot_pct: float) -> str:
     """One French sentence reading the pull-to-par and funding convergence at ``S_t``."""
     spot_idx = nearest_spot_index(evo, spot_pct)
     sx = float(evo.spots_pct[spot_idx])

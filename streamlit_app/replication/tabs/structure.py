@@ -497,10 +497,19 @@ def _loss_reading(ts: TermSheet, inv: InvestorView) -> str:
         "trajectoires, l’indice croît au taux sans risque)"
     )
     if ts.kind == "capital_protected":
+        if ts.protection_level >= 1.0 - 1e-9 and inv.loss_probability <= 0.0:
+            return (
+                f"{measure}, aucune trajectoire ne perd de capital\u202f: la note "
+                f"rend {fr_pct(ts.protection_level, 0)} du nominal à "
+                "l’échéance. Le risque se loge dans le rendement, pas dans le "
+                "capital."
+            )
+        max_loss = max(0.0, 1.0 - ts.protection_level)
         return (
-            f"{measure}, aucune trajectoire ne perd de capital : la note rend "
-            f"{fr_pct(ts.protection_level, 0)} du nominal à l’échéance. Le risque "
-            "se loge dans le rendement, pas dans le capital."
+            f"{measure}, {fr_pct(inv.loss_probability, 1)} des trajectoires "
+            f"perdent du capital\u202f: le plancher garanti est limité à "
+            f"{fr_pct(ts.protection_level, 0)} du nominal (perte maximale de "
+            f"{fr_pct(max_loss, 0)} à l’échéance)."
         )
     called = (
         # The sum of the dated calls, as in the outcome chart's title.
@@ -566,6 +575,18 @@ def _investor_stats(inv: InvestorView) -> list[Stat]:
     ]
 
 
+def _fair_coupon_cap_warning(fair_rate: float) -> str | None:
+    """Explicit French warning when the solved coupon exceeds the input cap."""
+    field = _PCT_FIELDS["coupon_rate"]
+    if 100.0 * fair_rate > field.high + 1e-9:
+        return (
+            f"Le coupon équitable ({fr_pct(fair_rate, 2)}) dépasse le plafond "
+            f"de saisie ({fr_num(field.high, 0)}{NNBSP}%). La marge visée ne "
+            "peut pas être atteinte dans cette borne."
+        )
+    return None
+
+
 def _value_stats(
     view: pricing.IssuerView,
     ts: TermSheet,
@@ -574,11 +595,17 @@ def _value_stats(
     margin_pct: float | None = None,
 ) -> list[Stat]:
     """Estimated value, margin, fair coupon, replication cost, funding and CI."""
+    scale = 100.0 / float(ts.notional)
+    est_pct = scale * view.estimated_value
+    margin_val_pct = scale * view.issuer_margin
+    rf_pct = scale * view.risk_free_value
+    funding_pct = scale * view.funding_benefit
+    se_pct = scale * view.estimated_std_error
     spread_bp = 1e4 * view.funding_spread
     stats = [
         Stat(
             "Valeur estimée",
-            fr_num(view.estimated_value) + NNBSP + "%",
+            fr_num(est_pct) + NNBSP + "%",
             help="Flux de la note actualisés au taux de financement de l’émetteur "
             f"(taux sans risque + {fr_num(spread_bp, 0)} pb), en\u202f% du nominal. "
             "C’est la valeur estimée que l’ACVM (Avis 44-305) exige en page "
@@ -587,42 +614,51 @@ def _value_stats(
         ),
         Stat(
             "Marge émetteur",
-            fr_num(view.issuer_margin) + NNBSP + "%",
+            fr_num(margin_val_pct) + NNBSP + "%",
             help="Prix d’émission − valeur estimée, en\u202f% du nominal. Elle paie "
             "la distribution, la couverture et le profit de l’émetteur. Négative, "
             "la note vaut plus que son prix.",
         ),
     ]
     if fair_rate is not None and margin_pct is not None:
-        target = ts.notional * (1.0 - margin_pct / 100.0)
+        target = 100.0 - margin_pct
+        cap_note = ""
+        field = _PCT_FIELDS["coupon_rate"]
+        if 100.0 * fair_rate > field.high + 1e-9:
+            cap_note = (
+                f" Dépasse le plafond de saisie ({fr_num(field.high, 0)}{NNBSP}%)."
+            )
         stats.append(
             Stat(
                 "Coupon équitable",
                 fr_pct(fair_rate, 2),
                 help=f"{fr_signed(100 * (fair_rate - ts.coupon_rate), 2)} pt par "
                 f"rapport au coupon saisi. Taux annuel sous {view.model} qui "
-                f"donne une valeur estimée de {fr_num(target)} (marge visée de "
-                f"{fr_num(margin_pct, 2)}\u202f%, réglée dans le panneau latéral).",
+                f"donne une valeur estimée de {fr_num(target)}{NNBSP}% (marge "
+                f"visée de {fr_num(margin_pct, 2)}\u202f%, réglée dans le panneau "
+                f"latéral).{cap_note}",
             )
         )
     stats.extend(
         [
             Stat(
                 "Coût de réplication",
-                fr_num(view.risk_free_value) + NNBSP + "%",
+                fr_num(rf_pct) + NNBSP + "%",
                 help="Valeur des briques actualisées au taux sans risque, en\u202f% du "
                 "nominal : ce que coûte la note au desk qui la réplique.",
             ),
             Stat(
                 "Financement",
-                fr_signed(-view.funding_benefit) + " pt",
-                help="Ce que l’émetteur gagne à actualiser au taux de son propre "
-                f"financement (spread de {fr_num(spread_bp, 0)} pb) plutôt qu’au taux "
-                "sans risque, en points de\u202f% du nominal.",
+                fr_signed(-funding_pct) + " pt",
+                help="Ajustement négatif appliqué au coût de réplication pour "
+                "obtenir la valeur estimée (actualisation au taux sans risque "
+                f"+ {fr_num(spread_bp, 0)}{NNBSP}pb), en points de\u202f% du nominal. "
+                "Cet écart réduit la valeur estimée et augmente d’autant la marge "
+                "de l’émetteur.",
             ),
             Stat(
                 "IC à 95 %",
-                f"± {fr_num(PRICING_Z_95 * view.estimated_std_error)} pt",
+                f"± {fr_num(PRICING_Z_95 * se_pct)} pt",
                 help="Demi-largeur de l’intervalle de confiance à 95 % de la valeur "
                 "estimée, 1,96 erreur type, en points de\u202f% du nominal.",
             ),
@@ -1032,7 +1068,12 @@ _SKEW_SOURCES: dict[str, str] = {
 
 
 def _model_risk_reading(
-    ts: TermSheet, gbm: float, heston: float, model: str = "Heston"
+    ts: TermSheet,
+    gbm: float,
+    heston: float,
+    model: str = "Heston",
+    *,
+    spread_bp: float | None = None,
 ) -> str:
     """Reading of the ``model`` against GBM gap (``heston`` is the note under
     ``model``, Heston by default): the investor sells the low put."""
@@ -1041,9 +1082,14 @@ def _model_risk_reading(
         move = "bouge de moins de 0,5 pt"
     else:
         move = "monte" if gap > 0 else "baisse"
+    basis = (
+        f" (valeur estimée, spread de {fr_num(spread_bp, 0)}{NNBSP}pb)"
+        if spread_bp is not None
+        else ""
+    )
     values = (
         f"Sous {model}, calibré sur le skew, la note vaut {fr_num(heston)} %, "
-        f"contre {fr_num(gbm)} % sous GBM à la vol ATM. Sa valeur {move} "
+        f"contre {fr_num(gbm)} % sous GBM à la vol ATM{basis}. Sa valeur {move} "
         f"({fr_signed(gap)} pt)."
     )
     if ts.kind == "capital_protected":
@@ -1073,24 +1119,34 @@ def _model_risk_reading(
     return text
 
 
-def _model_risk(ts: TermSheet, key: str, model: str) -> None:
+def _model_risk(
+    ts: TermSheet,
+    key: str,
+    model: str,
+    spread_bp: float = 1e4 * ISSUER_FUNDING_SPREAD_DEFAULT,
+) -> None:
     """The chosen model against GBM on the same sheet, read in words. Both
-    prices are the tab's cached previews (Heston against GBM when the choice
-    is GBM), so the section adds no simulation beyond GBM's."""
+    estimated values use the tab's active funding spread so the section stays
+    reconciled with the headline « Valeur estimée » KPI."""
     other = "Heston" if model == "GBM" else model
     st.markdown(
         section_header_html("⚖️", f"Risque de modèle, {other} contre GBM"),
         unsafe_allow_html=True,
     )
-    gbm = _price(key, ts, "GBM").price
-    value = _price(key, ts, other).price
-    reading_line(_model_risk_reading(ts, gbm, value, other))
+    scale = 100.0 / float(ts.notional)
+    gbm = scale * _issuer(key, ts, "GBM", spread_bp).estimated_value
+    value = scale * _issuer(key, ts, other, spread_bp).estimated_value
+    reading_line(_model_risk_reading(ts, gbm, value, other, spread_bp=spread_bp))
 
 
-def _pedagogy(ts: TermSheet | None, model: str) -> None:
+def _pedagogy(
+    ts: TermSheet | None,
+    model: str,
+    spread_bp: float = 1e4 * ISSUER_FUNDING_SPREAD_DEFAULT,
+) -> None:
     """Model-risk reading (on ``ts``, the last valid sheet) and theory box."""
     if isinstance(ts, TermSheet):
-        _model_risk(ts, fingerprint(ts), model)
+        _model_risk(ts, fingerprint(ts), model, spread_bp)
     st.markdown(
         section_header_html("📘", "Fondements théoriques de la structuration"),
         unsafe_allow_html=True,
@@ -1248,7 +1304,7 @@ def render(state: ReplicationState) -> None:
             "Rien n’est recalculé tant que le term sheet est invalide. Les étapes "
             "suivantes restent sur le dernier term sheet valide."
         )
-        _pedagogy(state.get("structure"), model)
+        _pedagogy(state.get("structure"), model, spread_bp)
         return
 
     key = fingerprint(ts)
@@ -1263,18 +1319,32 @@ def render(state: ReplicationState) -> None:
     if fair_rate is not None:
         with margin_card:
             field = _PCT_FIELDS["coupon_rate"]
-            clamped_fair = round(
-                min(max(100.0 * fair_rate, field.low), field.high), 2
+            clamped_fair = round(min(max(100.0 * fair_rate, field.low), field.high), 2)
+            cap_warning = _fair_coupon_cap_warning(fair_rate)
+            panel_note(
+                f"Coupon équitable pour cette marge\u202f: {fr_pct(fair_rate, 2)}."
             )
-            panel_note(f"Coupon équitable pour cette marge\u202f: {fr_pct(fair_rate, 2)}.")
+            if cap_warning is not None:
+                st.warning(cap_warning)
+            btn_label = (
+                f"Appliquer le plafond ({fr_num(field.high, 0)}{NNBSP}%)"
+                if cap_warning is not None
+                else "Appliquer ce coupon"
+            )
+            btn_help = (
+                f"Plafonne le coupon saisi à {fr_num(field.high, 0)}{NNBSP}%, "
+                "en dessous du coupon équitable calculé."
+                if cap_warning is not None
+                else "Écrit ce coupon, arrondi au centième de point, dans le term "
+                "sheet ci-dessus."
+            )
             st.button(
-                "Appliquer ce coupon",
+                btn_label,
                 key=_KEY + "apply_coupon",
                 on_click=_apply_coupon,
                 args=(fair_rate,),
                 disabled=clamped_fair == round(100.0 * ts.coupon_rate, 2),
-                help="Écrit ce coupon, arrondi au centième de point, dans le term "
-                "sheet ci-dessus.",
+                help=btn_help,
                 width="stretch",
             )
 
@@ -1310,7 +1380,7 @@ def render(state: ReplicationState) -> None:
         loss_reading=_loss_reading(ts, investor),
     )
     structure_3d_section(ts, model, spread_bp, margin_pct)
-    _pedagogy(ts, model)
+    _pedagogy(ts, model, spread_bp)
     logger.debug(
         "structure tab: %s %s %.4f, estimated %.4f",
         ts.kind,

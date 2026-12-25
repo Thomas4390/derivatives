@@ -284,7 +284,7 @@ def get_condition_display(
             "name": "Feller Condition",
             "equation": model.feller_condition,
             "satisfied": satisfied,
-            "message": f"2κθ = {lhs:.4f} {'>' if satisfied else '≤'} {rhs:.4f} = ξ²",
+            "message": f"2κσ² = {lhs:.4f} {'>' if satisfied else '≤'} {rhs:.4f} = α²",
             "help": "Ensures variance stays positive"
             if satisfied
             else "Variance may become negative. Consider using Full Truncation scheme.",
@@ -386,16 +386,29 @@ def compute_summary_statistics(
 
 
 def compute_skewness(x: np.ndarray) -> float:
-    """Compute skewness."""
-    n = len(x)
-    mean = np.mean(x)
-    std = np.std(x, ddof=1)
-    return (n / ((n - 1) * (n - 2))) * np.sum(((x - mean) / std) ** 3)
+    """Compute sample skewness (returns 0.0 for empty, short, or constant arrays)."""
+    arr = np.asarray(x, dtype=float).ravel()
+    n = arr.size
+    if n < 3:
+        return 0.0
+    std = float(np.std(arr, ddof=1))
+    if not np.isfinite(std) or std <= 0.0:
+        return 0.0
+    mean = float(np.mean(arr))
+    val = (n / ((n - 1) * (n - 2))) * float(np.sum(((arr - mean) / std) ** 3))
+    return val if np.isfinite(val) else 0.0
 
 
 def compute_kurtosis(x: np.ndarray) -> float:
-    """Compute excess kurtosis."""
-    mean = np.mean(x)
-    std = np.std(x, ddof=1)
-    m4 = np.mean((x - mean) ** 4)
-    return (m4 / (std**4)) - 3
+    """Compute excess kurtosis (returns 0.0 for empty, short, or constant arrays)."""
+    arr = np.asarray(x, dtype=float).ravel()
+    n = arr.size
+    if n < 2:
+        return 0.0
+    std = float(np.std(arr, ddof=1))
+    if not np.isfinite(std) or std <= 0.0:
+        return 0.0
+    mean = float(np.mean(arr))
+    m4 = float(np.mean((arr - mean) ** 4))
+    val = (m4 / (std**4)) - 3.0
+    return val if np.isfinite(val) else 0.0

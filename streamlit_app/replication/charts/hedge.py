@@ -164,12 +164,16 @@ BOOK_MAP_FORMATS: dict[str, str] = {
 # --- positions --------------------------------------------------------------------
 
 
-def positions_table(hp: HedgePortfolio, spot: float) -> pd.DataFrame:
+def positions_table(
+    hp: HedgePortfolio, spot: float, *, notional: float = 100.0
+) -> pd.DataFrame:
     """One row per option (by maturity, then strike), then the underlying leg.
 
     ``Quantité > 0`` means buy (the desk is short the note). The underlying has
     no quoted spread here, so its half-spread and cost are missing (« — »).
+    Monetary columns are normalized to ``%`` of ``notional``.
     """
+    scale = 100.0 / float(notional)
     rows = [
         {
             "Type": "Call" if inst.is_call else "Put",
@@ -181,9 +185,9 @@ def positions_table(hp: HedgePortfolio, spot: float) -> pd.DataFrame:
                 if abs(float(q)) <= HEDGE_QTY_ZERO_TOL
                 else ("achat" if q > 0 else "vente")
             ),
-            "Prix (%)": inst.price,
-            "Demi-fourchette (%)": inst.half_spread,
-            "Coût (%)": inst.half_spread * abs(float(q)),
+            "Prix (%)": scale * inst.price,
+            "Demi-fourchette (%)": scale * inst.half_spread,
+            "Coût (%)": scale * inst.half_spread * abs(float(q)),
         }
         for inst, q in zip(hp.instruments, hp.quantities, strict=True)
     ]
@@ -196,11 +200,9 @@ def positions_table(hp: HedgePortfolio, spot: float) -> pd.DataFrame:
             "Échéance (années)": np.nan,
             "Quantité": u,
             "Sens": (
-                "—"
-                if abs(u) <= HEDGE_QTY_ZERO_TOL
-                else ("achat" if u > 0 else "vente")
+                "—" if abs(u) <= HEDGE_QTY_ZERO_TOL else ("achat" if u > 0 else "vente")
             ),
-            "Prix (%)": spot,
+            "Prix (%)": scale * spot,
             "Demi-fourchette (%)": np.nan,
             "Coût (%)": np.nan,
         }
@@ -240,10 +242,15 @@ def challenge_checks(
 
     The reduction is ``residual_reduction`` (the tile and the chart title), shown
     with one decimal so a book just short of the target never reads as on it. A
-    leg of zero quantity is no option.
+    leg within ``HEDGE_QTY_ZERO_TOL`` of zero is no option. ``cost`` is in % of
+    the nominal.
     """
     red = residual_reduction(before, after)
-    n = int(np.count_nonzero(np.asarray(quantities, dtype=np.float64)))
+    n = int(
+        np.count_nonzero(
+            np.abs(np.asarray(quantities, dtype=np.float64)) > HEDGE_QTY_ZERO_TOL
+        )
+    )
     return (
         Criterion(
             f"Vega par bucket retiré, au moins {fr_pct(CHALLENGE_MIN_REDUCTION, 0)}",
@@ -264,13 +271,19 @@ def challenge_checks(
     )
 
 
-def pick_corrige(books: Sequence[HedgePortfolio], before: np.ndarray) -> int:
+def pick_corrige(
+    books: Sequence[HedgePortfolio],
+    before: np.ndarray,
+    *,
+    notional: float = 100.0,
+) -> int:
     """Index of the corrigé among optimiser books: the most criteria met, then
     the most vega removed."""
+    scale = 100.0 / float(notional)
 
     def score(hp: HedgePortfolio) -> tuple[int, float]:
         after = np.asarray(hp.residual_buckets)
-        checks = challenge_checks(before, after, hp.quantities, hp.cost)
+        checks = challenge_checks(before, after, hp.quantities, scale * hp.cost)
         return sum(c.ok for c in checks), residual_reduction(before, after)
 
     return max(range(len(books)), key=lambda i: score(books[i]))
@@ -309,11 +322,14 @@ def bucket_table(
     market: SyntheticMarket,
     maturity: float,
     model: str,
+    *,
+    notional: float = 100.0,
 ) -> pd.DataFrame:
-    """Long table of the buckets before and after, per vol point, with SE."""
-    b = _PER_POINT * np.asarray(before, dtype=np.float64)
-    a = _PER_POINT * np.asarray(after, dtype=np.float64).reshape(b.shape)
-    e = _PER_POINT * np.asarray(se, dtype=np.float64).reshape(b.shape)
+    """Long table of the buckets before and after, per vol point in % of notional."""
+    scale = _PER_POINT * (100.0 / float(notional))
+    b = scale * np.asarray(before, dtype=np.float64)
+    a = scale * np.asarray(after, dtype=np.float64).reshape(b.shape)
+    e = scale * np.asarray(se, dtype=np.float64).reshape(b.shape)
     if b.ndim == 2:
         mats = np.asarray(market.maturities, dtype=np.float64)
         tt, kk = np.meshgrid(mats, _pct_levels(market), indexing="ij")
@@ -325,7 +341,9 @@ def bucket_table(
         labels = (
             _interval_labels(mats, n)
             if n == len(_intervals(market, maturity)[0][:n]) and b.size > 1
-            else ["Parallèle"] if b.size == 1 else _interval_labels(mats, n)
+            else ["Parallèle"]
+            if b.size == 1
+            else _interval_labels(mats, n)
         )
         head = {"Intervalle (années)": labels}
     return pd.DataFrame(
@@ -517,18 +535,21 @@ def bucket_figure(
     market: SyntheticMarket,
     maturity: float,
     model: str,
+    *,
+    notional: float = 100.0,
 ) -> go.Figure:
     """Note buckets against the residual: two heatmaps (Heston) or bars (GBM)."""
-    b = _PER_POINT * np.asarray(before, dtype=np.float64)
+    scale = _PER_POINT * (100.0 / float(notional))
+    b = scale * np.asarray(before, dtype=np.float64)
     if b.ndim == 2:
         return _heston_figure(
             b,
-            _PER_POINT * np.asarray(after, dtype=np.float64).reshape(b.shape),
-            _PER_POINT * np.asarray(se, dtype=np.float64).reshape(b.shape),
+            scale * np.asarray(after, dtype=np.float64).reshape(b.shape),
+            scale * np.asarray(se, dtype=np.float64).reshape(b.shape),
             market,
             maturity,
         )
-    table = bucket_table(before, after, se, market, maturity, model)
+    table = bucket_table(before, after, se, market, maturity, model, notional=notional)
     return _gbm_figure(table, market, maturity)
 
 
@@ -563,10 +584,16 @@ def sweep_example(df: pd.DataFrame, current: float) -> str | None:
 
 
 def _trend(df: pd.DataFrame, current: float) -> str:
-    """What the set-up cost does when the weight doubles from ``current``."""
+    """What the set-up cost does when the weight doubles (or moves from 0 to 1)."""
     weights, cost = df.cost_weight.to_numpy(), df.cost.to_numpy()
+    target = 2.0 * current if current > 0.0 else 1.0
     c0 = cost[np.isclose(weights, current)]
-    c1 = cost[np.isclose(weights, 2.0 * current)]
+    c1 = cost[np.isclose(weights, target)]
+    if c0.size and not c1.size:
+        order = np.argsort(weights)
+        higher = [cost[i] for i in order if weights[i] > current + 1e-12]
+        if higher:
+            c1 = np.array([higher[0]])
     if not (c0.size and c1.size) or float(c1[0]) < float(c0[0]) - 1e-9:
         return "le coût baisse"
     if float(c1[0]) > float(c0[0]) + 1e-9:
@@ -603,7 +630,9 @@ def frontier_book_example(
 
 def _pareto_frontier(df: pd.DataFrame) -> pd.DataFrame:
     """Sort by set-up cost ascending and keep the monotone non-dominated envelope."""
-    ordered = df.sort_values(["cost", "residual"], ascending=[True, True], kind="stable")
+    ordered = df.sort_values(
+        ["cost", "residual"], ascending=[True, True], kind="stable"
+    )
     keep: list[int] = []
     best_res = float("inf")
     for pos, res in enumerate(ordered.residual.to_numpy(dtype=np.float64)):
@@ -721,9 +750,7 @@ def sweep_figure(
         bx = np.array([s[1] for s in book_steps], dtype=np.float64)
         by = np.array([100.0 * s[2] for s in book_steps], dtype=np.float64)
         blabels = [s[3] for s in book_steps]
-        bnums = _sparse_step_labels(
-            bx, by, [str(s[0]) for s in book_steps], x_hi, y_hi
-        )
+        bnums = _sparse_step_labels(bx, by, [str(s[0]) for s in book_steps], x_hi, y_hi)
         bcustom = [[int(s[0]), s[3]] for s in book_steps]
         if len(book_steps) > 1:
             fig.add_trace(
@@ -772,25 +799,56 @@ def sweep_figure(
         )
     if highlight_weights:
         w_pair = (current, 2.0 * current) if current > 0.0 else (0.0, 1.0)
-        hits: list[tuple[float, int]] = []
+        frontier_w = frontier.cost_weight.to_numpy(dtype=np.float64)
+        hits: list[tuple[float, int, bool]] = []
         for w in w_pair:
             hit = np.flatnonzero(np.isclose(df.cost_weight.to_numpy(), w))
             if hit.size:
-                hits.append((w, int(hit[0])))
+                i_hit = int(hit[0])
+                on_front = bool(np.any(np.isclose(frontier_w, w)))
+                hits.append((w, i_hit, on_front))
         close = (
             len(hits) == 2
             and abs(float(x[hits[1][1]]) - float(x[hits[0][1]])) / x_hi < 0.28
             and abs(float(y[hits[1][1]]) - float(y[hits[0][1]])) / y_hi < 0.24
         )
-        for idx_w, (w, i) in enumerate(hits):
+        for idx_w, (w, i, on_front) in enumerate(hits):
             n_opt = int(df.n_options.iloc[i])
             opt_word = "option" if n_opt <= 1 else "options"
+            label_txt = f"poids {fr_trim(w, 2)}\u202f: {n_opt} {opt_word}"
+            if not on_front:
+                # Connect any dominated highlighted point to the frontier so its
+                # marker and label never float detached in empty space.
+                dom_mask = (fx <= float(x[i]) + 1e-12) & (fy <= float(y[i]) + 1e-12)
+                if np.any(dom_mask):
+                    cand_ix = np.flatnonzero(dom_mask)
+                    dists = np.hypot(
+                        (fx[cand_ix] - float(x[i])) / max(x_hi, 1e-6),
+                        (fy[cand_ix] - float(y[i])) / max(y_hi, 1e-6),
+                    )
+                    ref_k = int(cand_ix[int(np.argmin(dists))])
+                    fig.add_trace(
+                        go.Scatter(
+                            x=[float(fx[ref_k]), float(x[i])],
+                            y=[float(fy[ref_k]), float(y[i])],
+                            mode="lines+markers",
+                            showlegend=False,
+                            line={"color": viz.INK_MUTED, "width": 1, "dash": "dot"},
+                            marker={
+                                "color": viz.INK_MUTED,
+                                "size": [0, 7],
+                                "symbol": "circle-open",
+                            },
+                            hoverinfo="skip",
+                        )
+                    )
+                label_txt += " (hors frontière)"
             if close and idx_w == 1:
                 viz.direct_label(
                     fig,
                     float(x[i]),
                     float(y[i]),
-                    f"poids {fr_trim(w, 2)}\u202f: {n_opt} {opt_word}",
+                    label_txt,
                     xanchor="right",
                     yanchor="top",
                     xshift=-8,
@@ -801,7 +859,7 @@ def sweep_figure(
                     fig,
                     float(x[i]),
                     float(y[i]),
-                    f"poids {fr_trim(w, 2)}\u202f: {n_opt} {opt_word}",
+                    label_txt,
                     xanchor="left",
                     yanchor="bottom",
                     xshift=8,
@@ -1146,19 +1204,25 @@ def profile_figure(profile: HedgeSpotProfile, ts: TermSheet) -> go.Figure:
         vertical_spacing=0.09,
         row_heights=[0.55, 0.45],
     )
-    series_val = (("Note vendue", nv), ("Couverture construite", hv))
-    series_del = (("Note vendue", nd), ("Couverture construite", hd))
+    series_val = (
+        ("Passif de la note (cible)", "Note vendue", nv),
+        ("Couverture construite", "Couverture construite", hv),
+    )
+    series_del = (
+        ("Passif de la note (cible)", "Note vendue", nd),
+        ("Couverture construite", "Couverture construite", hd),
+    )
     for row, unit, fmt, pairs in (
         (1, "% du nominal", "%{y:+.2f}", series_val),
         (2, "% / pt", "%{y:+.3f}", series_del),
     ):
-        for idx, (name, y) in enumerate(pairs):
-            color = viz.color_for(name)
-            dash = viz.dash_for(name)
+        for idx, (name, token, y) in enumerate(pairs):
+            color = viz.color_for(token)
+            dash = viz.dash_for(token)
             extra: dict[str, object] = {}
             if idx == 1:
                 extra["fill"] = "tonexty"
-                extra["fillcolor"] = viz.fill_color(name, 0.14)
+                extra["fillcolor"] = viz.fill_color(token, 0.14)
             fig.add_trace(
                 go.Scatter(
                     x=x,
@@ -1296,8 +1360,11 @@ def profile_figure(profile: HedgeSpotProfile, ts: TermSheet) -> go.Figure:
 _OPTION_SYMBOL: dict[str, str] = {"Call": "circle", "Put": "diamond"}
 
 
-def book_map_table(hp: HedgePortfolio, spot: float) -> pd.DataFrame:
+def book_map_table(
+    hp: HedgePortfolio, spot: float, *, notional: float = 100.0
+) -> pd.DataFrame:
     """One row per nonzero option in the hedge book, sorted by maturity then strike."""
+    scale = 100.0 / float(notional)
     rows = [
         {
             "Type": "Call" if inst.is_call else "Put",
@@ -1306,8 +1373,8 @@ def book_map_table(hp: HedgePortfolio, spot: float) -> pd.DataFrame:
             "Échéance (années)": float(inst.maturity),
             "Quantité": float(q),
             "|Quantité|": abs(float(q)),
-            "Prix (%)": float(inst.price),
-            "Coût (%)": float(inst.half_spread) * abs(float(q)),
+            "Prix (%)": scale * float(inst.price),
+            "Coût (%)": scale * float(inst.half_spread) * abs(float(q)),
         }
         for inst, q in zip(hp.instruments, hp.quantities, strict=True)
         if abs(float(q)) > HEDGE_QTY_ZERO_TOL
@@ -1329,9 +1396,11 @@ def book_map_table(hp: HedgePortfolio, spot: float) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def book_map_example(hp: HedgePortfolio, spot: float) -> str:
+def book_map_example(
+    hp: HedgePortfolio, spot: float, *, notional: float = 100.0
+) -> str:
     """The largest |quantity| option leg read from the hedge book map."""
-    table = book_map_table(hp, spot)
+    table = book_map_table(hp, spot, notional=notional)
     if table.empty:
         return "Aucune option dans le book."
     i = int(np.argmax(table["|Quantité|"].to_numpy(dtype=np.float64)))
@@ -1345,10 +1414,12 @@ def book_map_example(hp: HedgePortfolio, spot: float) -> str:
 
 
 def book_map_figure(
-    hp: HedgePortfolio, market: SyntheticMarket, ts: TermSheet
+    hp: HedgePortfolio,
+    market: SyntheticMarket,
+    ts: TermSheet,
 ) -> go.Figure:
     """Bubble map of the hedge book: strike (% spot) x maturity, size |q|."""
-    table = book_map_table(hp, market.spot)
+    table = book_map_table(hp, market.spot, notional=ts.notional)
     levels = _pct_levels(market)
     lo_k, hi_k = float(np.min(levels)), float(np.max(levels))
     mats = np.asarray(market.maturities, dtype=np.float64)

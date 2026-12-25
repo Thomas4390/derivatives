@@ -60,6 +60,7 @@ class VegaWeightedObjective(ObjectiveStrategy):
             rate=market_data.rate,
             ivs=market_ivs,
             dividend_yield=market_data.dividend_yield,
+            min_vega=self.min_vega,
         )
 
     def compute_residuals(

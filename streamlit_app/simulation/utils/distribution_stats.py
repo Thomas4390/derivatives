@@ -64,14 +64,36 @@ class DistributionStats:
         if percentile_levels is None:
             percentile_levels = [5, 25, 50, 75, 95]
 
+        arr = np.asarray(values, dtype=float).ravel()
+        if arr.size == 0:
+            return cls(
+                mean=0.0,
+                std=0.0,
+                min_val=0.0,
+                max_val=0.0,
+                skewness=0.0,
+                kurtosis=0.0,
+                percentiles={p: 0.0 for p in percentile_levels},
+            )
+
+        std_val = float(np.std(arr))
+        if arr.size < 2 or std_val == 0.0 or float(np.ptp(arr)) == 0.0:
+            skew_val = 0.0
+            kurt_val = 0.0
+        else:
+            raw_skew = float(stats.skew(arr))
+            raw_kurt = float(stats.kurtosis(arr))
+            skew_val = raw_skew if np.isfinite(raw_skew) else 0.0
+            kurt_val = raw_kurt if np.isfinite(raw_kurt) else 0.0
+
         return cls(
-            mean=float(np.mean(values)),
-            std=float(np.std(values)),
-            min_val=float(np.min(values)),
-            max_val=float(np.max(values)),
-            skewness=float(stats.skew(values)),
-            kurtosis=float(stats.kurtosis(values)),
-            percentiles={p: float(np.percentile(values, p)) for p in percentile_levels},
+            mean=float(np.mean(arr)),
+            std=std_val,
+            min_val=float(np.min(arr)),
+            max_val=float(np.max(arr)),
+            skewness=skew_val,
+            kurtosis=kurt_val,
+            percentiles={p: float(np.percentile(arr, p)) for p in percentile_levels},
         )
 
     @property
@@ -152,28 +174,40 @@ class PnLStats(DistributionStats):
         if percentile_levels is None:
             percentile_levels = [1, 5, 10, 25, 50, 75, 90, 95, 99]
 
+        arr = np.asarray(pnl, dtype=float).ravel()
         # Base statistics
-        base = DistributionStats.from_array(pnl, percentile_levels)
+        base = DistributionStats.from_array(arr, percentile_levels)
+
+        if arr.size == 0:
+            return cls(
+                mean=base.mean,
+                std=base.std,
+                min_val=base.min_val,
+                max_val=base.max_val,
+                skewness=base.skewness,
+                kurtosis=base.kurtosis,
+                percentiles=base.percentiles,
+            )
 
         # VaR calculations
-        var_95 = float(np.percentile(pnl, 5))
-        var_99 = float(np.percentile(pnl, 1))
+        var_95 = float(np.percentile(arr, 5))
+        var_99 = float(np.percentile(arr, 1))
 
-        # CVaR calculations
-        cvar_95 = (
-            float(np.mean(pnl[pnl <= var_95])) if np.any(pnl <= var_95) else var_95
-        )
-        cvar_99 = (
-            float(np.mean(pnl[pnl <= var_99])) if np.any(pnl <= var_99) else var_99
-        )
+        # CVaR (Acerbi-Tasche Expected Shortfall — consistent with compute_risk_metrics
+        # even when there is a discrete point mass at the quantile)
+        sorted_arr = np.sort(arr)
+        k_95 = max(1, int(0.05 * arr.size))
+        k_99 = max(1, int(0.01 * arr.size))
+        cvar_95 = float(np.mean(sorted_arr[:k_95]))
+        cvar_99 = float(np.mean(sorted_arr[:k_99]))
 
         # Profit/Loss probabilities
-        prob_profit = float(np.mean(pnl > 0))
-        prob_loss = float(np.mean(pnl < 0))
+        prob_profit = float(np.mean(arr > 0))
+        prob_loss = float(np.mean(arr < 0))
 
         # Expected values conditional on profit/loss
-        expected_profit = float(np.mean(pnl[pnl > 0])) if np.any(pnl > 0) else 0.0
-        expected_loss = float(np.mean(pnl[pnl < 0])) if np.any(pnl < 0) else 0.0
+        expected_profit = float(np.mean(arr[arr > 0])) if np.any(arr > 0) else 0.0
+        expected_loss = float(np.mean(arr[arr < 0])) if np.any(arr < 0) else 0.0
 
         return cls(
             mean=base.mean,
@@ -313,7 +347,10 @@ def compute_empirical_cdf(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     Tuple[np.ndarray, np.ndarray]
         (sorted_values, cdf_values)
     """
-    sorted_values = np.sort(values)
+    arr = np.asarray(values, dtype=float).ravel()
+    if arr.size == 0:
+        return np.array([], dtype=float), np.array([], dtype=float)
+    sorted_values = np.sort(arr)
     cdf_values = np.arange(1, len(sorted_values) + 1) / len(sorted_values)
     return sorted_values, cdf_values
 
@@ -336,9 +373,16 @@ def compute_confidence_interval(
     Tuple[float, float]
         (lower_bound, upper_bound)
     """
-    n = len(values)
-    mean = np.mean(values)
-    se = np.std(values, ddof=1) / np.sqrt(n)
+    arr = np.asarray(values, dtype=float).ravel()
+    n = arr.size
+    if n == 0:
+        return 0.0, 0.0
+    mean = float(np.mean(arr))
+    if n < 2:
+        return mean, mean
+    se = float(np.std(arr, ddof=1)) / np.sqrt(n)
+    if se == 0.0:
+        return mean, mean
 
     # t-value for given confidence level
     alpha = 1 - confidence

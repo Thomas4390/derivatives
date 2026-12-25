@@ -40,18 +40,25 @@ def heston_cf_with_drift(
     """
     i = 1j
     eps = 1e-10
+    alpha2 = alpha * alpha
 
-    d = np.sqrt((rho * alpha * i * u - kappa) ** 2 + alpha**2 * (i * u + u**2))
+    # Rationalised Gatheral (2006) identity:
+    #   (b - d) / alpha^2 = -(i*u + u^2) / (b + d)
+    # eliminates catastrophic cancellation as alpha -> 0.
+    b = kappa - rho * alpha * i * u
+    iu_plus_u2 = i * u + u * u
+    d = np.sqrt(b * b + alpha2 * iu_plus_u2)
 
-    numerator = kappa - rho * alpha * i * u - d
-    denominator = kappa - rho * alpha * i * u + d
-
+    denominator = b + d
     if np.abs(denominator) < eps:
         denominator = eps + 0j
 
-    g = numerator / denominator
+    num_over_a2 = -iu_plus_u2 / denominator
+    g_over_a2 = num_over_a2 / denominator
+    g = alpha2 * g_over_a2
 
     exp_dt = np.exp(-d * t)
+    one_minus_exp = 1.0 - exp_dt
 
     one_minus_g = 1.0 - g
     one_minus_g_exp = 1.0 - g * exp_dt
@@ -61,10 +68,17 @@ def heston_cf_with_drift(
     if np.abs(one_minus_g_exp) < eps:
         one_minus_g_exp = eps + 0j
 
-    C = drift_rate * i * u * t + kappa * theta / (alpha**2) * (
-        numerator * t - 2.0 * np.log(one_minus_g_exp / one_minus_g)
+    q_w = g_over_a2 * one_minus_exp / one_minus_g
+    w = alpha2 * q_w
+    if np.abs(w) < 1e-4 or alpha2 == 0.0:
+        log_term_over_a2 = q_w * (1.0 - w * (0.5 - w * (1.0 / 3.0 - 0.25 * w)))
+    else:
+        log_term_over_a2 = np.log(one_minus_g_exp / one_minus_g) / alpha2
+
+    C = drift_rate * i * u * t + kappa * theta * (
+        num_over_a2 * t - 2.0 * log_term_over_a2
     )
 
-    D = numerator / (alpha**2) * ((1.0 - exp_dt) / one_minus_g_exp)
+    D = num_over_a2 * (one_minus_exp / one_minus_g_exp)
 
     return np.exp(C + D * v0 + i * u * np.log(s0))

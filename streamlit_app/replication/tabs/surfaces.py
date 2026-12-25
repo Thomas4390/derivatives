@@ -336,12 +336,18 @@ def structure_3d_section(
         )
         with st.container(key="rep_surface_text_structure_surface"):
             reading_line(_note_reading(ts))
-            state_note = (
-                "Note vivante, niveaux fixés en\u202f% du S₀ d’origine."
-                if ts.kind == "capital_protected"
-                or ts.barrier_monitoring == "maturity"
-                else "Note vivante, jamais touchée, niveaux fixés en\u202f% du S₀ d’origine."
-            )
+            if ts.kind == "capital_protected" or ts.barrier_monitoring == "maturity":
+                state_note = "Note vivante, niveaux fixés en\u202f% du S₀ d’origine."
+            elif ts.barrier_monitoring == "continuous":
+                state_note = (
+                    "Note vivante, barrière activée dès S ≤ KI, niveaux fixés "
+                    "en\u202f% du S₀ d’origine."
+                )
+            else:
+                state_note = (
+                    "Note vivante, jamais touchée, niveaux fixés "
+                    "en\u202f% du S₀ d’origine."
+                )
             st.caption(
                 f"Aperçu {model}, {fr_num(surf.n_paths, 0)} trajectoires, mêmes tirages "
                 f"pour tous les points (erreur type au plus "
@@ -377,29 +383,52 @@ def _on_model_risk_a_change() -> None:
             st.session_state["price_model_risk_b"] = prev_a
 
 
+_ANCHOR_SPOT_SIGMA_PCT = 12.0
+_ANCHOR_TAU_SIGMA_FRAC = 0.30
+
+
 def _anchor_inception(
     surf: model_risk_surface.ModelRiskSurface,
     header_prices: Mapping[str, float] | None,
 ) -> model_risk_surface.ModelRiskSurface:
-    """Anchor the single ``(S0 = 100 %, τ = T)`` node to the headline prices."""
+    """Smoothly anchor ``(S0 = 100 %, τ = T)`` to the headline prices without a kink.
+
+    Each model's MC sampling offset at inception is blended over a smooth 2D
+    Gaussian neighbourhood around ``(100 %, T)`` (weight 1 at inception, 0 at
+    short maturity and far from S₀), then ``diff`` is recomputed from the
+    anchored grids so pair antisymmetry and dispersion bounds stay exact.
+    """
     if not header_prices:
         return surf
     it0 = int(np.argmax(surf.taus))
     is0 = int(np.argmin(np.abs(surf.spots_pct - 100.0)))
+    t_max = float(surf.taus[it0])
+    s0_grid = float(surf.spots_pct[is0])
+    w_s = np.exp(-0.5 * ((surf.spots_pct - s0_grid) / _ANCHOR_SPOT_SIGMA_PCT) ** 2)
+    if t_max > 0.0:
+        tau_frac = np.clip(surf.taus / t_max, 0.0, 1.0)
+        w_t = tau_frac * np.exp(-0.5 * ((1.0 - tau_frac) / _ANCHOR_TAU_SIGMA_FRAC) ** 2)
+    else:
+        w_t = np.ones_like(surf.taus)
+    weights = np.outer(w_t, w_s)
+    weights[it0, is0] = 1.0
+
     vals = {m: arr.copy() for m, arr in surf.values_by_model.items()}
     updated = False
     for m, arr in vals.items():
         if m in header_prices:
-            arr[it0, is0] = float(header_prices[m])
+            offset = float(header_prices[m]) - float(arr[it0, is0])
+            if offset != 0.0:
+                arr += offset * weights
+                arr[it0, is0] = float(header_prices[m])
             updated = True
     if not updated:
         return surf
-    diff = surf.diff.copy()
     if surf.mode == "pair" and surf.model_b in vals and surf.model_a in vals:
-        diff[it0, is0] = vals[surf.model_b][it0, is0] - vals[surf.model_a][it0, is0]
+        diff = vals[surf.model_b] - vals[surf.model_a]
     else:
-        stack = np.array([vals[m][it0, is0] for m in surf.models], dtype=np.float64)
-        diff[it0, is0] = float(np.max(stack) - np.min(stack))
+        stack = np.stack([vals[m] for m in surf.models], axis=0)
+        diff = np.max(stack, axis=0) - np.min(stack, axis=0)
     return dataclasses.replace(surf, values_by_model=vals, diff=diff)
 
 
@@ -559,7 +588,9 @@ def _render_compare_strip(
     stat_strip(
         [
             Stat(
-                f"Écart max ({pair_tag})" if len(pair_tag) <= 22 else "Écart maximal (B − A)",
+                f"Écart max ({pair_tag})"
+                if len(pair_tag) <= 22
+                else "Écart maximal (B − A)",
                 f"{peak_txt}{NNBSP}{m.unit}",
                 help=(
                     f"Plus grand écart absolu ({pair_tag}) sur toute l’animation. "
@@ -693,12 +724,18 @@ def spot_greeks_3d_block(
         )
         table_view(greeks_3d_table(surf, sign=sign), formats=GREEKS_3D_FORMATS)
         engine_txt = "Rust" if surf.engine == "rust" else "Numba"
+        if model in {"Heston", "Merton", "Bates", "Heston-Nandi"}:
+            params_note = (
+                f"Valeurs en {sign_text}, à paramètres calibrés figés "
+                "(les cartes KPI en tête incluent la ré-calibration sticky-strike)."
+            )
+        else:
+            params_note = f"Valeurs en {sign_text}, à paramètres calibrés figés."
         st.caption(
             f"Surface spot × Δσ animée sur {surf.times.size} instants "
             f"({fr_num(surf.n_paths, 0)} trajectoires antithétiques, {model}, "
             f"grille à {surf.steps_per_year} pas par an, moteur {engine_txt}). "
-            f"Valeurs en {sign_text}, à paramètres calibrés figés (les cartes "
-            "KPI en tête incluent la ré-calibration sticky-strike)."
+            f"{params_note}"
         )
         return
 
@@ -767,9 +804,7 @@ def spot_greeks_3d_block(
         target_idx = selected_keys.index(chosen_tgt)
     elif cmp_view == "Coupes 2D":
         dvol_opts = list(range(surfs[0].dvol_pts.size))
-        iv0 = int(
-            min(dvol_opts, key=lambda idx: abs(float(surfs[0].dvol_pts[idx])))
-        )
+        iv0 = int(min(dvol_opts, key=lambda idx: abs(float(surfs[0].dvol_pts[idx]))))
         dvol_key = key_prefix + "spot_greeks_3d_slice_dvol"
         if st.session_state.get(dvol_key) not in dvol_opts:
             st.session_state[dvol_key] = iv0
@@ -793,13 +828,9 @@ def spot_greeks_3d_block(
     _render_compare_strip(ref_surf, target_surf, greek, sign=sign)
 
     if cmp_view == "Reliefs 3D":
-        fig = compare_3d_figure(
-            surfs, ts, greek, sign=sign, sign_text=sign_text
-        )
+        fig = compare_3d_figure(surfs, ts, greek, sign=sign, sign_text=sign_text)
     elif cmp_view == "Cartes 2D":
-        fig = compare_contours_figure(
-            surfs, ts, greek, sign=sign, sign_text=sign_text
-        )
+        fig = compare_contours_figure(surfs, ts, greek, sign=sign, sign_text=sign_text)
     elif cmp_view == "Écart (B − A)":
         fig = compare_diff_figure(
             ref_surf, target_surf, ts, greek, sign=sign, sign_text=sign_text
@@ -817,9 +848,7 @@ def spot_greeks_3d_block(
     plot_chart(
         fig,
         key=compare_chart_key or (chart_key + "_compare"),
-        example=compare_example(
-            ref_surf, target_surf, greek, sign=sign, actor=actor
-        ),
+        example=compare_example(ref_surf, target_surf, greek, sign=sign, actor=actor),
         **viz.STREAMLIT_CHART_KWARGS,
     )
     table_view(

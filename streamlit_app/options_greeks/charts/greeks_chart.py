@@ -11,6 +11,7 @@ from .slider_factory import create_param_slider, find_default_param_value
 from config.chart_theme import (
     CHART_COLORS,
     GREEK_COLORS,
+    PLOTLY_2D_CONFIG,
     SLIDER_DEFAULTS,
     get_layout_config,
 )
@@ -558,49 +559,49 @@ def render_greeks_tab(
         calculate_pnl_at_expiry_func: Function to calculate P&L at expiry (for strike variation)
         portfolio_json: JSON string of portfolio data (for individual leg display)
     """
-    from components.metrics import render_chart_controls
-    from services.portfolio_calculator import calculate_strike_surfaces
-
     if not sp_mode and not positions and not stock_position:
-        st.markdown(
-            """
-        <div style="
-            background: linear-gradient(135deg, #e0f2fe 0%, #f0f9ff 100%);
-            border: 1px solid #7dd3fc;
-            border-radius: 10px;
-            padding: 1rem 1.25rem;
-            margin-bottom: 1.5rem;
-            display: flex;
-            align-items: center;
-            gap: 0.75rem;
-        ">
-            <div style="font-size: 1.25rem;">ℹ️</div>
-            <div>
-                <div style="font-weight: 600; color: #0c4a6e; font-size: 0.9rem;">No Positions</div>
-                <div style="color: #0369a1; font-size: 0.8rem;">Add positions using the sidebar to begin analysis</div>
-            </div>
-        </div>
-        """,
-            unsafe_allow_html=True,
+        st.info(
+            "No positions — add a leg in the sidebar to see the Greeks.",
+            icon="ℹ️",
         )
+        return
 
-    from services.portfolio_calculator import calculate_all_individual_leg_greeks
-
-    # Detect single-leg position (structured products are never single-leg)
-    is_single_leg = not sp_mode and (
-        (len(positions) == 1 and stock_position is None)
-        or (len(positions) == 0 and stock_position is None)
+    from components.metrics import render_chart_controls
+    from services.portfolio_calculator import (
+        calculate_all_individual_leg_greeks,
+        calculate_strike_surfaces,
     )
+
+    # Detect single-leg vanilla position (Strike variation uses vanilla BS only;
+    # matches surface_3d.py's vanilla-only restriction)
+    is_single_vanilla_leg = (
+        not sp_mode
+        and len(positions) == 1
+        and stock_position is None
+        and positions[0].get("instrument_class", "vanilla") == "vanilla"
+    )
+    is_single_exotic_leg = (
+        not sp_mode
+        and len(positions) == 1
+        and stock_position is None
+        and positions[0].get("instrument_class", "vanilla") != "vanilla"
+    )
+    is_single_leg = is_single_vanilla_leg
 
     # Detect multi-leg position
     is_multi_leg = not sp_mode and (
         (len(positions) > 1) or (len(positions) >= 1 and stock_position is not None)
     )
 
-    # Chart controls with Strike option for single-leg
+    # Chart controls with Strike option for single-leg vanilla only
     slider_type = render_chart_controls(
         slider_key, is_single_leg=is_single_leg, spot_price=spot_price
     )
+    if is_single_exotic_leg:
+        st.caption(
+            "Strike variation is not available for exotic options "
+            "(DTE and IV variation still work)."
+        )
 
     # Toggle for showing individual legs (only for multi-leg positions)
     all_leg_greeks = None
@@ -654,7 +655,8 @@ def render_greeks_tab(
             quantity = 1
             base_strike = spot_price
 
-        # Calculate strike surfaces (returns pnl_data, greeks_data, breakeven_data)
+        # Calculate strike surfaces (explicit include_breakevens=False ensures
+        # Tab 2 uses a distinct cache key and never poisons Tab 1's breakevens)
         _, strike_greeks_data, _ = calculate_strike_surfaces(
             spot_price=spot_price,
             spot_range=tuple(spot_range),
@@ -666,6 +668,7 @@ def render_greeks_tab(
             _calculate_all_greeks_func=calculate_all_greeks_func,
             _calculate_pnl_at_expiry_func=calculate_pnl_at_expiry_func,
             dividend_yield=dividend_yield,
+            include_breakevens=False,
         )
 
         fig, slider_dict = create_greeks_subplot_strike(
@@ -753,7 +756,7 @@ def render_greeks_tab(
 
         add_barrier_markers(fig, positions)
 
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", config=PLOTLY_2D_CONFIG)
 
 
 def render_first_order_greeks(

@@ -175,12 +175,13 @@ def render_strategy_builder(
 
     if not selected_strategy:
         st.session_state.sp_config = None
+        st.session_state.pnl_last_strategy = None
         st.markdown(
             """
-        <div style="text-align: center; padding: 2rem 1rem; color: #94a3b8; font-size: 0.85rem; background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-radius: 10px; border: 1px dashed #cbd5e1; margin-top: 0.5rem;">
-            <div style="font-size: 2rem; margin-bottom: 0.75rem; opacity: 0.7;">📈</div>
-            <div style="font-weight: 500; color: #64748b;">Select a strategy to begin</div>
-            <div style="font-size: 0.75rem; margin-top: 0.5rem; color: #94a3b8;">Choose from options, spreads,<br/>structured products, and more</div>
+        <div style="text-align: center; padding: 2rem 1rem; color: #475569; font-size: 0.85rem; background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-radius: 10px; border: 1px dashed #cbd5e1; margin-top: 0.5rem;">
+            <div style="font-size: 2rem; margin-bottom: 0.75rem; opacity: 0.85;">📈</div>
+            <div style="font-weight: 600; color: #334155;">Select a strategy to begin</div>
+            <div style="font-size: 0.75rem; margin-top: 0.5rem; color: #475569;">Choose from vanilla options,<br/>spreads, exotics, and more</div>
         </div>
         """,
             unsafe_allow_html=True,
@@ -1261,15 +1262,19 @@ def _render_add_leg_buttons(
     col1, col2, col3 = st.columns(3)
     with col1:
         add_option_clicked = st.button(
-            "➕ Option", key="pnl_add_option_btn", type="secondary"
+            "➕ Option", key="pnl_add_option_btn", type="secondary", width="stretch"
         )
     with col2:
         add_exotic_clicked = st.button(
-            "➕ Exotic", key="pnl_add_exotic_btn", type="secondary"
+            "➕ Exotic", key="pnl_add_exotic_btn", type="secondary", width="stretch"
         )
     with col3:
         add_stock_clicked = st.button(
-            "➕ Stock", key="pnl_add_stock_btn", type="secondary", disabled=has_stock
+            "➕ Stock",
+            key="pnl_add_stock_btn",
+            type="secondary",
+            disabled=has_stock,
+            width="stretch",
         )
 
     if add_option_clicked:
@@ -1382,10 +1387,10 @@ def _render_add_leg_buttons(
     ):
         st.markdown(
             """
-        <div style="text-align: center; padding: 1.5rem 1rem; color: #94a3b8; font-size: 0.85rem; background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-radius: 10px; border: 1px dashed #cbd5e1; margin-top: 0.5rem;">
-            <div style="font-size: 1.5rem; margin-bottom: 0.75rem; opacity: 0.7;">🎨</div>
-            <div style="font-weight: 500; color: #64748b;">Build your custom strategy</div>
-            <div style="font-size: 0.75rem; margin-top: 0.5rem; color: #94a3b8;">Add options or stock positions</div>
+        <div style="text-align: center; padding: 1.5rem 1rem; color: #475569; font-size: 0.85rem; background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-radius: 10px; border: 1px dashed #cbd5e1; margin-top: 0.5rem;">
+            <div style="font-size: 1.5rem; margin-bottom: 0.75rem; opacity: 0.85;">🎨</div>
+            <div style="font-weight: 600; color: #334155;">Build your custom strategy</div>
+            <div style="font-size: 0.75rem; margin-top: 0.5rem; color: #475569;">Add options or stock positions</div>
         </div>
         """,
             unsafe_allow_html=True,
@@ -1418,8 +1423,8 @@ def _render_strategy_summary(total_net_cost: float, has_stock: bool) -> None:
             <div style="display: flex; align-items: center; gap: 0.5rem;">
                 <span style="font-size: 1.25rem;">{summary_icon}</span>
                 <div>
-                    <div style="font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; font-weight: 600;">{summary_label}</div>
-                    <div style="font-size: 0.7rem; color: #94a3b8;">{"Incl. stock" if has_stock else "Options only"}</div>
+                    <div style="font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; font-weight: 600;">{summary_label}</div>
+                    <div style="font-size: 0.7rem; color: #475569;">{"Incl. stock" if has_stock else "Options only"}</div>
                 </div>
             </div>
             <div style="font-size: 1.35rem; font-weight: 700; color: {summary_color}; font-family: 'JetBrains Mono', monospace;">
@@ -1550,6 +1555,7 @@ def export_positions_for_pnl_engine(
     stock_position: SimulationStockPosition | None = None,
     risk_free_rate: float = 0.05,
     maturity: float = 1.0,
+    dividend_yield: float = 0.0,
 ) -> dict[str, np.ndarray]:
     """Export positions to numpy arrays for the Numba P&L engine."""
     n_legs = len(positions)
@@ -1606,6 +1612,7 @@ def export_positions_for_pnl_engine(
             "cap": pos.cap,
             "params": pos.params,
             "r": risk_free_rate,
+            "q": float(dividend_yield),
             "maturity": maturity,
         }
         for pos in positions

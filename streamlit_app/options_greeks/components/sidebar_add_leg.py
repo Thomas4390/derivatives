@@ -100,7 +100,7 @@ def render_add_leg_button(
                     - 1
                 )
 
-            st.session_state.strategy_legs_state[new_index] = {
+            leg_state = {
                 "option_type": "call",
                 "position_type": "long",
                 "strike": round(spot_price, 2),
@@ -114,6 +114,26 @@ def render_add_leg_button(
                 "rebate": 0.0,
                 "payout": DEFAULT_DIGITAL_PAYOUT if exotic_type == "digital" else 1.0,
             }
+            if exotic_type == "chooser":
+                leg_state["choice_time_pct"] = 0.5
+                leg_state["extra1"] = 0.0
+            elif exotic_type == "power":
+                leg_state["power_n"] = 2.0
+                leg_state["extra1"] = 2.0
+                leg_state["strike"] = round(spot_price**2.0, 2)
+            elif exotic_type == "capped_power":
+                leg_state["power_n"] = 2.0
+                leg_state["extra1"] = 2.0
+                leg_state["strike"] = round(spot_price**2.0, 2)
+                leg_state["cap"] = 50.0
+            elif exotic_type == "powered":
+                leg_state["power_n"] = 2.0
+                leg_state["extra1"] = 2.0
+            elif exotic_type == "gap":
+                trigger = round(spot_price * 1.05, 2)
+                leg_state["gap_trigger"] = trigger
+                leg_state["extra1"] = trigger
+            st.session_state.strategy_legs_state[new_index] = leg_state
             st.session_state.show_exotic_selector = False
             st.session_state.strategy_version = (
                 st.session_state.get("strategy_version", 0) + 1
@@ -182,10 +202,10 @@ def render_add_leg_button(
     ):
         st.markdown(
             """
-        <div style="text-align: center; padding: 1.5rem 1rem; color: #94a3b8; font-size: 0.85rem; background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-radius: 10px; border: 1px dashed #cbd5e1; margin-top: 0.5rem;">
+        <div style="text-align: center; padding: 1.5rem 1rem; color: #475569; font-size: 0.85rem; background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-radius: 10px; border: 1px dashed #cbd5e1; margin-top: 0.5rem;">
             <div style="font-size: 1.5rem; margin-bottom: 0.75rem; opacity: 0.7;">🎨</div>
-            <div style="font-weight: 500; color: #64748b;">Build your custom strategy</div>
-            <div style="font-size: 0.75rem; margin-top: 0.5rem; color: #94a3b8;">Add options or stock positions</div>
+            <div style="font-weight: 500; color: #334155;">Build your custom strategy</div>
+            <div style="font-size: 0.75rem; margin-top: 0.5rem; color: #475569;">Add options or stock positions</div>
         </div>
         """,
             unsafe_allow_html=True,

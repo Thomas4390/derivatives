@@ -22,10 +22,10 @@ _sim_sp_path = str(
     / "components"
     / "structured_product_builder.py"
 )
-# Ensure simulation's own imports resolve (its services/, utils/, etc.)
+# Append (never insert at 0) so simulation never shadows options_greeks packages.
 _sim_dir = str(Path(__file__).resolve().parent.parent.parent / "simulation")
 if _sim_dir not in sys.path:
-    sys.path.insert(0, _sim_dir)
+    sys.path.append(_sim_dir)
 _sp_spec = importlib.util.spec_from_file_location("sim_sp_builder", _sim_sp_path)
 _sp_mod = importlib.util.module_from_spec(_sp_spec)
 _sp_spec.loader.exec_module(_sp_mod)
@@ -221,7 +221,7 @@ def render_structured_product_section(
             <div style="display: flex; justify-content: space-between; align-items: center;">
                 <div>
                     <div style="font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; font-weight: 600;">Fair Value</div>
-                    <div style="font-size: 0.7rem; color: #94a3b8;">of notional</div>
+                    <div style="font-size: 0.7rem; color: #475569;">of notional</div>
                 </div>
                 <div style="font-size: 1.35rem; font-weight: 700; color: #059669; font-family: 'JetBrains Mono', monospace;">
                     {fv:.2f}%

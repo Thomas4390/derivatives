@@ -24,9 +24,14 @@ Created: 2026
 
 from __future__ import annotations
 
+import math
+
+import numpy as np
 import streamlit as st
 
-from streamlit_app.replication.components.format import NNBSP
+from backend.hedging import HedgePortfolio
+from backend.hedging.backtest import BacktestResult
+from streamlit_app.replication.components.format import NNBSP, fr_num, fr_years
 from streamlit_app.replication.components.pedagogy import (
     pedagogy_card_html as _card_html,
 )
@@ -37,7 +42,63 @@ __all__ = [
     "render_distribution_guide",
     "render_replay_guide",
     "render_stress_3d_guide",
+    "static_hedge_worsening_warning",
 ]
+
+
+def static_hedge_worsening_warning(
+    res: BacktestResult,
+    hp: HedgePortfolio,
+    ts: TermSheet,
+    mode: str,
+) -> str | None:
+    """Alert when a static hedge materially degrades P&L dispersion vs. unhedged."""
+    if res.unhedged_pnl.size == 0 or not math.isfinite(res.std):
+        return None
+    unh_std = float(np.std(res.unhedged_pnl))
+    if unh_std <= 1e-9 or res.std <= 1.15 * unh_std:
+        return None
+    scale = 100.0 / float(ts.notional) if float(ts.notional) > 0.0 else 1.0
+    hed_pct = scale * float(res.std)
+    unh_pct = scale * unh_std
+    var_note = ""
+    if 0.99 in res.var and 0.99 in res.unhedged_var:
+        hed_v = scale * float(res.var[0.99])
+        unh_v = scale * float(res.unhedged_var[0.99])
+        if hed_v > unh_v + 0.05:
+            var_note = (
+                f" et la VaR 99{NNBSP}% de {fr_num(unh_v, 1)}{NNBSP}% "
+                f"à {fr_num(hed_v, 1)}{NNBSP}%"
+            )
+    short_mats = [
+        float(inst.maturity)
+        for inst in hp.instruments
+        if float(inst.maturity) < 0.75 * float(ts.maturity) - 1e-9
+    ]
+    if short_mats:
+        shortest = fr_years(min(short_mats))
+        cause = (
+            f"Décalage d’échéance{NNBSP}: des options courtes (dès {shortest}) "
+            f"expirent bien avant la note ({fr_years(ts.maturity)}) alors que le "
+            "sous-jacent statique reste ouvert jusqu’à la fin, créant une "
+            "exposition directionnelle nue."
+        )
+    else:
+        cause = (
+            "L’appariement local à t = 0 (buckets de vega et delta figés) "
+            "laisse un décalage d’échéance et de convexité sans rebalancement."
+        )
+    mode_hint = (
+        " Testez le mode «\u00a0Variance minimale\u00a0» ou le rebalancement en "
+        "delta ci-dessous pour comparer."
+        if mode == "buckets"
+        else " Comparez avec le rebalancement en delta ci-dessous."
+    )
+    return (
+        f"Couverture statique contre-productive{NNBSP}: l’écart type du P&L passe "
+        f"de {fr_num(unh_pct, 2)}{NNBSP}% (non couvert) à {fr_num(hed_pct, 2)}"
+        f"{NNBSP}%{var_note}. {cause}{mode_hint}"
+    )
 
 
 def render_backtest_overview(ts: TermSheet) -> None:

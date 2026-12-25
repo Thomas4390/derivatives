@@ -63,7 +63,10 @@ from collections.abc import Callable
 
 import numpy as np
 
-import backend.engines.aad._jax_config  # noqa: F401  (x64)
+from backend.engines.aad import enable_jax_x64
+
+enable_jax_x64()
+
 import jax
 import jax.numpy as jnp
 from jax.scipy.special import logsumexp
@@ -73,13 +76,11 @@ from backend.utils.constants.replication import (
     DECREMENT_NONE,
     DECREMENT_PERCENT,
     DECREMENT_POINTS,
+    JAX_BUCKET_EDGE_ATOL,
+    JAX_RATE_CONSISTENCY_RTOL,
     NOTE_KIND_CAPITAL_PROTECTED,
     NOTE_KIND_PHOENIX,
     NOTE_KIND_REVERSE_CONVERTIBLE,
-)
-from backend.utils.constants.replication import (
-    JAX_BUCKET_EDGE_ATOL,
-    JAX_RATE_CONSISTENCY_RTOL,
 )
 from backend.utils.logging import get_logger
 
@@ -132,6 +133,29 @@ def _above(x: jax.Array, level: float, eps: float) -> jax.Array:
     if eps > 0.0:
         return jax.nn.sigmoid((x - level) / eps)
     return (x >= level).astype(x.dtype)
+
+
+def _soft_relu(x: jax.Array, eps: float) -> jax.Array:
+    """Smooth ``max(x, 0)`` of width ``eps`` (``eps * softplus(x / eps)``)."""
+    if eps > 0.0:
+        return eps * jax.nn.softplus(x / eps)
+    return jnp.maximum(x, 0.0)
+
+
+def _cpn_upside(perf_t: jax.Array, cap: jax.Array | float, eps: float) -> jax.Array:
+    """Capped call-spread upside ``min(max(perf_t - 1, 0), cap - 1)``.
+
+    When ``eps > 0``, smooths both piecewise-linear kinks (at 1 and at ``cap``)
+    with ``eps * softplus((perf_t - level) / eps)``, guarding infinite caps so
+    reverse-mode AAD never differentiates through ``inf``.
+    """
+    if eps > 0.0:
+        finite_cap = jnp.isfinite(cap)
+        safe_cap = jnp.where(finite_cap, cap, 1.0)
+        low = _soft_relu(perf_t - 1.0, eps)
+        high = jnp.where(finite_cap, _soft_relu(perf_t - safe_cap, eps), 0.0)
+        return low - high
+    return jnp.minimum(jnp.maximum(perf_t - 1.0, 0.0), cap - 1.0)
 
 
 def _knock_in(
@@ -224,7 +248,7 @@ def note_payoff_jax(
     perf_t = perf[:, -1]
 
     if spec.kind_id == NOTE_KIND_CAPITAL_PROTECTED:
-        upside = jnp.minimum(jnp.maximum(perf_t - 1.0, 0.0), spec.cap - 1.0)
+        upside = _cpn_upside(perf_t, spec.cap, eps)
         return (
             spec.protection * notional * df_maturity
             + notional * spec.participation * upside * df_maturity
@@ -286,7 +310,7 @@ def note_payoff_masked(
     perf_obs = jnp.take(perf, obs_index, axis=1)
     perf_t = jnp.take(perf, last_index, axis=1)
     if spec.kind_id == NOTE_KIND_CAPITAL_PROTECTED:
-        upside = jnp.minimum(jnp.maximum(perf_t - 1.0, 0.0), spec.cap - 1.0)
+        upside = _cpn_upside(perf_t, spec.cap, eps)
         return (
             spec.protection * notional * df_maturity
             + notional * spec.participation * upside * df_maturity
@@ -472,9 +496,7 @@ def heston_payoff_fn(
             dt,
         )
         return (
-            note_payoff_jax(
-                spec, idx_paths, eps, df_maturity=df_t, fixing=fix_val
-            )
+            note_payoff_jax(spec, idx_paths, eps, df_maturity=df_t, fixing=fix_val)
             * growth
         )
 

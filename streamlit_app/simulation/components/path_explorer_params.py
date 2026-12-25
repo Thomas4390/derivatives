@@ -10,7 +10,7 @@ from typing import Any
 
 import streamlit as st
 from config.model_registry import get_model, get_parameter_defaults
-from utils.model_helpers import check_feller_condition
+from utils.model_helpers import check_feller_condition, check_garch_stationarity
 
 # ── Compact centered label ─────────────────────────────────────────────────
 
@@ -21,14 +21,14 @@ _LABEL_CSS = (
     "font-size:1.05rem;"
     "padding:0 0 4px;"
     "line-height:1.4;"
-    "color:rgba(255,255,255,0.85);"
+    "color:#334155;"
 )
 
 
 def _label(html: str) -> None:
     """Render a compact, centered, math-styled label above a widget."""
     st.markdown(
-        f"<div style='{_LABEL_CSS}'>{html}</div>",
+        f'<div style="{_LABEL_CSS}">{html}</div>',
         unsafe_allow_html=True,
     )
 
@@ -54,7 +54,7 @@ def render_explorer_params(model_key: str) -> dict[str, Any]:
     params: dict[str, Any] = {}
 
     # ── Row 1: Market & Simulation ──────────────────────────────────────
-    c1, c2, c3, c4, c5 = st.columns(5)
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
 
     with c1:
         _label("S<sub>0</sub>")
@@ -95,6 +95,24 @@ def render_explorer_params(model_key: str) -> dict[str, Any]:
         )
 
     with c4:
+        _label("q")
+        params["dividend_yield"] = st.number_input(
+            "dividend_yield",
+            min_value=0.0,
+            max_value=0.20,
+            value=float(
+                st.session_state.get(
+                    f"{kp}div", st.session_state.get("market_div", 0.0)
+                )
+            ),
+            step=0.005,
+            format="%.3f",
+            key=f"{kp}div",
+            label_visibility="collapsed",
+            help="Annual continuous dividend yield (reduces price drift to μ − q)",
+        )
+
+    with c5:
         _label("T")
         params["time_horizon"] = st.number_input(
             "T",
@@ -107,7 +125,7 @@ def render_explorer_params(model_key: str) -> dict[str, Any]:
             label_visibility="collapsed",
         )
 
-    with c5:
+    with c6:
         _label("Seed")
         params["seed"] = st.number_input(
             "seed",
@@ -157,6 +175,7 @@ def render_explorer_params(model_key: str) -> dict[str, Any]:
 
     elif model_lower == "garch":
         _render_garch(params, defaults, kp)
+        _render_garch_persistence(model_lower, params)
 
     elif model_lower == "ngarch":
         _render_garch(params, defaults, kp)
@@ -173,6 +192,7 @@ def render_explorer_params(model_key: str) -> dict[str, Any]:
                 key=f"{kp}theta_ng",
                 label_visibility="collapsed",
             )
+        _render_garch_persistence(model_lower, params)
 
     elif model_lower == "gjr_garch":
         _render_garch(params, defaults, kp)
@@ -189,6 +209,7 @@ def render_explorer_params(model_key: str) -> dict[str, Any]:
                 key=f"{kp}gamma",
                 label_visibility="collapsed",
             )
+        _render_garch_persistence(model_lower, params)
 
     else:
         _render_custom(params, defaults, kp, model_key)
@@ -258,13 +279,15 @@ def _render_heston(params: dict, defaults: dict, kp: str) -> None:
     with c4:
         _label("&alpha;")
         params["alpha"] = st.slider(
-            "alpha",
+            "heston_alpha",
             min_value=0.01,
             max_value=1.0,
-            value=st.session_state.get(f"{kp}alpha", defaults.get("alpha", 0.3)),
+            value=st.session_state.get(
+                f"{kp}heston_alpha", defaults.get("alpha", 0.3)
+            ),
             step=0.01,
             format="%.2f",
-            key=f"{kp}alpha",
+            key=f"{kp}heston_alpha",
             label_visibility="collapsed",
         )
     with c5:
@@ -280,13 +303,13 @@ def _render_heston(params: dict, defaults: dict, kp: str) -> None:
             label_visibility="collapsed",
         )
 
-    # Feller condition caption
+    # Feller condition caption (aligned with slider labels σ² and α)
     satisfied, lhs, rhs = check_feller_condition(params)
     if satisfied:
-        st.caption(f"Feller OK: 2\u03ba\u03b8 = {lhs:.4f} > {rhs:.4f} = \u03be\u00b2")
+        st.caption(f"Feller OK: 2\u03ba\u03c3\u00b2 = {lhs:.4f} > {rhs:.4f} = \u03b1\u00b2")
     else:
         st.caption(
-            f"\u26a0\ufe0f Feller violated: 2\u03ba\u03b8 = {lhs:.4f} \u2264 {rhs:.4f} = \u03be\u00b2"
+            f"\u26a0\ufe0f Feller violated: 2\u03ba\u03c3\u00b2 = {lhs:.4f} \u2264 {rhs:.4f} = \u03b1\u00b2"
         )
 
 
@@ -415,13 +438,15 @@ def _render_garch(params: dict, defaults: dict, kp: str) -> None:
     with c3:
         _label("&alpha;")
         params["alpha"] = st.slider(
-            "alpha",
+            "garch_alpha",
             min_value=0.0,
             max_value=0.50,
-            value=st.session_state.get(f"{kp}alpha", defaults.get("alpha", 0.06)),
+            value=st.session_state.get(
+                f"{kp}garch_alpha", defaults.get("alpha", 0.06)
+            ),
             step=0.01,
             format="%.3f",
-            key=f"{kp}alpha",
+            key=f"{kp}garch_alpha",
             label_visibility="collapsed",
         )
     with c4:
@@ -437,16 +462,25 @@ def _render_garch(params: dict, defaults: dict, kp: str) -> None:
             label_visibility="collapsed",
         )
 
-    # Persistence caption
-    persistence = params["alpha"] + params["beta"]
-    if persistence >= 1.0:
+
+def _render_garch_persistence(model_key: str, params: dict) -> None:
+    """Render variant-accurate stationarity and long-run vol caption."""
+    stationary, persistence = check_garch_stationarity(model_key, params)
+    if model_key == "ngarch":
+        formula = "\u03b1(1+\u03b3\u00b2)+\u03b2"
+    elif model_key == "gjr_garch":
+        formula = "\u03b1+\u03b2+\u03b3/2"
+    else:
+        formula = "\u03b1+\u03b2"
+
+    if not stationary:
         st.caption(
-            f"\u26a0\ufe0f \u03b1+\u03b2 = {persistence:.3f} \u2265 1 \u2014 non-stationary"
+            f"\u26a0\ufe0f {formula} = {persistence:.3f} \u2265 1 \u2014 non-stationary"
         )
     else:
-        lr_vol = (params["omega"] / (1 - persistence)) ** 0.5 * 100
+        lr_vol = (params["omega"] / (1.0 - persistence)) ** 0.5 * 100.0
         st.caption(
-            f"Persistence \u03b1+\u03b2 = {persistence:.3f} \u00b7 Long-run vol \u2248 {lr_vol:.1f}%"
+            f"Persistence {formula} = {persistence:.3f} \u00b7 Long-run vol \u2248 {lr_vol:.1f}%"
         )
 
 

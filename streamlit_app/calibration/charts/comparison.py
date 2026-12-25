@@ -254,6 +254,7 @@ def multi_comparison_table(results: dict) -> list[dict]:
     rows = []
     for model_key, solver_name, obj_name, s in _iter_flat(results):
         model_label = MODEL_DISPLAY_NAMES.get(model_key, model_key)
+        obj_label = OBJECTIVE_DISPLAY_NAMES.get(obj_name, obj_name)
         if s.result is None:
             status = (
                 "⊘ skipped"
@@ -265,7 +266,7 @@ def multi_comparison_table(results: dict) -> list[dict]:
                 {
                     "Model": model_label,
                     "Solver": solver_name,
-                    "Objective": obj_name,
+                    "Objective": obj_label,
                     "Status": status,
                     "RMSE price": np.nan,
                     "RMSE IV (bps)": np.nan,
@@ -285,7 +286,7 @@ def multi_comparison_table(results: dict) -> list[dict]:
             {
                 "Model": model_label,
                 "Solver": solver_name,
-                "Objective": obj_name,
+                "Objective": obj_label,
                 "Status": (
                     "⏸ stopped"
                     if getattr(s, "partial", False)

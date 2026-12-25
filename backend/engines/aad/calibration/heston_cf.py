@@ -70,21 +70,28 @@ def heston_cf_jax(
     u_c = u * 1.0 + 0.0j  # promote to complex
     i = 1.0j
     eps = 1e-12
-    safe_xi = jnp.maximum(alpha, 1e-6)
+    xi = alpha
+    xi2 = xi * xi
 
-    # Gatheral (2006) intermediate quantities
-    d = jnp.sqrt(
-        (rho * safe_xi * i * u_c - kappa) ** 2 + safe_xi**2 * (i * u_c + u_c**2)
-    )
+    # Gatheral (2006) intermediate quantities using the rationalised identity
+    #   b - d = -(xi^2 * (i*u + u^2)) / (b + d)
+    # where b = kappa - rho*xi*i*u and d = sqrt(b^2 + xi^2*(i*u + u^2)).
+    # This eliminates catastrophic cancellation in (b - d) / xi^2 as xi -> 0
+    # and converges smoothly to the exact deterministic-variance BS limit.
+    b = kappa - rho * xi * i * u_c
+    iu_plus_u2 = i * u_c + u_c**2
+    d = jnp.sqrt(b * b + xi2 * iu_plus_u2)
 
-    numerator = kappa - rho * safe_xi * i * u_c - d
-    denominator = kappa - rho * safe_xi * i * u_c + d
-
-    # Guard against division by zero (JIT-safe)
+    denominator = b + d
     safe_denom = jnp.where(jnp.abs(denominator) < eps, eps + 0.0j, denominator)
-    g = numerator / safe_denom
+
+    # num_over_xi2 = (b - d) / xi^2 = -(i*u + u^2) / (b + d)
+    num_over_xi2 = -iu_plus_u2 / safe_denom
+    g_over_xi2 = num_over_xi2 / safe_denom
+    g = xi2 * g_over_xi2
 
     exp_dt = jnp.exp(-d * tau)
+    one_minus_exp = 1.0 - exp_dt
 
     one_minus_g = 1.0 - g
     one_minus_g_exp = 1.0 - g * exp_dt
@@ -93,13 +100,27 @@ def heston_cf_jax(
     safe_omg = jnp.where(jnp.abs(one_minus_g) < eps, eps + 0.0j, one_minus_g)
     safe_omge = jnp.where(jnp.abs(one_minus_g_exp) < eps, eps + 0.0j, one_minus_g_exp)
 
+    # Evaluate log((1 - g*exp(-d*tau)) / (1 - g)) / xi^2 = log(1 + w) / xi^2
+    # where w = g*(1 - exp(-d*tau))/(1 - g) = xi^2 * q_w. For |w| < 1e-4, use
+    # the exact Taylor series q_w * (1 - w/2 + w^2/3 - w^3/4) so xi^2 cancels
+    # out analytically even at xi = 0 (truncation error < 2e-17).
+    q_w = g_over_xi2 * one_minus_exp / safe_omg
+    w = xi2 * q_w
+    small_w = jnp.abs(w) < 1e-4
+    safe_xi2 = jnp.where(small_w, 1.0, jnp.maximum(xi2, 1e-30))
+    log_term_over_xi2 = jnp.where(
+        small_w,
+        q_w * (1.0 - w * (0.5 - w * (1.0 / 3.0 - 0.25 * w))),
+        jnp.log(safe_omge / safe_omg) / safe_xi2,
+    )
+
     # C coefficient
-    C = (r - q) * i * u_c * tau + kappa * theta / safe_xi**2 * (
-        numerator * tau - 2.0 * jnp.log(safe_omge / safe_omg)
+    C = (r - q) * i * u_c * tau + kappa * theta * (
+        num_over_xi2 * tau - 2.0 * log_term_over_xi2
     )
 
     # D coefficient
-    D = numerator / safe_xi**2 * ((1.0 - exp_dt) / safe_omge)
+    D = num_over_xi2 * (one_minus_exp / safe_omge)
 
     return jnp.exp(C + D * v0)
 

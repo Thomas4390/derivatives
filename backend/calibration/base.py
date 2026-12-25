@@ -109,10 +109,10 @@ class BaseCalibrator(ABC):
     def _resolve_objective(self, obj: "ObjectiveStrategy") -> "ObjectiveStrategy":
         """Coerce a JAX-incompatible objective into a tractable fallback.
 
-        ``LM-JAX`` is the production solver and traces residuals through
-        ``jax.jacfwd``; objectives requiring scipy IV-inversion
-        (``iv_mse``) cannot be JIT-compiled and fall back to
-        ``vega_weighted`` — the first-order Taylor expansion of the IV
+        ``LM-JAX`` traces residuals through ``jax.jacfwd``; all built-in
+        objectives (including ``iv_mse`` via its implicit-function-theorem
+        custom JVP) are JAX-compatible. Any custom non-JAX objective falls
+        back to ``vega_weighted`` — the first-order Taylor expansion of IV
         residuals around the market vega (Cont & Tankov 2004). The notice
         is logged at INFO via the concrete calibrator's own module logger
         so it surfaces in the Streamlit panel without being noisy.

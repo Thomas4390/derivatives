@@ -343,8 +343,11 @@ def compute_risk_metrics(pnl: np.ndarray) -> RiskMetrics:
     RiskMetrics
         Named tuple with all risk metrics
     """
-    core_metrics = compute_risk_metrics_core(pnl)
-    skew, kurt = compute_skewness_kurtosis(pnl)
+    pnl_arr = np.asarray(pnl, dtype=np.float64)
+    if pnl_arr.size == 0:
+        raise ValueError("pnl array must be non-empty")
+    core_metrics = compute_risk_metrics_core(pnl_arr)
+    skew, kurt = compute_skewness_kurtosis(pnl_arr)
 
     return RiskMetrics(
         mean_pnl=core_metrics[0],
@@ -487,6 +490,10 @@ def find_breakeven_points(payoff: np.ndarray, spot_range: np.ndarray) -> np.ndar
     """
     Find approximate breakeven points from payoff curve.
 
+    Detects both strict sign changes between adjacent nodes (via linear
+    interpolation) and exact/near-zero grid nodes (where ``payoff[i] == 0``
+    and the payoff changes sign across the zero node or flat zero run).
+
     Parameters
     ----------
     payoff : np.ndarray
@@ -500,15 +507,38 @@ def find_breakeven_points(payoff: np.ndarray, spot_range: np.ndarray) -> np.ndar
         Approximate breakeven spot prices (where P&L crosses zero)
     """
     n = payoff.shape[0]
+    if n < 2:
+        return np.empty(0, dtype=np.float64)
+
+    max_abs = 0.0
+    for i in range(n):
+        a = abs(payoff[i])
+        max_abs = max(max_abs, a)
+    if max_abs == 0.0:
+        return np.empty(0, dtype=np.float64)
+
+    tol = 1e-12 * max(1.0, max_abs)
     breakevens = []
 
-    for i in range(n - 1):
-        # Check for sign change
-        if payoff[i] * payoff[i + 1] < 0:
-            # Linear interpolation
-            ratio = -payoff[i] / (payoff[i + 1] - payoff[i])
-            breakeven = spot_range[i] + ratio * (spot_range[i + 1] - spot_range[i])
-            breakevens.append(breakeven)
+    i = 0
+    while i < n:
+        if abs(payoff[i]) <= tol:
+            j = i
+            while j + 1 < n and abs(payoff[j + 1]) <= tol:
+                j += 1
+            if i > 0 and j < n - 1 and payoff[i - 1] * payoff[j + 1] < 0.0:
+                breakevens.append(0.5 * (spot_range[i] + spot_range[j]))
+            i = j + 1
+        else:
+            if (
+                i + 1 < n
+                and abs(payoff[i + 1]) > tol
+                and payoff[i] * payoff[i + 1] < 0.0
+            ):
+                ratio = -payoff[i] / (payoff[i + 1] - payoff[i])
+                breakeven = spot_range[i] + ratio * (spot_range[i + 1] - spot_range[i])
+                breakevens.append(breakeven)
+            i += 1
 
     return np.array(breakevens, dtype=np.float64)
 
@@ -579,20 +609,15 @@ def warm_up_jit() -> None:
 # =============================================================================
 
 __all__ = [
-    # Results
     "RiskMetrics",
-    # Core P&L
     "calculate_portfolio_pnl_vectorized",
     "calculate_portfolio_pnl_with_stock",
-    # Risk Metrics
+    "compute_payoff_curve",
+    "compute_percentiles",
     "compute_risk_metrics",
     "compute_risk_metrics_core",
     "compute_skewness_kurtosis",
-    "compute_percentiles",
-    # Payoff & Breakeven
-    "compute_payoff_curve",
     "find_breakeven_points",
-    # Utilities
     "prepare_position_arrays",
     "warm_up_jit",
 ]

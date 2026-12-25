@@ -438,7 +438,7 @@ def render_delta_section():
 
         **Dollar Delta:**
         - Dollar Delta = Delta x S x Position Size
-        - Represents the dollar P&L for a $1 move in the underlying
+        - Represents the equivalent dollar notional exposure in the underlying (P&L for a 1% move ≈ Dollar Delta x 0.01; P&L for a $1 move ≈ Delta x Position Size)
         """)
 
 
@@ -528,8 +528,8 @@ def render_gamma_section():
         - Known as "gamma risk" or "pin risk"
 
         **Dollar Gamma:**
-        - Dollar Gamma = 0.5 x Gamma x S^2 x 0.01
-        - P&L for a 1% move in the underlying (approximately)
+        - Dollar Gamma = 0.5 x Gamma x S^2 x (0.01)^2
+        - Approximate convexity P&L for a 1% move in the underlying (ΔS = 0.01 x S)
 
         **Gamma-Theta Relationship:**
         - Long gamma comes with negative theta (time decay cost)
@@ -976,7 +976,7 @@ def render_charm_section():
         <div style="background: #d6eaf8; padding: 1rem; border-radius: 8px;">
             <strong>Critical near expiry</strong><br>
             <strong>Hedging drift</strong><br>
-            <strong>∂Δ/∂t = -∂Θ/∂S</strong>
+            <strong>∂Δ/∂t = ∂Θ/∂S</strong>
         </div>
         """,
             unsafe_allow_html=True,
@@ -986,12 +986,12 @@ def render_charm_section():
 
     st.markdown("**Call Charm:**")
     st.latex(
-        r"\text{Charm}_{call} = -e^{-qT} n(d_1) \left[ q + \frac{(r-q)d_2 - \frac{d_1}{2T}}{\sigma\sqrt{T}} \right]"
+        r"\text{Charm}_{call} = \frac{\partial \Delta_{call}}{\partial t} = q e^{-qT} N(d_1) - e^{-qT} n(d_1) \frac{2(r-q)T - d_2 \sigma\sqrt{T}}{2T\sigma\sqrt{T}}"
     )
 
     st.markdown("**Put Charm:**")
     st.latex(
-        r"\text{Charm}_{put} = e^{-qT} n(d_1) \left[ q - \frac{(r-q)d_2 - \frac{d_1}{2T}}{\sigma\sqrt{T}} \right]"
+        r"\text{Charm}_{put} = \frac{\partial \Delta_{put}}{\partial t} = -q e^{-qT} N(-d_1) - e^{-qT} n(d_1) \frac{2(r-q)T - d_2 \sigma\sqrt{T}}{2T\sigma\sqrt{T}}"
     )
 
     with st.expander("Charm Trading Insights"):
@@ -1047,7 +1047,7 @@ def render_veta_section():
     st.markdown("#### Mathematical Definition")
 
     st.latex(
-        r"\text{Veta} = \frac{\partial \mathcal{V}}{\partial T} = S_0 e^{-qT} n(d_1) \sqrt{T} \left[ q + \frac{(r-q)d_1}{\sigma\sqrt{T}} - \frac{1 + d_1 d_2}{2T} \right]"
+        r"\text{Veta} = \frac{\partial \mathcal{V}}{\partial t} = S_0 e^{-qT} n(d_1) \sqrt{T} \left[ q + \frac{(r-q)d_1}{\sigma\sqrt{T}} - \frac{1 + d_1 d_2}{2T} \right]"
     )
 
     with st.expander("Veta Trading Insights"):
@@ -1183,7 +1183,7 @@ def render_speed_section():
     with st.expander("Speed Trading Insights"):
         st.markdown("""
         **Speed Characteristics:**
-        - Negative below ATM, positive above ATM (for standard options)
+        - Positive below ATM (gamma rising toward the peak), negative above ATM (gamma falling past the peak)
         - Tells you whether gamma is increasing or decreasing as price moves
         - Important for predicting hedge adjustments
 
@@ -1284,13 +1284,13 @@ def render_color_section():
     st.markdown("#### Mathematical Definition")
 
     st.latex(
-        r"\text{Color} = \frac{\partial \Gamma}{\partial T} = -\frac{e^{-qT} n(d_1)}{2 S \sigma T \sqrt{T}} \left[ 2qT + 1 + d_1 \frac{2(r-q)T - d_2 \sigma \sqrt{T}}{\sigma\sqrt{T}} \right]"
+        r"\text{Color} = \frac{\partial \Gamma}{\partial t} = \frac{e^{-qT} n(d_1)}{2 S \sigma T \sqrt{T}} \left[ 2qT + 1 + d_1 \frac{2(r-q)T - d_2 \sigma \sqrt{T}}{\sigma\sqrt{T}} \right]"
     )
 
     with st.expander("Color Trading Insights"):
         st.markdown("""
         **Color Characteristics:**
-        - Usually negative: gamma increases as expiry approaches (for ATM)
+        - Positive near ATM: gamma increases as time passes toward expiry
         - Accelerates dramatically in final days
         - Important for weekly options
 
@@ -1338,7 +1338,7 @@ def render_ultima_section():
     st.markdown("#### Mathematical Definition")
 
     st.latex(
-        r"\text{Ultima} = \frac{\partial \text{Volga}}{\partial \sigma} = \frac{\mathcal{V}}{\sigma^2} \left[ d_1 d_2 (1 - d_1 d_2) + d_1^2 + d_2^2 \right]"
+        r"\text{Ultima} = \frac{\partial \text{Volga}}{\partial \sigma} = -\frac{\mathcal{V}}{\sigma^2} \left[ d_1 d_2 (1 - d_1 d_2) + d_1^2 + d_2^2 \right]"
     )
 
     with st.expander("Ultima Trading Insights"):
@@ -1554,7 +1554,7 @@ def render_greek_relationships():
     | Relationship | Implication |
     |-------------|-------------|
     | Vanna = ∂Δ/∂σ = ∂ν/∂S | Delta and vega are connected |
-    | Charm = ∂Δ/∂t = -∂Θ/∂S | Delta decay equals theta sensitivity |
+    | Charm = ∂Δ/∂t = ∂Θ/∂S | Delta decay equals theta sensitivity |
     | Zomma = ∂Γ/∂σ = ∂Vanna/∂S | Gamma and vanna are connected |
     | Veta = ∂ν/∂t = ∂Θ/∂σ | Vega decay equals theta-vol sensitivity |
     """)

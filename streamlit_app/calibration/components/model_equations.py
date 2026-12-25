@@ -40,10 +40,10 @@ from streamlit_app.simulation.config.styles import section_header_html  # type: 
 # Monte-Carlo under Duan's LRNVR (ngarch_q / garch_q / gjr_q).
 _Q_GARCH_MODELS: tuple[str, ...] = ("heston_nandi", "ngarch_q", "garch_q", "gjr_q")
 
-# Q-measure variants that carry a leverage parameter γ. The Duan map
-# γ* = γ + λ is meaningful only when γ exists, so the symmetric
-# ``garch_q`` is intentionally excluded.
-_Q_GARCH_LEVERAGE_MODELS: tuple[str, ...] = ("heston_nandi", "ngarch_q", "gjr_q")
+# Q-measure variants whose Duan (1995) LRNVR is a pure additive leverage shift
+# γ* = γ + λ (exact for NGARCH and affine Heston-Nandi; GJR-GARCH also shifts
+# the indicator threshold z* < λ and is documented separately).
+_Q_GARCH_LEVERAGE_MODELS: tuple[str, ...] = ("heston_nandi", "ngarch_q")
 
 
 def render_model_card(
@@ -103,14 +103,16 @@ def _render_loss_section(
         st.markdown("**Surface calibration objective**")
         st.latex(SURFACE_LOSS_LATEX)
         st.markdown(
-            r"- $\mathrm{IV}^{\text{model}}_{ij}(\theta)$ is obtained by "
-            r"inverting Black-Scholes on the model price "
-            r"$C^{\text{model}}_{ij}(\theta)$ (Fourier / FFT pricer)."
+            r"- Each residual $r_i(\theta)$ depends on the chosen objective: "
+            r"**Price MSE** uses $P^{\text{mod}}_i - P^{\text{mkt}}_i$, "
+            r"**Vega-weighted** rescales price errors by $1/\mathcal{V}^{\text{BS}}_i$ "
+            r"(first-order IV proxy), and **IV MSE** minimises "
+            r"$\sigma^{\text{mod}}_i - \sigma^{\text{mkt}}_i$ directly."
         )
         st.markdown(
-            r"- $w_{ij} = 1$ for equal-weight calibration, "
-            r"or $w_{ij} = \mathrm{vega}_{ij}$ for vega-weighted. "
-            r"Vega weighting puts ATM and wing errors on the same scale."
+            r"- Optimisers minimise the half sum of squares $\tfrac{1}{2}\sum r_i^2$ "
+            r"plus any active penalty term; summary tables report the corresponding "
+            r"RMSE $\sqrt{\tfrac{1}{N}\sum r_i^2}$."
         )
         if model_key in ("heston", "bates") and _should_show(feller_mode):
             st.markdown("**Soft penalty: Feller condition**")
@@ -120,12 +122,12 @@ def _render_loss_section(
                 r"variance process strictly positive so paths never touch zero."
             )
         if model_key == "merton":
-            st.markdown("**Tikhonov regularisation**")
+            st.markdown("**Optional Tikhonov regularisation**")
             st.latex(TIKHONOV_PENALTY_LATEX)
             st.caption(
-                r"Pins the diffusion volatility $\sigma$ near the ATM IV. "
-                r"Without it, the calibrator can trade jumps for diffusion "
-                r"and the parameters stop being identifiable."
+                r"Optional anchor pulling diffusion volatility $\sigma$ toward "
+                r"ATM IV (`reg_weight = 0` by default to avoid biasing $\lambda$ "
+                r"on clean surfaces)."
             )
         if model_key in _Q_GARCH_MODELS and _should_show(stationarity_mode):
             st.markdown("**Soft penalty: stationarity**")
@@ -134,10 +136,9 @@ def _render_loss_section(
                 st.latex(persistence)
             st.latex(STATIONARITY_PENALTY_LATEX)
             st.caption(
-                r"Kicks in when the persistence $\rho(\theta)$ gets close to "
-                r"or crosses 1. HARD mode reparametrises $\rho < 1$ through "
-                r"an interior transform. SOFT adds the quadratic penalty "
-                r"above."
+                r"Kicks in when the persistence $\rho(\theta)$ exceeds 1. "
+                r"HARD mode guarantees $\rho(\theta) < 1$ by construction; "
+                r"SOFT adds the quadratic penalty above."
             )
         if model_key in _Q_GARCH_LEVERAGE_MODELS:
             st.markdown("**Risk-neutral parameterisation: Duan LRNVR forward map**")
@@ -145,16 +146,20 @@ def _render_loss_section(
             st.caption(
                 r"Here the leverage $\gamma$ already lives under $\mathbb{Q}$ "
                 r"because the surface fit is itself a $\mathbb{Q}$-measure "
-                r"calibration. The relation $\gamma^* = \gamma + \lambda$ is "
-                r"how it links back to a physical-measure ($\mathbb{P}$) "
-                r"leverage. The app's diagnostics assume $\lambda = 0$ in "
-                r"that forward map. "
-                r"**$\omega$, $\alpha$, $\beta$ are LRNVR-invariant**: the "
-                r"one-step-ahead conditional variance does not change "
-                r"$\mathbb{P} \to \mathbb{Q}$, so the sliders for the P and "
-                r"Q variants of the same recursion share the same range "
-                r"(Heston-Nandi excepted — its $\gamma$ is $\mathcal{O}(100)$ "
-                r"and absorbs scale differently)."
+                r"calibration. For NGARCH / Heston-Nandi, $\gamma^* = \gamma + \lambda$ "
+                r"links the $\mathbb{Q}$-measure asymmetry back to the physical "
+                r"($\mathbb{P}$) leverage. **$\omega$, $\alpha$, $\beta$ are "
+                r"LRNVR-invariant**: the one-step-ahead conditional variance "
+                r"does not change under $\mathbb{P} \to \mathbb{Q}$."
+            )
+        elif model_key == "gjr_q":
+            st.markdown("**Risk-neutral parameterisation: Duan LRNVR note**")
+            st.caption(
+                r"Under Duan (1995) LRNVR ($z_t = z_t^* - \lambda$), GJR-GARCH "
+                r"transforms to $(\alpha + \gamma\,\mathbf{1}_{\{z_t^* < \lambda\}})"
+                r"(z_t^* - \lambda)^2$ — the indicator threshold shifts along with "
+                r"the shock, so it does **not** collapse to $\gamma^* = \gamma + \lambda$ "
+                r"(unlike NGARCH). Here $\gamma$ is calibrated directly under $\mathbb{Q}$."
             )
     elif model_key in GARCH_FAMILY:
         st.markdown("**GARCH MLE objective (negative log-likelihood)**")
@@ -165,25 +170,18 @@ def _render_loss_section(
             r"gradients via automatic differentiation."
         )
         st.markdown("**From P to Q: Duan LRNVR forward map**")
-        st.latex(DUAN_LRNVR_LATEX)
+        if model_key != "gjr_garch":
+            st.latex(DUAN_LRNVR_LATEX)
         st.caption(
             r"This fit lives under the **physical measure $\mathbb{P}$** "
-            r"(real returns). Pricing options means mapping it to the "
-            r"**risk-neutral measure $\mathbb{Q}$** through the Duan (1995) "
-            r"Local Risk-Neutral Valuation Relationship. The drift becomes "
-            r"the risk-free rate. The leverage shifts to "
-            r"$\gamma^* = \gamma + \lambda$, where $\lambda$ is the unit "
-            r"market price of risk. **$\omega$, $\alpha$, $\beta$ are "
-            r"LRNVR-invariant** — the one-step-ahead conditional variance is "
-            r"the same under $\mathbb{P}$ and $\mathbb{Q}$, so the sliders "
-            r"and calibration bounds for $\omega/\alpha/\beta$ match between "
-            r"`garch` $\leftrightarrow$ `garch_q`, `ngarch` $\leftrightarrow$ "
-            r"`ngarch_q`, `gjr_garch` $\leftrightarrow$ `gjr_q`. The "
-            r"Diagnostics IV surface assumes $\lambda = 0$, so "
-            r"$\gamma^* = \gamma$. That is a forward map, not a fit to "
-            r"option quotes. To calibrate a risk-neutral GARCH directly "
-            r"against a surface, use the Surface family: the Heston-Nandi "
-            r"affine model, or the MC-priced NGARCH-Q / GARCH-Q / GJR-Q."
+            r"(real returns). Pricing options maps it to the **risk-neutral "
+            r"measure $\mathbb{Q}$** via the Duan (1995) Local Risk-Neutral "
+            r"Valuation Relationship: for NGARCH the leverage shifts as "
+            r"$\gamma^* = \gamma + \lambda$ (while for GJR-GARCH, "
+            r"$\lambda \ne 0$ also shifts the indicator threshold to "
+            r"$z_t^* < \lambda$). **$\omega$, $\alpha$, $\beta$ are "
+            r"LRNVR-invariant**. The Diagnostics IV surface assumes "
+            r"$\lambda = 0$ (forward map only, not a fit to option quotes)."
         )
 
 

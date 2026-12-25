@@ -212,23 +212,26 @@ def _price_fft_surface_grid(
 ) -> np.ndarray:
     """Exact ground-truth prices for an affine (FFT-pricable) surface, ``(n_T, n_K)``.
 
-    Prices calls by FFT and converts to the out-of-the-money put by put-call parity
-    (exact for these models). Each maturity carries its **own** strike row
-    (``strikes_grid[i_T]``) on the shared moneyness axis.
+    Prices calls via positive-damping Carr-Madan FFT and puts directly via
+    negative-damping Carr-Madan FFT (matching :func:`price_surface`), avoiding
+    the catastrophic call-put parity cancellation on deep-OTM puts.
     """
     engine = FFTEngine()
     n_K = strikes_grid.shape[1]
     grid = np.empty((len(maturities), n_K), dtype=float)
     for i_T, T in enumerate(maturities):
         row = strikes_grid[i_T]
-        template = VanillaOption(strike=float(row[0]), maturity=float(T), is_call=True)
-        calls = engine.price_strikes(template, model, market, row)
-        puts = (
-            calls
-            - spot * np.exp(-dividend_yield * float(T))
-            + row * np.exp(-rate * float(T))
-        )
-        grid[i_T, :] = np.where(is_call_grid[i_T], calls, puts)
+        is_call_row = np.asarray(is_call_grid[i_T], dtype=bool)
+        prices_row = np.empty(n_K, dtype=float)
+        for want_call in (True, False):
+            mask = is_call_row == want_call
+            if not mask.any():
+                continue
+            template = VanillaOption(
+                strike=float(row[mask][0]), maturity=float(T), is_call=bool(want_call)
+            )
+            prices_row[mask] = engine.price_strikes(template, model, market, row[mask])
+        grid[i_T, :] = np.maximum(prices_row, 0.0)
     return grid
 
 

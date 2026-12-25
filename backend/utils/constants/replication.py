@@ -384,8 +384,8 @@ INVESTOR_LOSS_TOL: Final[float] = 1e-9
 # REPRICE_COS_L standard deviations of the log-return around its mean, the
 # window widths rounded up to powers of REPRICE_COS_WIDTH_RATIO so that paths
 # share their frequencies, and paths priced by blocks of REPRICE_COS_CHUNK.
-REPRICE_COS_N: Final[int] = 256
-REPRICE_COS_L: Final[float] = 12.0
+REPRICE_COS_N: Final[int] = 512
+REPRICE_COS_L: Final[float] = 16.0
 REPRICE_COS_WIDTH_RATIO: Final[float] = 2.0**0.25
 REPRICE_COS_CHUNK: Final[int] = 4_096
 # Frequency step of the numerical first two cumulants of the log-return.
@@ -415,10 +415,10 @@ NGARCH_RMSE_SEED: Final[int] = 2_027
 # Merton (sigma, lam, alpha_j, sigma_j): a low diffusion vol and rare large
 # down jumps mimic the Heston skew.
 SYNTH_MERTON_CALIBRATED: Final[tuple[float, ...]] = (
-    0.119136540604457,
-    0.11981956100935853,
-    -0.4933246091639612,
-    0.28868402558008305,
+    0.11905232984926326,
+    0.12022977836015293,
+    -0.49217784598626824,
+    0.28884991288973966,
 )
 # Bates (v0, kappa, theta, alpha, rho, lam, alpha_j, sigma_j): Bates nests
 # Heston and recovers the truth, lam sits on its lower bound (0.001) and the
@@ -433,33 +433,34 @@ SYNTH_BATES_CALIBRATED: Final[tuple[float, ...]] = (
     -0.0027148606787502083,
     0.010758288313894424,
 )
-# Heston-Nandi (omega, alpha, beta, gamma, h0), per trading day.
+# Heston-Nandi (omega, alpha, beta, gamma, h0), per trading day. Beta, gamma and
+# h0 are bounded so variance stays persistent on up-moves and all 180 quotes
+# price cleanly with finite implied vols and a full-rank Jacobian.
 SYNTH_HESTON_NANDI_CALIBRATED: Final[tuple[float, ...]] = (
-    1.0000000025724356e-09,
-    1.043297362010027e-06,
-    0.5327697123805436,
-    665.2021316721689,
-    0.00014819150750786754,
+    1.000000000000028e-09,
+    3.2875192746232927e-06,
+    0.82,
+    219.9999999999996,
+    0.00013207877350224616,
 )
-# NGARCH-Q (omega, alpha, beta, gamma, h0), per trading day. The shortest quote
-# is 3 months away, so the first daily variance is barely identified: the fit
-# starts very low (h0, 2.5 % annualised vol) and reverts within a few months
-# towards its long-run level (about 27 % vol).
+# NGARCH-Q (omega, alpha, beta, gamma, h0), per trading day. The initial
+# variance h0 is bounded around the shortest-maturity ATM implied variance so
+# it stays consistent with short-term market vol (about 20 % annualised vol).
 SYNTH_NGARCH_Q_CALIBRATED: Final[tuple[float, ...]] = (
-    3.8031188588233453e-06,
-    0.10705018903584998,
-    0.6341148848415008,
-    1.5169719296682675,
-    2.5822478354965193e-06,
+    2.3956356661528547e-06,
+    0.06772172103549869,
+    0.6987090634353859,
+    1.8237569422195001,
+    0.0001600340520431602,
 )
 # Fit error of each model on the default market, root mean square IV gap in vol
 # (_calibration.fit_rmse_iv, GBM: _calibration.gbm_rmse_iv).
 SYNTH_GBM_RMSE_IV: Final[float] = 0.04681441013419469
-SYNTH_HESTON_RMSE_IV: Final[float] = 7.982838801895787e-07
-SYNTH_MERTON_RMSE_IV: Final[float] = 0.01843006389623516
-SYNTH_BATES_RMSE_IV: Final[float] = 1.6800274755566008e-05
-SYNTH_HESTON_NANDI_RMSE_IV: Final[float] = 0.01644622373820015
-SYNTH_NGARCH_Q_RMSE_IV: Final[float] = 0.014376401255645202
+SYNTH_HESTON_RMSE_IV: Final[float] = 1.375292859590e-08
+SYNTH_MERTON_RMSE_IV: Final[float] = 0.018427169943551463
+SYNTH_BATES_RMSE_IV: Final[float] = 1.682716946549e-05
+SYNTH_HESTON_NANDI_RMSE_IV: Final[float] = 0.02548194590046187
+SYNTH_NGARCH_Q_RMSE_IV: Final[float] = 0.01425182111850002
 # --- C4 optimizer trace ---
 # KKT tolerance of the cold-start BVLS replay, the default of lsq_linear.
 HEDGE_TRACE_BVLS_TOL: Final[float] = 1e-10

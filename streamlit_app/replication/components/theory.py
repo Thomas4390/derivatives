@@ -91,7 +91,7 @@ THEORY: dict[str, TheoryEntry] = {
         title="Décomposition d’une note",
         latex=(
             r"V_0^{\text{RC}} = \underbrace{N e^{-rT}}_{\text{zéro-coupon}}"
-            r" + \underbrace{c N \sum_{j} e^{-r t_j}}_{\text{coupons}}"
+            r" + \underbrace{c N \sum_{j} \Delta t_j\, e^{-r t_j}}_{\text{coupons}}"
             r" - \underbrace{\frac{N}{S_0}\,\mathrm{Put}^{\mathrm{DI}}(K = S_0, B)}"
             r"_{\text{put vendu}}"
         ),
@@ -177,8 +177,9 @@ THEORY: dict[str, TheoryEntry] = {
             "gaussien conditionnellement au passé, par la méthode du rapport de "
             "vraisemblance. On dérive alors la densité $p_\\theta$ de ce pas, et non "
             "le payoff, ce qui donne un estimateur sans biais. Pour une digitale, "
-            "l’espérance conditionnelle vaut même $\\Phi(d)$ en forme fermée, et "
-            "c’est elle que la scène de l’onglet Mesurer dérive."
+            "l’espérance conditionnelle vaut même $\\Phi(d)$ en forme fermée, ce qui "
+            "illustre pourquoi le conditionnement sur le dernier pas élimine le "
+            "bruit de discontinuité."
         ),
         refs=(3,),
     ),

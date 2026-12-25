@@ -47,6 +47,7 @@ from backend.utils.constants.calibration import (
 )
 from backend.utils.constants.numerical import (
     GARCH_CALIBRATION_VARIANCE_FLOOR as _VARIANCE_FLOOR,
+    LOG_2PI as _LOG2PI,
 )
 from backend.utils.logging import configure_root, get_logger
 
@@ -260,15 +261,20 @@ class GARCHCalibrator(BaseCalibrator):
         elapsed = time.perf_counter() - start
 
         params = np.asarray(opt_res.x_optimal)
-        var_series = _filter_variance(
-            self._garch_type, params, np.asarray(market_data.log_returns)
-        )
+        ret_arr = np.asarray(market_data.log_returns, dtype=np.float64)
+        var_series = _filter_variance(self._garch_type, params, ret_arr)
         last_var = max(float(var_series[-1]), _VARIANCE_FLOOR)
         sigma0 = np.sqrt(annualization_factor) * np.sqrt(last_var)
 
         model = self._build_model(params, sigma0, annualization_factor)
 
-        log_likelihood = -float(opt_res.objective_value)
+        # Compute the pure (unpenalized) Gaussian log-likelihood from the
+        # filtered variance recursion so any stationarity barrier term never
+        # leaks into diagnostics["log_likelihood"], AIC, or BIC.
+        vt = np.maximum(var_series[: len(ret_arr)], _VARIANCE_FLOOR)
+        log_likelihood = float(
+            -0.5 * np.sum(_LOG2PI + np.log(vt) + (ret_arr * ret_arr) / vt)
+        )
         n = market_data.n_obs
         n_params = len(params)
         aic = 2.0 * n_params - 2.0 * log_likelihood

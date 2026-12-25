@@ -37,7 +37,7 @@ Created: 2026
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 from functools import lru_cache
 
 import numba as nb
@@ -45,8 +45,12 @@ import numpy as np
 from numba import prange
 
 from backend.core.market import MarketEnvironment
-from backend.core.structured_product import StructuredProduct
-from backend.engines.structured.engine import StructuredProductMCEngine
+from backend.core.result_types import PricingCapability
+from backend.core.structured_product import ObservationSchedule, StructuredProduct
+from backend.engines.structured.engine import (
+    StructuredProductMCEngine,
+    shift_schedule_for_theta,
+)
 from backend.instruments.structured.products import (
     Autocallable,
     CapitalProtectedNote,
@@ -104,10 +108,8 @@ def _compact_paths_numba(paths: np.ndarray, obs_indices: np.ndarray) -> np.ndarr
         hi = paths[i, 0]
         for j in range(1, n_cols):
             v = paths[i, j]
-            if v < lo:
-                lo = v
-            if v > hi:
-                hi = v
+            lo = min(lo, v)
+            hi = max(hi, v)
         out[i, 0] = paths[i, 0]
         out[i, 1] = lo
         out[i, 2] = hi
@@ -197,10 +199,8 @@ def _gbm_compact_numba(
         lo = path[0]
         hi = path[0]
         for j in range(1, n_steps + 1):
-            if path[j] < lo:
-                lo = path[j]
-            if path[j] > hi:
-                hi = path[j]
+            lo = min(lo, path[j])
+            hi = max(hi, path[j])
         out[i, 0] = path[0]
         out[i, 1] = lo
         out[i, 2] = hi
@@ -260,6 +260,9 @@ def build_unit_paths(
     model: object,
     market: MarketEnvironment,
     z_matrix: np.ndarray | None = None,
+    schedule_override: ObservationSchedule | None = None,
+    obs_dt_override: np.ndarray | None = None,
+    n_steps_override: int | None = None,
 ) -> UnitPaths:
     """Simulate ``product`` under ``market`` at spot 1 (same draws as the engine).
 
@@ -274,15 +277,33 @@ def build_unit_paths(
         and (_rust_kernels() is None or getattr(engine, "rng", "numpy") == "numpy")
     )
     if fused:
-        n_steps = max(1, int(product.maturity * engine.n_steps_per_year))
+        n_steps = (
+            max(1, int(n_steps_override))
+            if n_steps_override is not None
+            else max(1, int(product.maturity * engine.n_steps_per_year))
+        )
         time_grid = np.linspace(0, product.maturity, n_steps + 1)
     else:
-        sim = engine._simulate(product, model, market.with_spot(1.0), z_matrix=z_matrix)
+        sim = engine._simulate(
+            product,
+            model,
+            market.with_spot(1.0),
+            z_matrix=z_matrix,
+            n_steps_override=n_steps_override,
+        )
         paths, time_grid = sim.price_paths, sim.time_grid
-    obs = engine._map_obs_to_grid(product.observation_schedule, time_grid)
+    schedule = (
+        schedule_override
+        if schedule_override is not None
+        else product.observation_schedule
+    )
+    obs = engine._map_obs_to_grid(schedule, time_grid)
     obs_times = time_grid[obs]
     dfs = engine._get_discount_factors(market, obs_times)
-    obs_dt = obs_times - np.concatenate([[0.0], obs_times[:-1]])
+    if obs_dt_override is not None:
+        obs_dt = np.asarray(obs_dt_override, dtype=np.float64)
+    else:
+        obs_dt = obs_times - np.concatenate([[0.0], obs_times[:-1]])
     df_t = engine._get_discount_factor(market, product.maturity)
     if fused:
         mu = market.rate - market.dividend_yield
@@ -404,13 +425,17 @@ def crn_greeks_grid(
     spot_bump: float = DEFAULT_SPOT_BUMP,
     rate_bump: float = DEFAULT_RATE_BUMP,
     vol_bump: float = DEFAULT_VOL_BUMP,
+    dividend_yield: float = 0.0,
 ) -> dict[str, np.ndarray]:
     """
-    ``engine.greeks(product, model, MarketEnvironment(spot=s, rate=rate))`` for
-    every ``s`` in ``spots``, from 6 unit-spot simulations instead of 8 per spot.
+    ``engine.greeks(product, model, MarketEnvironment(spot=s, rate=rate,
+    dividend_yield=dividend_yield))`` for every ``s`` in ``spots``, from 6
+    unit-spot simulations instead of 8 per spot.
 
-    Same common random numbers (``z`` from ``engine.seed`` or 42), same bumps,
-    same reference spot (``s0_reference = s``). Results are bit-identical.
+    Uses shared ``z`` CRN draws for GBM (bit-identical to ``engine.greeks``)
+    and a deterministic seed on the actual stochastic model simulator for
+    non-GBM models (Heston, Bates, Merton, GARCH) so their true dynamics are
+    preserved rather than collapsing to GBM.
 
     Returns
     -------
@@ -419,65 +444,81 @@ def crn_greeks_grid(
         shape ``(len(spots),)``.
     """
     spots = np.asarray(spots, dtype=np.float64)
-    market = MarketEnvironment(spot=1.0, rate=rate)
+    market = MarketEnvironment(spot=1.0, rate=rate, dividend_yield=dividend_yield)
     seed = engine.seed if engine.seed is not None else 42
-    n_steps = max(1, int(product.maturity * engine.n_steps_per_year))
-    half = engine.n_paths // 2 if engine.antithetic else engine.n_paths
-    z = np.random.default_rng(seed).standard_normal((half, n_steps))
+    supported = getattr(model, "supported_engines", ())
+    use_gbm_z = PricingCapability.ANALYTICAL in supported
+    z: np.ndarray | None = None
+    if use_gbm_z:
+        n_steps = max(1, int(product.maturity * engine.n_steps_per_year))
+        half = engine.n_paths // 2 if engine.antithetic else engine.n_paths
+        z = np.random.default_rng(seed).standard_normal((half, n_steps))
 
-    base = build_unit_paths(engine, product, model, market, z)
-    h_s = spots * spot_bump
-    up_spots = np.array(
-        [
-            MarketEnvironment(spot=s, rate=rate).bump_spot(h).spot
-            for s, h in zip(spots, h_s)
-        ]
-    )
-    dn_spots = np.array(
-        [
-            MarketEnvironment(spot=s, rate=rate).bump_spot(-h).spot
-            for s, h in zip(spots, h_s)
-        ]
-    )
-    v0 = _price_ladder(engine, product, base, spots, spots)
-    v_up = _price_ladder(engine, product, base, up_spots, spots)
-    v_dn = _price_ladder(engine, product, base, dn_spots, spots)
+    prev_seed = engine.seed
+    if not use_gbm_z and engine.seed is None:
+        engine.seed = seed
 
-    r_up = build_unit_paths(engine, product, model, market.bump_rate(rate_bump), z)
-    r_dn = build_unit_paths(engine, product, model, market.bump_rate(-rate_bump), z)
-    rho = (
-        (
-            _price_ladder(engine, product, r_up, spots, spots)
-            - _price_ladder(engine, product, r_dn, spots, spots)
+    try:
+        base = build_unit_paths(engine, product, model, market, z)
+        h_s = spots * spot_bump
+        up_spots = np.array(
+            [
+                MarketEnvironment(
+                    spot=s, rate=rate, dividend_yield=dividend_yield
+                ).bump_spot(h).spot
+                for s, h in zip(spots, h_s)
+            ]
         )
-        / (2 * rate_bump)
-        / 100
-    )
+        dn_spots = np.array(
+            [
+                MarketEnvironment(
+                    spot=s, rate=rate, dividend_yield=dividend_yield
+                ).bump_spot(-h).spot
+                for s, h in zip(spots, h_s)
+            ]
+        )
+        v0 = _price_ladder(engine, product, base, spots, spots)
+        v_up = _price_ladder(engine, product, base, up_spots, spots)
+        v_dn = _price_ladder(engine, product, base, dn_spots, spots)
 
-    vega = np.zeros_like(spots)
-    model_up, model_dn = create_vol_bumped_pair(model, vol_bump)
-    if model_up is not None and model_dn is not None:
-        p_up = _price_ladder(
-            engine,
-            product,
-            build_unit_paths(engine, product, model_up, market, z),
-            spots,
-            spots,
-        )
-        p_dn = _price_ladder(
-            engine,
-            product,
-            build_unit_paths(engine, product, model_dn, market, z),
-            spots,
-            spots,
-        )
-        vega = (p_up - p_dn) / (2 * vol_bump) / 100
-    else:
-        logger.warning(
-            "Cannot compute vega for model %s: vol bump unsupported", model.name
+        r_up = build_unit_paths(engine, product, model, market.bump_rate(rate_bump), z)
+        r_dn = build_unit_paths(engine, product, model, market.bump_rate(-rate_bump), z)
+        rho = (
+            (
+                _price_ladder(engine, product, r_up, spots, spots)
+                - _price_ladder(engine, product, r_dn, spots, spots)
+            )
+            / (2 * rate_bump)
+            / 100
         )
 
-    theta = _crn_theta(engine, product, model, market, z, spots, v0)
+        vega = np.zeros_like(spots)
+        model_up, model_dn = create_vol_bumped_pair(model, vol_bump)
+        if model_up is not None and model_dn is not None:
+            p_up = _price_ladder(
+                engine,
+                product,
+                build_unit_paths(engine, product, model_up, market, z),
+                spots,
+                spots,
+            )
+            p_dn = _price_ladder(
+                engine,
+                product,
+                build_unit_paths(engine, product, model_dn, market, z),
+                spots,
+                spots,
+            )
+            vega = (p_up - p_dn) / (2 * vol_bump) / 100
+        else:
+            logger.warning(
+                "Cannot compute vega for model %s: vol bump unsupported", model.name
+            )
+
+        theta = _crn_theta(engine, product, model, market, z, spots, v0)
+    finally:
+        engine.seed = prev_seed
+
     return {
         "price": v0,
         "delta": (v_up - v_dn) / (2 * h_s),
@@ -489,18 +530,34 @@ def crn_greeks_grid(
 
 
 def _crn_theta(engine, product, model, market, z, spots, v0) -> np.ndarray:
-    """``engine._compute_theta`` for every spot (1 calendar day, prefix of ``z``)."""
+    """``engine._compute_theta`` for every spot (1 calendar day, shifted obs)."""
     dt = 1.0 / CALENDAR_DAYS_PER_YEAR
     new_mat = product.maturity - dt
     if new_mat < 2 * dt:
         return np.zeros_like(spots)
-    try:
-        new_product = replace(product, maturity_=new_mat)
-        z_theta = z[:, : int(new_mat * engine.n_steps_per_year)]
-        unit = build_unit_paths(engine, new_product, model, market, z_theta)
-        return _price_ladder(engine, new_product, unit, spots, spots) - v0
-    except (ValueError, TypeError):
+    shifted = shift_schedule_for_theta(product, dt)
+    if shifted is None:
         return np.zeros_like(spots)
+    if not (is_dataclass(product) and hasattr(product, "maturity_")):
+        return np.zeros_like(spots)
+    shifted_schedule, shifted_obs_dt = shifted
+    new_product = replace(product, maturity_=new_mat)
+    base_steps = (
+        z.shape[1]
+        if z is not None
+        else max(1, int(product.maturity * engine.n_steps_per_year))
+    )
+    unit = build_unit_paths(
+        engine,
+        new_product,
+        model,
+        market,
+        z,
+        schedule_override=shifted_schedule,
+        obs_dt_override=shifted_obs_dt,
+        n_steps_override=base_steps,
+    )
+    return _price_ladder(engine, new_product, unit, spots, spots) - v0
 
 
 # =============================================================================
@@ -575,8 +632,24 @@ def spot_ladder_greeks(
 
     theta = np.zeros_like(spots)
     if theta_product is not None:
-        tu = build_unit_paths(engine, theta_product, model, market)
-        theta = _price_ladder(engine, theta_product, tu, spots, refs) - price
+        dt_bump = product.maturity - theta_product.maturity
+        if dt_bump > 0.0:
+            shifted = shift_schedule_for_theta(product, dt_bump)
+            if shifted is not None:
+                shifted_schedule, shifted_obs_dt = shifted
+                base_steps = max(1, int(product.maturity * engine.n_steps_per_year))
+                tu = build_unit_paths(
+                    engine,
+                    theta_product,
+                    model,
+                    market,
+                    schedule_override=shifted_schedule,
+                    obs_dt_override=shifted_obs_dt,
+                    n_steps_override=base_steps,
+                )
+                theta = (
+                    _price_ladder(engine, theta_product, tu, spots, refs) - price
+                ) / (dt_bump * CALENDAR_DAYS_PER_YEAR)
 
     return {
         "fair_value": price / product.notional * 100,
@@ -592,9 +665,9 @@ __all__ = [
     "COMPACT_SAFE",
     "UnitPaths",
     "build_unit_paths",
-    "gbm_unit_compact",
     "compact_paths",
     "crn_greeks_grid",
+    "gbm_unit_compact",
     "price_on_unit_paths",
     "spot_ladder_greeks",
 ]

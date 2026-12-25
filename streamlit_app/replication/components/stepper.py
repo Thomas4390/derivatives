@@ -67,7 +67,7 @@ def stepper_html(state: ReplicationState) -> str:
         status = state.status(stage)
         label = _status_label(stage, status)
         items.append(
-            f'<div class="rep-step {status}" title="{label}">'
+            f'<div class="rep-step {status}" role="listitem" title="{label}">'
             f'<span class="rep-step-index">{i}</span>'
             '<span class="rep-step-body">'
             f'<span class="rep-step-label">{STAGE_LABELS[stage]}</span>'
