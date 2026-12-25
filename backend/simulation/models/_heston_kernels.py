@@ -203,7 +203,6 @@ def heston_paths_qe(
     every path for a fixed seed, is unchanged.
     """
     dt = t / n_steps
-    sqrt_dt = np.sqrt(dt)
 
     # kappa/dt-only QE subexpressions are loop-invariant: hoisted from the
     # per-step body (the former combined kernel re-evaluated exp(-kappa*dt)
@@ -241,23 +240,29 @@ def heston_paths_qe(
             m = theta + (v_plus - theta) * exp_kappa_dt
             s2 = v_plus * s2_v_coeff + s2_const
 
-            psi = s2 / (m * m) if m > _M_FLOOR else 1000.0
-
-            if psi <= _QE_PSI_THRESHOLD:
-                # Moment-matched quadratic approximation
-                b2 = 2.0 / psi - 1.0 + np.sqrt(2.0 / psi * (2.0 / psi - 1.0))
-                a = m / (1.0 + b2)
-                z_v = qe_normal[i, j]
-                v_next = a * (np.sqrt(b2) + z_v) ** 2
+            if m <= _M_FLOOR:
+                # Zero-variance degenerate state (e.g. v0 == 0 and theta == 0):
+                # stay deterministically at 0 instead of injecting Exp(beta=1) noise.
+                v_next = 0.0
             else:
-                # Exponential approximation
-                p = (psi - 1.0) / (psi + 1.0)
-                beta = (1.0 - p) / m if m > _M_FLOOR else 1.0
-                u = qe_uniform[i, j]
-                if u <= p:
-                    v_next = 0.0
+                psi = s2 / (m * m)
+                if psi <= 1e-12:
+                    v_next = m
+                elif psi <= _QE_PSI_THRESHOLD:
+                    # Moment-matched quadratic approximation
+                    b2 = 2.0 / psi - 1.0 + np.sqrt(2.0 / psi * (2.0 / psi - 1.0))
+                    a = m / (1.0 + b2)
+                    z_v = qe_normal[i, j]
+                    v_next = a * (np.sqrt(b2) + z_v) ** 2
                 else:
-                    v_next = np.log((1.0 - p) / (1.0 - u)) / beta
+                    # Exponential approximation
+                    p = (psi - 1.0) / (psi + 1.0)
+                    beta = (1.0 - p) / m
+                    u = qe_uniform[i, j]
+                    if u <= p:
+                        v_next = 0.0
+                    else:
+                        v_next = np.log((1.0 - p) / (1.0 - u)) / beta
 
             # Andersen QE log-asset update couples S to the realized variance
             # (V_t and V_{t+dt}) via K0..K4, so the rho leverage is present. The

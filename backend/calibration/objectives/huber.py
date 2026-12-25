@@ -8,11 +8,12 @@ at a user-chosen threshold ``δ``. Recommended for noisy markets:
 patchy SPX, crypto options with 10-50× wider spreads, or end-of-day
 snapshots where stale quotes appear as outliers.
 
-For use with Levenberg-Marquardt, the residual is reshaped as
-``ψ_i = sqrt(w_i) · r_i`` with ``w_i = min(1, δ/|r_i|)`` so that the
-sum-of-squares objective ``½ Σ ψ_i²`` equals the standard Huber loss
-formula. This is the IRLS (Iteratively Reweighted Least Squares)
-re-parametrisation used implicitly inside the LM trust-region update.
+For use with Levenberg-Marquardt, the pseudo-residual is defined as
+``ψ(r) = r`` for ``|r| <= δ`` and
+``ψ(r) = sign(r) · sqrt(2·δ·(|r| - δ/2))`` for ``|r| > δ``.
+This is exact and ``C¹`` across ``|r| = δ``: ``½ ψ(r)² ≡ ρ_δ(r)`` and
+``d(½ ψ²)/dr = ρ_δ'(r)`` everywhere, so LM-JAX and ``compute_loss``
+optimise the exact same Huber objective.
 
 Author: Thomas Vaudescal
 Created: 2026
@@ -77,9 +78,11 @@ class HuberObjective(ObjectiveStrategy):
     # ------------------------------------------------------------------ #
 
     def _irls_residuals_np(self, diff: np.ndarray) -> np.ndarray:
+        """Exact C^1 pseudo-residual ``psi(r)`` with ``0.5 * psi(r)^2 == rho_delta(r)``."""
         abs_diff = np.abs(diff)
-        weights = np.minimum(1.0, self.delta / np.maximum(abs_diff, 1e-12))
-        return np.sqrt(weights) * diff
+        safe_abs = np.where(abs_diff > self.delta, abs_diff, self.delta)
+        tail = np.sign(diff) * np.sqrt(2.0 * self.delta * (safe_abs - 0.5 * self.delta))
+        return np.where(abs_diff <= self.delta, diff, tail)
 
     def compute_residuals(
         self,
@@ -109,8 +112,11 @@ class HuberObjective(ObjectiveStrategy):
         def _huber_irls(model_p_jnp: jnp.ndarray) -> jnp.ndarray:
             diff = model_p_jnp - market_p_jnp
             abs_diff = jnp.abs(diff)
-            weights = jnp.minimum(1.0, delta / jnp.maximum(abs_diff, 1e-12))
-            return jnp.sqrt(weights) * diff
+            # Double-where keeps the sqrt argument strictly positive (delta^2)
+            # on the quadratic branch so jax.grad never encounters 0 * NaN.
+            safe_abs = jnp.where(abs_diff > delta, abs_diff, delta)
+            tail = jnp.sign(diff) * jnp.sqrt(2.0 * delta * (safe_abs - 0.5 * delta))
+            return jnp.where(abs_diff <= delta, diff, tail)
 
         return _huber_irls
 

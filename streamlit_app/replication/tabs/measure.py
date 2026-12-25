@@ -279,7 +279,9 @@ def _start_gate(ts: TermSheet, model: str) -> None:
             "</p></div>",
             unsafe_allow_html=True,
         )
-        st.caption("AAD, différences finies sur normales communes ou EDP, selon le Greek.")
+        st.caption(
+            "AAD, différences finies sur normales communes ou EDP, selon le Greek."
+        )
         st.button(
             "Calculer les sensibilités",
             key=_KEY + "start",
@@ -290,21 +292,26 @@ def _start_gate(ts: TermSheet, model: str) -> None:
 
 def _greeks_section(result: MeasureResult) -> None:
     sens = result.sens
+    notional = float(result.term_sheet.notional)
+    n_scale = 100.0 / notional
     st.markdown(section_header_html("🧮", "Greeks de la note"), unsafe_allow_html=True)
     short = {k: METHOD_SHORT.get(v, v) for k, v in sens.methods.items()}
     sign, actor = note_sign(), _actor()
     cards = []
     for key in ("delta", "gamma", "vega", "theta", "rho"):
         label, scale, unit = GREEK_LABELS[key]
-        val = sign * scale * sens.greeks[key]
-        err = scale * sens.greeks_se[key]
+        val = sign * scale * n_scale * sens.greeks[key]
+        err = scale * n_scale * sens.greeks_se[key]
         decimals = 4 if key == "gamma" else 3
         badge = significance(val, err)
         reading = greek_reading(key, val, err, actor)
+        display_val = fr_signed(val, decimals)
+        if badge.level != "good":
+            display_val = f"{display_val} ⚠"
         cards.append(
             Stat(
                 label,
-                fr_signed(val, decimals),
+                display_val,
                 help=(
                     f"{unit} · Erreur type{NNBSP}: ± {fr_num(err, decimals)} "
                     f"· {badge.text} ({short[key]}). {reading}"
@@ -312,14 +319,21 @@ def _greeks_section(result: MeasureResult) -> None:
             )
         )
     stat_strip(cards)
-    table = greeks_frame(sens.greeks, sens.greeks_se, short, sign=sign, actor=actor)
+    table = greeks_frame(
+        sens.greeks,
+        sens.greeks_se,
+        short,
+        sign=sign,
+        actor=actor,
+        notional=notional,
+    )
     table_view(table, formats=GREEKS_FORMATS)
     st.caption(
         f"Greeks sous {result.model}. Valeurs en {sign_label()}. Erreur type par "
         "moyennes de lots. "
         "⚠ Non significatif : |valeur| sous deux erreurs types."
     )
-    reading_line(desk_vega_reading(result))
+    reading_line(desk_vega_reading(result, sign=sign, actor=actor))
 
 
 def _spot_greeks_section(result: MeasureResult, ts_key: str) -> None:
@@ -345,27 +359,38 @@ def _actor() -> str:
     return "le desk" if viewpoint() == "desk" else "l’investisseur"
 
 
-def desk_vega_reading(result: MeasureResult) -> str:
-    """The desk's vega in one sentence, then the peak-vega regime of autocalls.
+def desk_vega_reading(
+    result: MeasureResult,
+    *,
+    sign: float | None = None,
+    actor: str | None = None,
+) -> str:
+    """Total vega reading in one sentence, then the peak-vega regime of autocalls.
 
-    Always in the desk's sign (minus the note's), whatever the toggle says. The
-    regime is quoted from Risk.net (2020) and only on the Phoenix, the autocall:
-    the computation gives the vega at today's market, not the peak itself.
+    Defaults to the desk's sign (``sign=-1.0``, ``actor="le desk"``) when called
+    without viewpoint overrides. When called from the tab, follows the active
+    viewpoint so Investor mode matches the signed KPI strip directly above.
     """
+    eff_sign = -1.0 if sign is None else float(sign)
+    eff_actor = (
+        ("le desk" if eff_sign < 0.0 else "l’investisseur") if actor is None else actor
+    )
+    poss = "du desk" if eff_actor == "le desk" else "de l’investisseur"
     label, scale, _ = GREEK_LABELS["vega"]
-    vega = -scale * result.sens.greeks["vega"]
-    err = scale * result.sens.greeks_se["vega"]
+    n_scale = 100.0 / float(result.term_sheet.notional)
+    vega = eff_sign * scale * n_scale * result.sens.greeks["vega"]
+    err = scale * n_scale * result.sens.greeks_se["vega"]
     if significance(vega, err).level == "good":
         side = "long" if vega > 0 else "court"
         text = (
-            f"Vega total du desk{NNBSP}: {'+' if vega > 0 else ''}{fr_sig(vega, 2)}"
-            f"{NNBSP}% du nominal par point de vol. Au marché actuel, le desk est "
+            f"Vega total {poss}{NNBSP}: {'+' if vega > 0 else ''}{fr_sig(vega, 2)}"
+            f"{NNBSP}% du nominal par point de vol. Au marché actuel, {eff_actor} est "
             f"{side} vega sur cette note."
         )
     else:
         text = (
-            f"{label} total du desk sous deux erreurs types{NNBSP}: le calcul ne dit "
-            "pas si le desk est long ou court vega."
+            f"{label} total {poss} sous deux erreurs types{NNBSP}: le calcul ne dit "
+            f"pas si {eff_actor} est long ou court vega."
         )
     if result.term_sheet.kind == "phoenix":
         text += (
@@ -399,8 +424,8 @@ def _rank_message(result: MeasureResult) -> None:
             "donc au plus autant de directions que de paramètres, quelle que soit "
             "la note."
         )
-    sees = "une seule direction" if rank == 1 else f"{rank} directions"
-    st.info(f"Rang {rank}{NNBSP}: le modèle ne voit que {sees} de la surface. {why}")
+    sees = "qu’une seule direction" if rank == 1 else f"que {rank} directions"
+    st.info(f"Rang {rank}{NNBSP}: le modèle ne voit {sees} de la surface. {why}")
 
 
 def _shock_view(
@@ -417,7 +442,7 @@ def _shock_view(
         return
     shock_model = active_model if has_strike_buckets else PREDICT_MODEL
     shocked, what = shock
-    st.caption(f"Choc testé sous {PREDICT_MODEL}{NNBSP}: {what}.")
+    st.caption(f"Choc testé sous {shock_model}{NNBSP}: {what}.")
     question = (
         f"Sous {shock_model}, si l’on porte {what}, où se déplace le vega "
         "par strike\u202f?"
@@ -494,23 +519,36 @@ def _buckets_chart(result: MeasureResult, ts_key: str) -> None:
         _shock_view(ts, ts_key, active_model=result.model, has_strike_buckets=grid)
         return
 
+    notional = float(ts.notional)
     if grid:
-        fig = heatmap_figure(bucket, sens.bucket_se, market, ts.maturity, label)
+        fig = heatmap_figure(
+            bucket, sens.bucket_se, market, ts.maturity, label, notional=notional
+        )
         if view == RELIEF:
             fig = bucket_surface_figure(
                 [("Note", bucket)],
                 market,
                 fig.layout.title.text,
                 fig.layout.title.subtitle.text,
+                notional=notional,
             )
-        table = heatmap_table(bucket, sens.bucket_se, market)
-        example = bucket_example(bucket, market, _actor())
+        table = heatmap_table(bucket, sens.bucket_se, market, notional=notional)
+        example = bucket_example(bucket, market, _actor(), notional=notional)
     else:
         fig = gbm_bucket_figure(
-            bucket, sens.bucket_se, market, ts.maturity, sign_text=label
+            bucket,
+            sens.bucket_se,
+            market,
+            ts.maturity,
+            sign_text=label,
+            notional=notional,
         )
-        table = gbm_bucket_table(bucket, sens.bucket_se, market, ts.maturity)
-        example = gbm_bucket_example(bucket, market, ts.maturity, _actor())
+        table = gbm_bucket_table(
+            bucket, sens.bucket_se, market, ts.maturity, notional=notional
+        )
+        example = gbm_bucket_example(
+            bucket, market, ts.maturity, _actor(), notional=notional
+        )
     plot_chart(
         fig,
         key=_KEY + "buckets_chart",
@@ -519,7 +557,7 @@ def _buckets_chart(result: MeasureResult, ts_key: str) -> None:
     )
     formats = HEATMAP_FORMATS if grid else GBM_BUCKET_FORMATS
     table_view(table, formats=formats)
-    total = sign * 0.01 * sens.greeks["vega"]
+    total = sign * 0.01 * (100.0 / notional) * sens.greeks["vega"]
     st.caption(
         f"Somme des buckets = vega total, {fr_num(total, 3)}{NNBSP}% du nominal "
         f"par point de vol, en {label}."
@@ -529,9 +567,10 @@ def _buckets_chart(result: MeasureResult, ts_key: str) -> None:
 def _parallel_vega(result: MeasureResult) -> None:
     """A model without bucketed vega (NGARCH-Q): the warning, then its one vega."""
     sens, sign = result.sens, note_sign()
+    n_scale = 100.0 / float(result.term_sheet.notional)
     st.warning(f"Vega parallèle seulement. {sens.vega_note}")
-    vega = sign * 0.01 * float(np.sum(sens.bucket_vega))
-    err = 0.01 * float(np.sum(np.asarray(sens.bucket_se) ** 2) ** 0.5)
+    vega = sign * 0.01 * n_scale * float(np.sum(sens.bucket_vega))
+    err = 0.01 * n_scale * float(np.sum(np.asarray(sens.bucket_se) ** 2) ** 0.5)
     stat_strip(
         [
             Stat(
@@ -575,8 +614,10 @@ def predict_shock(ts: TermSheet) -> tuple[TermSheet, str] | None:
     return (shocked, what) if not shocked.validate() else None
 
 
-def _by_strike(sens: sensitivities.Sensitivities) -> np.ndarray:
-    return 0.01 * np.asarray(sens.bucket_vega).sum(axis=0)
+def _by_strike(
+    sens: sensitivities.Sensitivities, *, notional: float = 100.0
+) -> np.ndarray:
+    return (0.01 * (100.0 / float(notional))) * np.asarray(sens.bucket_vega).sum(axis=0)
 
 
 def _centre(by_strike: np.ndarray, levels: np.ndarray) -> float:
@@ -589,11 +630,14 @@ def _shift_table(
 ) -> tuple[pd.DataFrame, float, float]:
     market = get_market()
     levels = 100.0 * np.asarray(market.strikes, dtype=np.float64) / market.spot
+    notional = float(ts.notional)
     before = _by_strike(
-        _sensitivities(fingerprint(ts), ts, model, SENS_SMOOTHING_EPS)
+        _sensitivities(fingerprint(ts), ts, model, SENS_SMOOTHING_EPS),
+        notional=notional,
     )
     after = _by_strike(
-        _sensitivities(fingerprint(shocked), shocked, model, SENS_SMOOTHING_EPS)
+        _sensitivities(fingerprint(shocked), shocked, model, SENS_SMOOTHING_EPS),
+        notional=notional,
     )
     table = pd.DataFrame(
         {"Strike (% spot)": levels, "Avant le choc": before, "Après le choc": after}

@@ -190,6 +190,27 @@ LINE_STYLES = {
 }
 
 # =============================================================================
+# PLOTLY MODEBAR CONFIG (2D CHARTS)
+# =============================================================================
+
+# Keep the Plotly modebar mounted on hover so Streamlit 1.67's Fullscreen
+# button (PR #35) remains accessible on Tabs 1-4 while hiding noisy selection
+# buttons.
+PLOTLY_2D_CONFIG = {
+    "displayModeBar": "hover",
+    "displaylogo": False,
+    "modeBarButtonsToRemove": [
+        "select2d",
+        "lasso2d",
+        "autoScale2d",
+        "hoverClosestCartesian",
+        "hoverCompareCartesian",
+        "toggleSpikelines",
+    ],
+}
+
+
+# =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
 

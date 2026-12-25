@@ -196,12 +196,12 @@ EXOTIC_DESCRIPTIONS = {
     "chooser": (
         "**Chooser options** (Rubinstein 1991) let the holder choose at a predetermined time t_c "
         "whether the option becomes a call or put. The price is always >= max(call, put). "
-        "**Decomposition:** V = BS_call(S,K,T) + BS_put(S, K*exp(-(r-q)*(T-t_c)), t_c)."
+        "**Decomposition:** V = BS_call(S,K,T) + exp(-q*(T-t_c)) * BS_put(S, K*exp(-(r-q)*(T-t_c)), t_c)."
     ),
     "asset_or_nothing": (
         "**Asset-or-Nothing options** pay the asset price S if the option expires ITM, "
         "and zero otherwise. Call: S*exp(-qT)*N(d1). Put: S*exp(-qT)*N(-d1). "
-        "**Key identity:** Asset-or-Nothing Call + Digital Call*K = Vanilla Call + K*exp(-rT)."
+        "**Key identity:** Asset-or-Nothing Call - K * Digital Call = Vanilla Call (unit payout Digital)."
     ),
     "power": (
         "**Power options** have payoff based on S^n instead of S. Call: max(S_T^n - K, 0). "

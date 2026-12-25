@@ -62,7 +62,7 @@ from backend.calibration.optimizers import (
 )
 from backend.calibration.pricing_loop import price_surface
 from backend.calibration.uncertainty import (
-    least_squares_covariance,
+    delta_method_least_squares_covariance,
     summary_table,
 )
 from backend.calibration.utils import (
@@ -73,6 +73,7 @@ from backend.calibration.utils import (
 from backend.engines.aad.calibration.fft import (
     JaxFFTGrids,
     price_call_strikes_jax,
+    price_put_strikes_jax,
 )
 from backend.engines.aad.calibration.heston_cf import bates_cf_jax
 from backend.engines.fft_engine import FFTEngine
@@ -245,6 +246,27 @@ def _build_residual_fn(
 
         return price_call_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
 
+    def price_puts(params: tuple, strikes_T: jnp.ndarray, tau: float) -> jnp.ndarray:
+        v0, kappa, theta_h, alpha, rho, lam, alpha_j, sigma_j = params
+
+        def cf(u):
+            return bates_cf_jax(
+                u,
+                v0,
+                kappa,
+                theta_h,
+                alpha,
+                rho,
+                tau,
+                rate,
+                q,
+                lam,
+                alpha_j,
+                sigma_j,
+            )
+
+        return price_put_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
+
     def penalty_fn(params: tuple) -> jnp.ndarray:
         _v0, kappa, theta_h, alpha = params[0], params[1], params[2], params[3]
         feller = 2.0 * kappa * theta_h - alpha**2
@@ -255,6 +277,7 @@ def _build_residual_fn(
         objective,
         theta_to_params=theta_to_params,
         price_calls=price_calls,
+        price_puts=price_puts,
         penalty_fn=penalty_fn,
     )
 
@@ -269,6 +292,7 @@ def _build_jump_residual_fn(
     grids: JaxFFTGrids,
     heston_params: dict[str, float],
     jump_bounds: Bounds = _BATES_BOUNDS[5:8],
+    objective: ObjectiveStrategy | None = None,
 ) -> _CompiledResiduals:
     spot = float(market_data.spot)
     rate = float(market_data.rate)
@@ -277,14 +301,20 @@ def _build_jump_residual_fn(
 
     strikes_per_T: list[jnp.ndarray] = []
     is_calls_per_T: list[jnp.ndarray] = []
+    has_calls_per_T: list[bool] = []
+    has_puts_per_T: list[bool] = []
     running = 0
     for T in unique_mats:
         quotes = market_data.quotes_for_maturity(T)
         strikes_per_T.append(jnp.asarray([q.strike for q in quotes], dtype=jnp.float64))
-        is_calls_per_T.append(jnp.asarray([q.is_call for q in quotes], dtype=jnp.bool_))
+        flags = [bool(q.is_call) for q in quotes]
+        is_calls_per_T.append(jnp.asarray(flags, dtype=jnp.bool_))
+        has_calls_per_T.append(any(flags))
+        has_puts_per_T.append(not all(flags))
         running += len(quotes)
     n_quotes = running
-    market_prices = jnp.asarray(market_data.market_prices, dtype=jnp.float64)
+    obj = objective or PriceMSEObjective()
+    objective_residual_fn = obj.make_jax_residual_fn(market_data)
 
     v0 = float(heston_params["v0"])
     kappa = float(heston_params["kappa"])
@@ -322,15 +352,19 @@ def _build_jump_residual_fn(
                     sigma_j,
                 )
 
-            call_prices = price_call_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
-            disc_spot = spot * jnp.exp(-q * tau)
-            disc_k = strikes_T * jnp.exp(-rate * tau)
-            put_prices = call_prices - disc_spot + disc_k
-            prices_T = jnp.maximum(jnp.where(is_calls_T, call_prices, put_prices), 0.0)
+            if has_calls_per_T[i] and has_puts_per_T[i]:
+                call_prices = price_call_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
+                put_prices = price_put_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
+                prices_T = jnp.where(is_calls_T, call_prices, put_prices)
+            elif has_calls_per_T[i]:
+                prices_T = price_call_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
+            else:
+                prices_T = price_put_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
+            prices_T = jnp.maximum(prices_T, 0.0)
             model_prices_blocks.append(prices_T)
 
         model_prices = jnp.concatenate(model_prices_blocks)
-        return model_prices - market_prices
+        return objective_residual_fn(model_prices)
 
     return _CompiledResiduals(
         residual=jax.jit(_residual_untraced),
@@ -437,17 +471,22 @@ class BatesCalibrator(BaseCalibrator):
         self.optimizer: OptimizerStrategy = optimizer or LMJaxStrategy(
             ftol=ftol, xtol=xtol, gtol=gtol
         )
-        # JAX-compatible fallback: iv_mse degenerates to vega_weighted under
-        # the Cont-Tankov first-order approximation (see HestonCalibrator).
-        self.objective: ObjectiveStrategy = self._resolve_objective(
+        # Store strategy privately so BaseCalibrator.objective(params, md)
+        # remains callable; expose read-only .objective_strategy.
+        self._obj_strategy: ObjectiveStrategy = self._resolve_objective(
             objective or PriceMSEObjective()
         )
-        self.objective_type = self.objective.name
+        self.objective_type = self._obj_strategy.name
         self.log_iterations = bool(log_iterations)
         self.iteration_callback = iteration_callback
 
         self._grids = fft_grids or JaxFFTGrids.build()
         self._engine = FFTEngine()
+
+    @property
+    def objective_strategy(self) -> ObjectiveStrategy:
+        """Resolved :class:`ObjectiveStrategy` driving residuals and loss."""
+        return self._obj_strategy
 
     def default_bounds(self) -> list[tuple[float, float]]:
         return [(float(lo), float(hi)) for lo, hi in self._bounds]
@@ -463,7 +502,7 @@ class BatesCalibrator(BaseCalibrator):
             market_data,
             self._grids,
             self.feller_weight,
-            self.objective,
+            self._obj_strategy,
             self.feller_mode,
             self._bounds,
         )
@@ -499,7 +538,7 @@ class BatesCalibrator(BaseCalibrator):
             compute_uncertainty=False,  # will compute at joint optimum
             fft_grids=self._grids,
             optimizer=self.optimizer,
-            objective=self.objective,
+            objective=self._obj_strategy,
             log_iterations=self.log_iterations,
             iteration_callback=self.iteration_callback,
             param_bounds=heston_bounds,
@@ -526,7 +565,11 @@ class BatesCalibrator(BaseCalibrator):
         jump_bounds = self._bounds[5:8]
         (l_lo, l_hi), (m_lo, m_hi), (j_lo, j_hi) = jump_bounds
         jump_compiled = _build_jump_residual_fn(
-            market_data, self._grids, heston_params, jump_bounds
+            market_data,
+            self._grids,
+            heston_params,
+            jump_bounds,
+            objective=self._obj_strategy,
         )
 
         def _jump_f(x):
@@ -602,7 +645,7 @@ class BatesCalibrator(BaseCalibrator):
             market_data,
             self._grids,
             self.feller_weight,
-            self.objective,
+            self._obj_strategy,
             self.feller_mode,
             self._bounds,
         )
@@ -762,7 +805,7 @@ class BatesCalibrator(BaseCalibrator):
             else float("nan")
         )
 
-        objective_loss = self.objective.compute_loss(model_prices, market_data)
+        objective_loss = self._obj_strategy.compute_loss(model_prices, market_data)
         diagnostics: dict = {
             "feller_ratio": model.feller_ratio,
             "rss_best": best["rss"],
@@ -773,7 +816,7 @@ class BatesCalibrator(BaseCalibrator):
             "best_start_index": best["start_index"],
             "lm_runs_joint": p3.lm_infos,
             "heston_warmup_params": p1.heston_params,
-            "objective_name": self.objective.name,
+            "objective_name": self._obj_strategy.name,
             "objective_loss": float(objective_loss),
         }
         if self.log_iterations:
@@ -862,9 +905,7 @@ class BatesCalibrator(BaseCalibrator):
             J_u = np.asarray(best["jac"])[: joint_compiled.n_quote_residuals, :]
             r_q = np.asarray(best["fun"])[: joint_compiled.n_quote_residuals]
             dpdu = _chain_rule_jacobian(best["theta"], feller_mode, bounds)
-            J_constrained = J_u * dpdu[np.newaxis, :]
-
-            unc = least_squares_covariance(J_constrained, r_q)
+            unc = delta_method_least_squares_covariance(J_u, r_q, dpdu)
             diagnostics["uncertainty"] = summary_table(
                 list(BATES_PARAM_NAMES),
                 params_final,

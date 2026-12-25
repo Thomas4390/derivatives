@@ -31,6 +31,7 @@ Author: Thomas Vaudescal
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 import numpy as np
@@ -58,6 +59,7 @@ logger = get_logger(__name__)
 # ── Human-readable method labels (English UI) ───────────────────────────
 METHOD_BS = "Black-Scholes (analytic)"
 METHOD_FFT = "FFT (Carr-Madan)"
+METHOD_MERTON_SERIES = "Merton (analytic series)"
 METHOD_MC = "Risk-neutral Monte-Carlo"
 METHOD_MC_PATH = "Risk-neutral Monte-Carlo (full path)"
 METHOD_BS_FALLBACK = "Black-Scholes (fallback)"
@@ -85,24 +87,23 @@ _HAUG_BARRIER_EXOTICS = frozenset(
 )
 _HAUG_EXOTICS = _HAUG_TERMINAL_EXOTICS | _HAUG_BARRIER_EXOTICS
 
-# Exotic types whose payoff is a pure function of the terminal price: under GBM
-# the closed form equals the terminal-payoff expectation exactly, so GBM may use
-# it. Every other exotic (barrier/asian/lookback/chooser) is path-dependent and
-# the simulation evaluates a TERMINAL approximation at maturity — so the premium
-# must price that same terminal payoff by MC (for *all* models, GBM included) to
-# stay consistent with the realised P&L. The Haug terminal members join the set;
-# the Haug barriers stay path-dependent (GBM still uses their registry closed
-# form — see :func:`price_exotic_consistent`).
+# Exotic types priced by exact closed form under GBM (terminal-payoff exotics,
+# Haug barriers, AND the classic path-dependent exotics whose GBM closed forms
+# equal the exact risk-neutral expectation of the realised-path payoff).
 _TERMINAL_EUROPEAN_EXOTICS = (
     frozenset({"digital", "asset_or_nothing", "power", "gap"}) | _HAUG_TERMINAL_EXOTICS
 )
+_GBM_CLOSED_FORM_PATH_EXOTICS = (
+    frozenset({"barrier", "asian", "lookback_floating", "lookback_fixed", "chooser"})
+    | _HAUG_BARRIER_EXOTICS
+)
+_ALL_PATH_DEPENDENT_EXOTICS = _GBM_CLOSED_FORM_PATH_EXOTICS
 
 # Path-dependent exotic families the backend full-path ``ExoticMonteCarloEngine``
 # can price model-consistently (they have a payoff in EXOTIC_MC_PAYOFF_REGISTRY).
-# Under a non-GBM model these now price on the FULL simulated path so the premium
-# matches the realised full-path P&L (the terminal approximation below ignored
-# barrier breaches / path averaging). ``chooser`` and ``binary_barrier`` are not
-# MC-registered yet and stay on the terminal fallback.
+# Under non-GBM models these price on the FULL simulated path so the premium
+# matches the realised full-path P&L; GARCH and any remaining path-dependent
+# families fall back to full-path RN-MC through ``_path_payoffs``.
 _BACKEND_MC_PATH_EXOTICS = frozenset(
     {
         "barrier",
@@ -124,6 +125,196 @@ def _finite_nonneg(x: float | None) -> float | None:
     if not np.isfinite(xf):
         return None
     return max(xf, 0.0)
+
+
+def _vanilla_no_arbitrage_bounds(
+    spot: float,
+    strike: float,
+    maturity: float,
+    rate: float,
+    q: float,
+    is_call: bool,
+) -> tuple[float, float]:
+    """Strict European option no-arbitrage bounds ``(lower, upper)``."""
+    df_q = float(np.exp(-q * maturity))
+    df_r = float(np.exp(-rate * maturity))
+    if is_call:
+        lower = max(spot * df_q - strike * df_r, 0.0)
+        upper = spot * df_q
+    else:
+        lower = max(strike * df_r - spot * df_q, 0.0)
+        upper = strike * df_r
+    return lower, upper
+
+
+def _validate_vanilla_price(
+    x: float | None,
+    spot: float,
+    strike: float,
+    maturity: float,
+    rate: float,
+    q: float,
+    is_call: bool,
+) -> float | None:
+    """Validate that a vanilla option price lies strictly within no-arbitrage bounds.
+
+    Rejects NaN/Inf, prices exceeding the upper bound (e.g. Carr-Madan FFT
+    overflows to 1e9+), and prices below discounted intrinsic value (e.g.
+    negative FFT oscillations silently clipped to 0.00).
+    """
+    if x is None:
+        return None
+    xf = float(x)
+    if not np.isfinite(xf):
+        return None
+    lower, upper = _vanilla_no_arbitrage_bounds(
+        spot, strike, maturity, rate, q, is_call
+    )
+    tol = 1e-4 * max(spot, strike, 1.0)
+    if xf < lower - tol or xf > upper + tol:
+        return None
+    return float(min(max(xf, lower), upper))
+
+
+def _merton_exact_price(
+    spot: float,
+    strike: float,
+    maturity: float,
+    rate: float,
+    q: float,
+    sigma: float,
+    lam: float,
+    alpha_j: float,
+    sigma_j: float,
+    is_call: bool,
+) -> float:
+    """Exact Merton (1976) Poisson-weighted Black-Scholes series.
+
+    Always satisfies strict European no-arbitrage bounds and remains numerically
+    stable across the entire UI parameter domain (including large positive jump
+    intensities/means where damped Carr-Madan FFT diverges or oscillates).
+    """
+    if maturity <= 1e-9:
+        return float(max(spot - strike, 0.0) if is_call else max(strike - spot, 0.0))
+    if lam <= 0.0:
+        return float(_bs_price(spot, strike, maturity, rate, sigma, is_call, dividend_yield=q))
+
+    k = math.expm1(alpha_j + 0.5 * sigma_j * sigma_j)
+    lam_p = lam * (1.0 + k)
+    mean_n = lam_p * maturity
+    if mean_n <= 0.0:
+        return float(_bs_price(spot, strike, maturity, rate, sigma, is_call, dividend_yield=q))
+
+    # Cover at least +/- 12 standard deviations around the Poisson mode
+    spread = max(50, math.ceil(12.0 * math.sqrt(mean_n) + 40.0))
+    n_lo = max(0, math.floor(mean_n) - spread)
+    n_hi = math.ceil(mean_n) + spread
+    log_mean = math.log(mean_n)
+    log_1pk = alpha_j + 0.5 * sigma_j * sigma_j
+
+    total = 0.0
+    for n in range(n_lo, n_hi + 1):
+        log_w = -mean_n + n * log_mean - math.lgamma(n + 1)
+        if log_w < -45.0:
+            continue
+        w = math.exp(log_w)
+        r_n = rate - lam * k + (n * log_1pk) / maturity
+        sigma_n = math.sqrt(sigma * sigma + (n * sigma_j * sigma_j) / maturity)
+        total += w * float(
+            _bs_price(spot, strike, maturity, r_n, sigma_n, is_call, dividend_yield=q)
+        )
+
+    lower, upper = _vanilla_no_arbitrage_bounds(
+        spot, strike, maturity, rate, q, is_call
+    )
+    return float(min(max(total, lower), upper))
+
+
+def _fft_validated_price(
+    model_key: str,
+    params: dict[str, Any],
+    spot: float,
+    rate: float,
+    q: float,
+    strike: float,
+    maturity: float,
+    is_call: bool,
+) -> float | None:
+    """Price with Carr-Madan FFT and enforce no-arbitrage + Put-Call parity checks.
+
+    Verifying BOTH call and put FFT prices against Put-Call parity catches
+    negative Carr-Madan oscillations silently clipped to 0.00 even on OTM
+    contracts where ``intrinsic_pv == 0.0``.
+    """
+    params_q = {**params, "dividend_yield": q}
+    c_raw = price_with_fft(model_key, params_q, strike, maturity, spot, rate, True)
+    p_raw = price_with_fft(model_key, params_q, strike, maturity, spot, rate, False)
+    if c_raw is None or p_raw is None:
+        return None
+    if not (np.isfinite(c_raw) and np.isfinite(p_raw)):
+        return None
+
+    c_valid = _validate_vanilla_price(c_raw, spot, strike, maturity, rate, q, True)
+    p_valid = _validate_vanilla_price(p_raw, spot, strike, maturity, rate, q, False)
+    if c_valid is None or p_valid is None:
+        return None
+
+    parity_rhs = spot * math.exp(-q * maturity) - strike * math.exp(-rate * maturity)
+    parity_err = abs((c_raw - p_raw) - parity_rhs)
+    parity_tol = max(0.05, 5e-3 * max(spot, strike))
+    if parity_err > parity_tol:
+        logger.debug(
+            "FFT parity check failed for %s (err=%.4f > %.4f); triggering fallback",
+            model_key,
+            parity_err,
+            parity_tol,
+        )
+        return None
+    return c_valid if is_call else p_valid
+
+
+def _mc_vanilla_fallback_price(
+    model_key: str,
+    params: dict[str, Any],
+    spot: float,
+    rate: float,
+    q: float,
+    strike: float,
+    maturity: float,
+    is_call: bool,
+) -> float | None:
+    """Bounded-variance RN-MC fallback for vanilla options when FFT is unstable.
+
+    Prices the bounded Put payoff ``max(K - S_T, 0) in [0, K]`` via MC and
+    recovers Calls through exact Put-Call parity so extreme positive right-tail
+    jumps do not blow up MC variance.
+    """
+    try:
+        norm = _normalised_params(model_key, params)
+        terminals = _rn_terminals(
+            model_key,
+            json.dumps(norm, sort_keys=True),
+            spot,
+            rate,
+            q,
+            maturity,
+            GARCH_PREMIUM_MC_PATHS,
+            MC_PRICING_SEED,
+        )
+        put_res = price_from_terminals(
+            terminals, strike, maturity, rate, is_call=False
+        )
+        put_px = float(put_res["price"])
+        if is_call:
+            px = put_px + spot * math.exp(-q * maturity) - strike * math.exp(-rate * maturity)
+        else:
+            px = put_px
+        return _validate_vanilla_price(px, spot, strike, maturity, rate, q, is_call)
+    except Exception:
+        logger.warning(
+            "RN-MC vanilla fallback failed for %s", model_key, exc_info=True
+        )
+        return None
 
 
 def _engine_for(model_key: str, params: dict[str, Any]) -> str:
@@ -254,14 +445,45 @@ def _price_vanilla_cached(
         res = price_with_analytical(
             model_key, params, strike, maturity, spot, rate, is_call
         )
-        price = _finite_nonneg(res["price"]) if res else None
-    elif engine == METHOD_FFT:
-        price = _finite_nonneg(
-            price_with_fft(model_key, params, strike, maturity, spot, rate, is_call)
+        price = (
+            _validate_vanilla_price(res["price"], spot, strike, maturity, rate, q, is_call)
+            if res
+            else None
         )
+    elif engine == METHOD_FFT:
+        price = _fft_validated_price(
+            model_key, params, spot, rate, q, strike, maturity, is_call
+        )
+        if price is None:
+            mk = model_key.lower()
+            if mk == "merton":
+                price = _merton_exact_price(
+                    spot=spot,
+                    strike=strike,
+                    maturity=maturity,
+                    rate=rate,
+                    q=q,
+                    sigma=float(params.get("sigma", 0.20)),
+                    lam=float(params.get("lam", 0.5)),
+                    alpha_j=float(params.get("alpha_j", -0.1)),
+                    sigma_j=float(params.get("sigma_j", 0.2)),
+                    is_call=is_call,
+                )
+                return price, METHOD_MERTON_SERIES
+            mc_px = _mc_vanilla_fallback_price(
+                model_key, params, spot, rate, q, strike, maturity, is_call
+            )
+            if mc_px is not None:
+                return mc_px, METHOD_MC
     elif engine == METHOD_MC:
-        price = _finite_nonneg(
-            _garch_mc_price(model_key, params, spot, rate, q, strike, maturity, is_call)
+        price = _validate_vanilla_price(
+            _garch_mc_price(model_key, params, spot, rate, q, strike, maturity, is_call),
+            spot,
+            strike,
+            maturity,
+            rate,
+            q,
+            is_call,
         )
 
     if price is None:
@@ -319,15 +541,42 @@ def _normalised_params(model_key: str, model_params: dict[str, Any]) -> dict[str
 
 
 def pricing_method_label(
-    model_key: str, model_params: dict[str, Any] | None = None
+    model_key: str,
+    model_params: dict[str, Any] | None = None,
+    positions: list[Any] | None = None,
 ) -> str:
-    """Human label for the engine that will price this model's vanilla premiums.
+    """Human label for the engine that will price this model's premiums.
 
-    Cheap (no pricing) — for a one-line UI caption. Mirrors the pricer's own
-    decision via the shared :func:`_engine_for`, so label and engine never drift.
+    Mirrors the pricer's own decision via :func:`_engine_for`. When ``positions``
+    includes exotic legs, reflects the actual pricing method(s) used for those
+    legs instead of claiming plain vanilla pricing unconditionally.
     """
     norm = _normalised_params(model_key, model_params or {})
-    return _engine_for(model_key, norm)
+    vanilla_method = _engine_for(model_key, norm)
+    if not positions:
+        return vanilla_method
+
+    mk = model_key.lower()
+    methods: list[str] = []
+    for pos in positions:
+        inst = getattr(pos, "instrument_class", None)
+        if inst is None and isinstance(pos, dict):
+            inst = pos.get("instrument_class", "vanilla")
+        inst = inst or "vanilla"
+        if inst == "vanilla":
+            m = vanilla_method
+        elif mk == "gbm" and (
+            inst in _TERMINAL_EUROPEAN_EXOTICS
+            or inst in _GBM_CLOSED_FORM_PATH_EXOTICS
+        ):
+            m = METHOD_BS
+        elif inst in _ALL_PATH_DEPENDENT_EXOTICS:
+            m = METHOD_MC_PATH
+        else:
+            m = METHOD_MC
+        if m not in methods:
+            methods.append(m)
+    return " · ".join(methods) if methods else vanilla_method
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -369,12 +618,36 @@ def _rn_terminals(
     from backend.simulation.factory import create_simulator
 
     sim_params = _extract_model_params(model_key, params)
-    n_steps = max(int(round(maturity * 252)), 50)
+    n_steps = max(round(maturity * 252), 50)
     simulator = create_simulator(model_key, rng="rust", **sim_params)
     result = simulator.simulate_paths(
         s0=spot, mu=rate - q, t=maturity, n_paths=n_paths, n_steps=n_steps, seed=seed
     )
     return np.asarray(result.terminal_prices, dtype=float)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _rn_paths(
+    model_key: str,
+    params_json: str,
+    spot: float,
+    rate: float,
+    q: float,
+    maturity: float,
+    n_paths: int,
+    seed: int,
+) -> np.ndarray:
+    """Risk-neutral full price paths S(t) under the selected model. Cached."""
+    params = json.loads(params_json)
+    from backend.simulation.factory import create_simulator
+
+    sim_params = _extract_model_params(model_key, params)
+    n_steps = max(round(maturity * 252), 50)
+    simulator = create_simulator(model_key, rng="rust", **sim_params)
+    result = simulator.simulate_paths(
+        s0=spot, mu=rate - q, t=maturity, n_paths=n_paths, n_steps=n_steps, seed=seed
+    )
+    return np.asarray(result.price_paths, dtype=float)
 
 
 def _exotic_leg_dict(
@@ -388,16 +661,24 @@ def _exotic_leg_dict(
     extra1: float,
     cap: float = 0.0,
     params: dict[str, Any] | None = None,
+    maturity: float = 1.0,
+    rate: float = 0.0,
+    q: float = 0.0,
 ) -> dict[str, Any]:
-    """Position dict consumed by calculate_exotic_payoff_at_expiry.
+    """Position dict consumed by calculate_exotic_payoff_at_expiry / _path_payoffs.
 
-    ``extra1`` encodes the type-specific param (power exponent n, gap trigger K2;
-    also the Haug powered/capped-power exponent); chooser's choice-time is
-    irrelevant to the terminal payoff. ``cap`` is the capped-power ceiling.
-    ``params`` carries any Haug family-specific named kwargs (supershare band
-    ``lower_strike``/``upper_strike``, the barrier levels, ...); its keys are
-    merged flat so both the terminal payoff and the registry factory see them.
+    ``extra1`` encodes the type-specific param (power exponent n, gap trigger K2,
+    chooser choice time t_c; also the Haug powered/capped-power exponent).
+    ``cap`` is the capped-power ceiling. ``params`` carries any Haug
+    family-specific named kwargs (supershare band ``lower_strike``/``upper_strike``,
+    the barrier levels, ...); its keys are merged flat so both the terminal payoff
+    and the registry factory see them.
     """
+    choice_pct = (
+        float(extra1) / maturity
+        if exotic_type == "chooser" and maturity > 0 and extra1 > 0
+        else 0.5
+    )
     leg: dict[str, Any] = {
         "instrument_class": exotic_type,
         "option_type": "call" if is_call else "put",
@@ -414,6 +695,10 @@ def _exotic_leg_dict(
         "gap_trigger": (
             float(extra1) if exotic_type == "gap" and extra1 else float(strike)
         ),
+        "choice_time_pct": min(max(choice_pct, 1e-6), 1.0 - 1e-6),
+        "maturity": float(maturity),
+        "r": float(rate),
+        "q": float(q),
         "cap": float(cap),
     }
     if params:
@@ -509,7 +794,16 @@ def _backend_path_dependent_premium(
         kwargs = {
             k: v
             for k, v in leg.items()
-            if k not in ("instrument_class", "option_type", "strike")
+            if k
+            not in (
+                "instrument_class",
+                "option_type",
+                "strike",
+                "maturity",
+                "r",
+                "q",
+                "choice_time_pct",
+            )
         }
         instrument = get_exotic_instrument_fn()(
             exotic_type, strike, maturity, is_call, **kwargs
@@ -576,6 +870,9 @@ def price_exotic_consistent(
         extra1,
         cap=cap,
         params=params,
+        maturity=maturity,
+        rate=rate,
+        q=q,
     )
 
     # T -> 0: terminal payoff at the current spot (model-independent).
@@ -584,13 +881,12 @@ def price_exotic_consistent(
 
         return float(max(get_exotic_payoff_fn()(spot, leg), 0.0)), METHOD_BS
 
-    # GBM closed form is used for terminal-European exotics (where it equals the
-    # terminal-payoff expectation) AND for the Haug barriers (where the registry
-    # closed form is the exact risk-neutral expectation of the path payoff). Other
-    # path-dependent exotics fall through to the terminal-MC path even under GBM.
+    # Under GBM, every exotic family with an exact closed form (both terminal
+    # exotics AND path-dependent barrier/asian/lookback/chooser/Haug barriers)
+    # uses its analytical closed-form expectation so premiums match MTM and P&L.
     if model_key.lower() == "gbm" and (
         exotic_type in _TERMINAL_EUROPEAN_EXOTICS
-        or exotic_type in _HAUG_BARRIER_EXOTICS
+        or exotic_type in _GBM_CLOSED_FORM_PATH_EXOTICS
     ):
         price = _gbm_exotic_price(
             exotic_type,
@@ -613,10 +909,9 @@ def price_exotic_consistent(
         return price, METHOD_BS
 
     # Non-GBM path-dependent exotics: price on the FULL simulated path via the
-    # backend ExoticMonteCarloEngine so the premium is the risk-neutral mean of
-    # the same path payoff the realised P&L uses (barrier breaches, averaging,
-    # running extremes) — fixing the terminal approximation below. GARCH and the
-    # not-yet-registered families fall through to that terminal MC.
+    # backend ExoticMonteCarloEngine first, then via full-path simulation +
+    # _path_payoffs for GARCH or unregistered families (chooser, binary_barrier)
+    # so the premium ALWAYS matches the realised full-path P&L.
     if model_key.lower() != "gbm" and exotic_type in _BACKEND_MC_PATH_EXOTICS:
         full_path_px = _backend_path_dependent_premium(
             model_key,
@@ -632,6 +927,35 @@ def price_exotic_consistent(
         )
         if full_path_px is not None:
             return full_path_px, METHOD_MC_PATH
+
+    if exotic_type in _ALL_PATH_DEPENDENT_EXOTICS:
+        try:
+            from services.simulation_runner import _path_payoffs
+
+            norm = _normalised_params(model_key, model_params)
+            params_json = json.dumps(norm, sort_keys=True)
+            paths = _rn_paths(
+                model_key,
+                params_json,
+                spot,
+                rate,
+                q,
+                maturity,
+                EXOTIC_PREMIUM_MC_PATHS,
+                MC_PRICING_SEED,
+            )
+            payoffs = _path_payoffs(paths, leg, paths.shape[1] - 1)
+            disc = float(np.exp(-rate * maturity))
+            price = _finite_nonneg(disc * float(np.mean(payoffs)))
+            if price is not None:
+                return price, METHOD_MC_PATH
+        except Exception:
+            logger.warning(
+                "Full-path exotic MC premium failed for %s/%s",
+                model_key,
+                exotic_type,
+                exc_info=True,
+            )
 
     # All other cases: risk-neutral MC on the exact terminal payoff the
     # simulation pays at maturity — consistent across models and with the P&L.
@@ -712,68 +1036,177 @@ def _bumped_vol_params(
     return p
 
 
+def _merton_value_curve(params, strikes, is_calls, spot_grid, rate, q, maturity):
+    """Exact Merton (1976) series value curve over ``spot_grid``."""
+    sigma = float(params.get("sigma", 0.20))
+    lam = float(params.get("lam", 0.5))
+    alpha_j = float(params.get("alpha_j", -0.1))
+    sigma_j = float(params.get("sigma_j", 0.2))
+    curves = np.zeros((len(strikes), len(spot_grid)), dtype=float)
+    for j, strike in enumerate(strikes):
+        k_val = float(strike)
+        is_c = bool(is_calls[j])
+        for i, s in enumerate(spot_grid):
+            curves[j, i] = _merton_exact_price(
+                float(s), k_val, maturity, rate, q, sigma, lam, alpha_j, sigma_j, is_c
+            )
+    return curves
+
+
 def _fft_value_curve(
     model_key, params, strikes, is_calls, spot_grid, rate, q, maturity
 ):
-    """Strategy-leg value curves over ``spot_grid`` via FFT + degree-1 homogeneity.
+    """Strategy-leg value curves over ``spot_grid`` via C^2 CubicSpline FFT +
+    degree-1 homogeneity.
 
-    Returns an ``(n_legs, n_spot)`` array of per-leg option values (unsigned,
-    per contract), or ``None`` if the model is not FFT-priceable.
+    Using a cubic spline over the smooth Carr-Madan log-strike grid eliminates
+    piecewise-linear interpolation kinks (sawtooth Gamma artifacts). Enforces
+    strict no-arbitrage + Put-Call parity; falls back to the exact Merton series
+    (for Merton) or bounded-variance RN-MC when Carr-Madan FFT diverges.
     """
+    from scipy.interpolate import CubicSpline
+    from services.pricing_service import _create_model
+
     from backend.core.result_types import PricingCapability
-    from backend.engines.fft_engine import FFTConfig, FFTEngine
-    from backend.instruments.options import VanillaOption
-    from services.pricing_service import _create_market, _create_model
+    from backend.engines.fft_engine import eval_cf_vectorized
+    from backend.engines.fourier.carr_madan import CarrMadanFFTEngine, FFTConfig
 
     model = _create_model(model_key, params)
     if model is None or PricingCapability.FFT not in model.supported_engines:
         return None
 
-    engine = FFTEngine(config=FFTConfig(alpha=1.5, n_fft=4096, eta=0.25))
     s0 = float(np.median(spot_grid))
-    market = _create_market(s0, rate, q)
-    curves = np.zeros((len(strikes), len(spot_grid)), dtype=float)
-    for j, strike in enumerate(strikes):
-        # Homogeneity: V(S, K) = (S / S0) * V(S0, K * S0 / S).
-        eff_strikes = float(strike) * s0 / spot_grid
-        template = VanillaOption(
-            strike=float(eff_strikes[0]), maturity=maturity, is_call=bool(is_calls[j])
+    cfg = FFTConfig(alpha=1.5, n_fft=4096, eta=0.25)
+    cm = CarrMadanFFTEngine(cfg)
+    cf = lambda u: eval_cf_vectorized(model, u, s0, maturity, rate, q)
+
+    try:
+        integrand = cm._compute_integrand(cf, s0, maturity, rate, alpha=cfg.alpha)
+        damped, log_k = cm._fft_transform(integrand, math.log(s0), alpha=cfg.alpha)
+
+        # Restrict spline to the well-resolved region covering all effective strikes
+        all_eff_log_k = np.concatenate(
+            [np.log(float(k) * s0 / spot_grid) for k in strikes]
         )
-        base = np.asarray(engine.price_strikes(template, model, market, eff_strikes))
-        curves[j] = (spot_grid / s0) * base
-    return curves
+        lo_k = float(np.min(all_eff_log_k)) - 0.5
+        hi_k = float(np.max(all_eff_log_k)) + 0.5
+        mask = (log_k >= lo_k) & (log_k <= hi_k) & np.isfinite(damped)
+        if np.sum(mask) < 4:
+            raise ValueError("Insufficient finite FFT grid nodes")
+
+        # Validate FFT stability against Put-Call parity at the base spot
+        c_check = cm.price_call(cf, s0, s0, maturity, rate, q)
+        p_check = cm.price_put(cf, s0, s0, maturity, rate, q)
+        c_valid = _validate_vanilla_price(c_check, s0, s0, maturity, rate, q, True)
+        p_valid = _validate_vanilla_price(p_check, s0, s0, maturity, rate, q, False)
+        parity_rhs = s0 * math.exp(-q * maturity) - s0 * math.exp(-rate * maturity)
+        if (
+            c_valid is None
+            or p_valid is None
+            or abs((c_check - p_check) - parity_rhs) > max(0.05, 5e-3 * s0)
+        ):
+            raise ValueError("Carr-Madan FFT failed no-arbitrage/parity stability check")
+
+        spline = CubicSpline(log_k[mask], damped[mask])
+        df_q = math.exp(-q * maturity)
+        df_r = math.exp(-rate * maturity)
+        curves = np.zeros((len(strikes), len(spot_grid)), dtype=float)
+        for j, strike in enumerate(strikes):
+            k_val = float(strike)
+            eff_log_k = np.log(k_val * s0 / spot_grid)
+            calls = (spot_grid / s0) * spline(eff_log_k)
+            if not np.all(np.isfinite(calls)):
+                raise ValueError("Non-finite spline evaluation")
+            if bool(is_calls[j]):
+                val = calls
+            else:
+                # Exact Put-Call parity preserves C^2 smoothness across the spot grid
+                val = calls - spot_grid * df_q + k_val * df_r
+            # Sanity-check no-arbitrage bounds across the grid
+            upper = spot_grid * df_q if bool(is_calls[j]) else np.full_like(spot_grid, k_val * df_r)
+            if np.any(val < -1e-2 * max(s0, k_val)) or np.any(val > upper + 1e-2 * max(s0, k_val)):
+                raise ValueError("FFT spline curve violated no-arbitrage bounds")
+            curves[j] = np.maximum(val, 0.0)
+        return curves
+    except Exception:
+        logger.debug(
+            "CubicSpline FFT value curve fell back for %s", model_key, exc_info=True
+        )
+        if model_key.lower() == "merton":
+            return _merton_value_curve(
+                params, strikes, is_calls, spot_grid, rate, q, maturity
+            )
+        return _mc_value_curve(
+            model_key, params, strikes, is_calls, spot_grid, rate, q, maturity
+        )
 
 
-def _mc_value_curve(model_key, params, strikes, is_calls, spot_grid, rate, q, maturity):
+def _mc_value_curve(
+    model_key,
+    params,
+    strikes,
+    is_calls,
+    spot_grid,
+    rate,
+    q,
+    maturity,
+    *,
+    garch_noise: np.ndarray | None = None,
+):
     """Strategy-leg value curves over ``spot_grid`` via risk-neutral MC terminals.
 
-    Used for the GARCH family (no FFT). One terminal simulation at the base spot,
-    rescaled across the grid by homogeneity. Returns ``(n_legs, n_spot)`` or
-    ``None`` on failure.
+    Used for the GARCH family (no FFT) and as a bounded-variance fallback when
+    FFT diverges. Optional ``garch_noise`` injects pre-drawn innovations so
+    GARCH Theta finite differences share exact common random numbers across
+    adjacent daily horizons.
     """
     try:
         norm = _normalised_params(model_key, params)
         s0 = float(np.median(spot_grid))
-        terminals = _rn_terminals(
-            model_key,
-            json.dumps(norm, sort_keys=True),
-            s0,
-            rate,
-            q,
-            maturity,
-            GREEKS_MC_PATHS,
-            MC_PRICING_SEED,
-        )
+        mk = model_key.lower()
+        if mk in _GARCH_KEYS and garch_noise is not None:
+            sim = _build_garch_rn_sim(mk, norm)
+            rng = np.random.default_rng(MC_PRICING_SEED)
+            terminals = np.asarray(
+                sim.terminals(
+                    s0,
+                    rate - q,
+                    maturity,
+                    n_paths=GREEKS_MC_PATHS,
+                    rng=rng,
+                    antithetic=True,
+                    noise=garch_noise,
+                ),
+                dtype=float,
+            )
+        else:
+            terminals = _rn_terminals(
+                model_key,
+                json.dumps(norm, sort_keys=True),
+                s0,
+                rate,
+                q,
+                maturity,
+                GREEKS_MC_PATHS,
+                MC_PRICING_SEED,
+            )
         disc = float(np.exp(-rate * maturity))
+        df_q = float(np.exp(-q * maturity))
         curves = np.zeros((len(strikes), len(spot_grid)), dtype=float)
+        # Use bounded Put payoff + Put-Call parity for heavy-tailed jump models
+        use_put_parity = mk in ("bates", "merton")
         for i, s in enumerate(spot_grid):
             scaled = terminals * (s / s0)
             for j, strike in enumerate(strikes):
+                k_val = float(strike)
                 if is_calls[j]:
-                    payoff = np.maximum(scaled - float(strike), 0.0)
+                    if use_put_parity:
+                        put_val = disc * float(np.maximum(k_val - scaled, 0.0).mean())
+                        curves[j, i] = max(put_val + float(s) * df_q - k_val * disc, 0.0)
+                    else:
+                        curves[j, i] = disc * float(np.maximum(scaled - k_val, 0.0).mean())
                 else:
-                    payoff = np.maximum(float(strike) - scaled, 0.0)
-                curves[j, i] = disc * float(payoff.mean())
+                    curves[j, i] = disc * float(np.maximum(k_val - scaled, 0.0).mean())
         return curves
     except Exception:
         logger.warning("MC value curve failed for %s", model_key, exc_info=True)
@@ -852,7 +1285,16 @@ def _exotic_leg_value_curve(
         kwargs = {
             k: v
             for k, v in leg.items()
-            if k not in ("instrument_class", "option_type", "strike")
+            if k
+            not in (
+                "instrument_class",
+                "option_type",
+                "strike",
+                "maturity",
+                "r",
+                "q",
+                "choice_time_pct",
+            )
         }
         instrument = get_exotic_instrument_fn()(
             exotic_type, float(strike), float(maturity), is_call, **kwargs
@@ -875,7 +1317,7 @@ def _exotic_leg_value_curve(
                 n_paths=GREEKS_MC_PATHS, seed=MC_PRICING_SEED
             )
             steps_ref = maturity if step_ref_maturity is None else step_ref_maturity
-            n_steps = max(1, int(round(steps_ref * engine.steps_per_year)))
+            n_steps = max(1, round(steps_ref * engine.steps_per_year))
             curve = engine.price_curve(instrument, model, market, grid, n_steps=n_steps)
         else:
             fourier = ExoticFourierEngine()
@@ -907,6 +1349,7 @@ def strategy_value_curve(
     vol_bump: float = 0.0,
     rate_bump: float = 0.0,
     step_ref_maturity: float | None = None,
+    garch_noise: np.ndarray | None = None,
 ) -> np.ndarray | None:
     """Aggregate strategy value over a spot grid under the selected model.
 
@@ -960,7 +1403,15 @@ def strategy_value_curve(
         v_calls = is_calls[vanilla_idx]
         if mk in _GARCH_KEYS:
             vcurves = _mc_value_curve(
-                model_key, params, v_strikes, v_calls, spot_grid, r, q, maturity
+                model_key,
+                params,
+                v_strikes,
+                v_calls,
+                spot_grid,
+                r,
+                q,
+                maturity,
+                garch_noise=garch_noise,
             )
         else:
             vcurves = _fft_value_curve(

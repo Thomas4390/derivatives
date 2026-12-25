@@ -325,16 +325,11 @@ def calculate_structured_surfaces(
     pnl_data["expiry_dense_y"] = dense_expiry
 
     # ------------------------------------------------------------------
-    # 4. Breakeven from P&L curve
+    # 4. Breakeven from P&L curve (strict sign changes + exact grid nodes)
     # ------------------------------------------------------------------
-    from .pricing_adapter import BreakevenResult
+    from .pricing_adapter import BreakevenResult, find_zero_crossings
 
-    breakeven_points = []
-    for i in range(len(expiry_pnl) - 1):
-        if expiry_pnl[i] * expiry_pnl[i + 1] < 0:
-            frac = abs(expiry_pnl[i]) / (abs(expiry_pnl[i]) + abs(expiry_pnl[i + 1]))
-            bp = spot_range[i] + frac * (spot_range[i + 1] - spot_range[i])
-            breakeven_points.append(float(bp))
+    breakeven_points = find_zero_crossings(spot_range, expiry_pnl)
 
     max_profit_idx = int(np.argmax(expiry_pnl))
     max_loss_idx = int(np.argmin(expiry_pnl))
@@ -352,7 +347,9 @@ def calculate_structured_surfaces(
         "greeks_data": greeks_data,
         "breakeven_result": breakeven_result,
         "unlimited_profit": False,
-        "unlimited_loss": True,  # structured products can lose capital
+        # A long structured product's loss is bounded below by -entry_price
+        # (and for a 100% CPN, bounded by protection_level * notional - entry_price).
+        "unlimited_loss": False,
         "max_profit_display": float(np.max(expiry_pnl)),
         "max_loss_display": float(np.min(expiry_pnl)),
         "has_exotic_legs": False,
@@ -494,7 +491,8 @@ def _adjust_frequency_for_maturity(params: dict) -> dict:
     }
     orig_freq = params.get("observation_frequency", "annual")
     if freq_periods.get(orig_freq, 1.0) > params["maturity"]:
-        for freq_name in ["monthly", "quarterly", "semi_annual", "annual"]:
+        # Pick the closest coarser frequency whose period still fits maturity.
+        for freq_name in ["annual", "semi_annual", "quarterly", "monthly"]:
             if freq_periods[freq_name] <= params["maturity"]:
                 params["observation_frequency"] = freq_name
                 break
@@ -605,8 +603,11 @@ def _compute_combo(
     dt_bump = max(dt_bump, 1.0 / CALENDAR_DAYS_PER_YEAR)  # floor at 1 day
     theta_product = _prepare_theta_product(product_type, params, dt_bump)
 
-    # Compute Greeks across spot range
-    fair_values, prices, deltas, vegas, rhos, thetas = _compute_spot_greeks(
+    # Compute Greeks across spot range.
+    # Note: spot_ladder_greeks normalizes theta per calendar day using
+    # dt_bump = product.maturity - theta_product.maturity (divided by
+    # dt_bump * 365.0 inside spot_ladder_greeks); do NOT re-divide here.
+    _fair_values, prices, deltas, vegas, rhos, thetas = _compute_spot_greeks(
         engine,
         product,
         model,
@@ -622,20 +623,20 @@ def _compute_combo(
     # Gamma = numerical diff of delta
     gammas = np.gradient(deltas, spot_range)
 
-    # P&L = price - entry_price
-    pnl = prices - entry_price
-
-    # Smooth MC Greeks to reduce noise
+    # Smooth MC prices and Greeks symmetrically so pnl == price - entry_price holds
     if n_spots >= 5:
         from scipy.ndimage import gaussian_filter1d
 
         sigma_smooth = max(1.0, n_spots / 12)
+        prices = gaussian_filter1d(prices, sigma_smooth)
         deltas = gaussian_filter1d(deltas, sigma_smooth)
         gammas = gaussian_filter1d(gammas, sigma_smooth)
         vegas = gaussian_filter1d(vegas, sigma_smooth)
         thetas = gaussian_filter1d(thetas, sigma_smooth)
         rhos = gaussian_filter1d(rhos, sigma_smooth)
-        pnl = gaussian_filter1d(pnl, sigma_smooth)
+
+    # P&L = price - entry_price (derived from the smoothed price curve)
+    pnl = prices - entry_price
 
     # Build greeks_dict with all 14 names
     greeks_dict = {
@@ -706,16 +707,21 @@ def _compute_expiry_pnl(
     if product_type == "autocallable":
         coupon_rate = product_params["coupon_rate"]
         maturity = product_params["maturity"]
+        coupon_barrier = product_params.get(
+            "coupon_barrier", product_params.get("ki_barrier", 0.70)
+        )
         total_coupon = notional * coupon_rate * maturity
         payoffs = np.zeros(n_spots)
         for i, s in enumerate(spot_range):
             perf = s / s0
-            # Worst-case scenario (not autocalled, KI barrier breached):
-            # capital loss if S_T < S_0, break at S_0
+            # Conditional coupons are only earned when performance is at or
+            # above coupon_barrier; below coupon_barrier, do not add unpaid
+            # coupons to the worst-case terminal payoff.
+            earned_coupon = total_coupon if perf >= coupon_barrier else 0.0
             if perf < 1.0:
-                payoffs[i] = notional * perf + total_coupon
+                payoffs[i] = notional * perf + earned_coupon
             else:
-                payoffs[i] = notional + total_coupon
+                payoffs[i] = notional + earned_coupon
         return payoffs - entry_price
 
     # Fallback

@@ -116,6 +116,23 @@ def _resolved_options(
     return {"Put KI vendu": opt}
 
 
+def _normalize_pct(
+    ts: TermSheet,
+    bricks: dict[str, float],
+    option_bricks: dict[str, float] | None,
+    funding: float,
+) -> tuple[dict[str, float], dict[str, float], float]:
+    """Express ``bricks``, ``option_bricks`` and ``funding`` in % of ``ts.notional``."""
+    scale = 100.0 / float(ts.notional)
+    norm_bricks = {k: scale * float(v) for k, v in bricks.items()}
+    norm_opts = (
+        {k: scale * float(v) for k, v in option_bricks.items()}
+        if option_bricks
+        else _resolved_options(norm_bricks, None, ts.kind)
+    )
+    return norm_bricks, norm_opts, scale * float(funding)
+
+
 def _panel_titles(
     ts: TermSheet,
     bricks: dict[str, float],
@@ -127,7 +144,7 @@ def _panel_titles(
     coupons = bricks["Coupons"]
     cost = zero + coupons + bricks["Options"]
     estimated = cost - funding
-    margin = ts.notional - estimated
+    margin = 100.0 - estimated
 
     t1 = f"<b>1. Obligation zéro-coupon</b><br>t = 0{NNBSP}: {fr_num(zero)}{NNBSP}%"
     if ts.kind == "phoenix":
@@ -240,8 +257,10 @@ def anatomy_figure(
     student sees both the payoff addition and each brick's ``t = 0`` value.
     """
     x = 100.0 * np.asarray(levels, dtype=np.float64)
-    opt_bricks = _resolved_options(bricks, option_bricks, ts.kind)
-    titles = _panel_titles(ts, bricks, opt_bricks, funding)
+    norm_bricks, opt_bricks, norm_funding = _normalize_pct(
+        ts, bricks, option_bricks, funding
+    )
+    titles = _panel_titles(ts, norm_bricks, opt_bricks, norm_funding)
     fig = make_subplots(
         rows=1,
         cols=3,
@@ -795,12 +814,14 @@ def anatomy_table(
     funding: float,
 ) -> pd.DataFrame:
     """Tabular breakdown of every building block at ``t = 0``."""
-    opt_bricks = _resolved_options(bricks, option_bricks, ts.kind)
-    zero = bricks["Zéro-coupon"]
-    coupons = bricks["Coupons"]
-    cost = zero + coupons + bricks["Options"]
-    estimated = cost - funding
-    margin = ts.notional - estimated
+    norm_bricks, opt_bricks, norm_funding = _normalize_pct(
+        ts, bricks, option_bricks, funding
+    )
+    zero = norm_bricks["Zéro-coupon"]
+    coupons = norm_bricks["Coupons"]
+    cost = zero + coupons + norm_bricks["Options"]
+    estimated = cost - norm_funding
+    margin = 100.0 - estimated
 
     rows: list[tuple[str, str, float]] = [
         (
@@ -821,10 +842,10 @@ def anatomy_table(
     rows.extend(
         [
             ("Coût de réplication (taux sans risque)", "Sous-total sans risque", cost),
-            ("Financement émetteur", "Actualisation au taux banque", -funding),
+            ("Financement émetteur", "Actualisation au taux banque", -norm_funding),
             ("Valeur estimée", "Valeur économique à t = 0", estimated),
             ("Marge émetteur", "Distribution, couverture et profit", margin),
-            ("Prix d’émission", "Payé par l’investisseur", ts.notional),
+            ("Prix d’émission", "Payé par l’investisseur", 100.0),
         ]
     )
     return pd.DataFrame(
@@ -839,12 +860,14 @@ def anatomy_example(
     funding: float,
 ) -> str:
     """One French sentence summing the exact ``t = 0`` bricks to estimated value."""
-    opt_bricks = _resolved_options(bricks, option_bricks, ts.kind)
-    zero = bricks["Zéro-coupon"]
-    coupons = bricks["Coupons"]
-    cost = zero + coupons + bricks["Options"]
-    est = cost - funding
-    mrg = ts.notional - est
+    norm_bricks, opt_bricks, norm_funding = _normalize_pct(
+        ts, bricks, option_bricks, funding
+    )
+    zero = norm_bricks["Zéro-coupon"]
+    coupons = norm_bricks["Coupons"]
+    cost = zero + coupons + norm_bricks["Options"]
+    est = cost - norm_funding
+    mrg = 100.0 - est
     head = (
         f"À t = 0, la note vaut {fr_num(est)}{NNBSP}% "
         f"(marge {fr_num(mrg)}{NNBSP}%){NNBSP}: "
@@ -857,26 +880,26 @@ def anatomy_example(
             f"{head} + rappel anticipé {fr_signed(early)}{NNBSP}% "
             f"{fr_signed(put)}{NNBSP}% de put KI vendu "
             f"+ coupons {fr_num(coupons)}{NNBSP}% "
-            f"− financement {fr_num(funding)}{NNBSP}%."
+            f"− financement {fr_num(norm_funding)}{NNBSP}%."
         )
     if ts.kind == "reverse_convertible":
-        put = opt_bricks.get("Put KI vendu", bricks["Options"])
+        put = opt_bricks.get("Put KI vendu", norm_bricks["Options"])
         return (
             f"{head} {fr_signed(put)}{NNBSP}% de put KI vendu "
             f"+ coupons {fr_num(coupons)}{NNBSP}% "
-            f"− financement {fr_num(funding)}{NNBSP}%."
+            f"− financement {fr_num(norm_funding)}{NNBSP}%."
         )
-    c_long = opt_bricks.get("Call acheté", bricks["Options"])
+    c_long = opt_bricks.get("Call acheté", norm_bricks["Options"])
     if "Call plafond vendu" in opt_bricks:
         c_short = opt_bricks["Call plafond vendu"]
         return (
             f"{head} + call acheté {fr_num(c_long)}{NNBSP}% "
             f"{fr_signed(c_short)}{NNBSP}% de call plafond vendu "
-            f"− financement {fr_num(funding)}{NNBSP}%."
+            f"− financement {fr_num(norm_funding)}{NNBSP}%."
         )
     return (
         f"{head} + call acheté {fr_num(c_long)}{NNBSP}% "
-        f"− financement {fr_num(funding)}{NNBSP}%."
+        f"− financement {fr_num(norm_funding)}{NNBSP}%."
     )
 
 
@@ -894,15 +917,17 @@ def _balance_sides(
     ``sum(sources) == sum(uses)`` identically for every term sheet, even when
     the issuer margin is negative.
     """
-    opt_bricks = _resolved_options(bricks, option_bricks, ts.kind)
-    zero = bricks["Zéro-coupon"]
-    coupons = bricks["Coupons"]
-    cost = zero + coupons + bricks["Options"]
-    estimated = cost - funding
-    margin = ts.notional - estimated
+    norm_bricks, opt_bricks, norm_funding = _normalize_pct(
+        ts, bricks, option_bricks, funding
+    )
+    zero = norm_bricks["Zéro-coupon"]
+    coupons = norm_bricks["Coupons"]
+    cost = zero + coupons + norm_bricks["Options"]
+    estimated = cost - norm_funding
+    margin = 100.0 - estimated
 
     sources: list[tuple[str, float, str, str]] = [
-        ("Prix d’émission payé", ts.notional, viz.TOTAL_FILL, viz.WHITE),
+        ("Prix d’émission payé", 100.0, viz.TOTAL_FILL, viz.WHITE),
     ]
     uses: list[tuple[str, float, str, str]] = [
         ("Obligation zéro-coupon", zero, viz.SEQUENTIAL[10], viz.WHITE),
@@ -924,20 +949,20 @@ def _balance_sides(
     if coupons > 1e-9:
         uses.append(("Coupons", coupons, viz.DIVERGING_COOL, viz.WHITE))
 
-    if funding > 1e-9:
+    if norm_funding > 1e-9:
         sources.append(
             (
                 "Financement émetteur",
-                funding,
+                norm_funding,
                 viz.fill_color(viz.DIVERGING_WARM, 0.55),
                 viz.INK,
             )
         )
-    elif funding < -1e-9:
+    elif norm_funding < -1e-9:
         uses.append(
             (
                 "Coût de financement",
-                -funding,
+                -norm_funding,
                 viz.fill_color(viz.DIVERGING_COOL, 0.55),
                 viz.INK,
             )
@@ -1070,14 +1095,14 @@ def funding_balance_figure(
         )
 
     fig.add_hline(
-        y=ts.notional,
+        y=100.0,
         line={"color": viz.INK_MUTED, "width": 1, "dash": "dot"},
         layer="below",
     )
     fig.add_annotation(
         x=0.5,
-        y=ts.notional,
-        text=f"Prix d’émission {fr_num(ts.notional, 0)}{NNBSP}%",
+        y=100.0,
+        text=f"Prix d’émission 100{NNBSP}%",
         showarrow=False,
         xanchor="center",
         yanchor="top",
@@ -1086,7 +1111,7 @@ def funding_balance_figure(
         bgcolor=viz.SURFACE,
     )
 
-    extra_funding = total - ts.notional
+    extra_funding = total - 100.0
     title = (
         f"Budget total {fr_num(total)}{NNBSP}% (+{fr_num(extra_funding)}{NNBSP}% financés)"
         if extra_funding > 0.05
@@ -1137,25 +1162,29 @@ def funding_balance_example(
     funding: float,
 ) -> str:
     """One French sentence reading what funds the note beyond the 100 % issue price."""
+    norm_bricks, _, norm_funding = _normalize_pct(ts, bricks, option_bricks, funding)
     sources, uses = _balance_sides(ts, bricks, option_bricks, funding)
     total = sum(v for _, v, _, _ in sources)
-    extra = total - ts.notional
-    margin = ts.notional - (
-        bricks["Zéro-coupon"] + bricks["Coupons"] + bricks["Options"] - funding
+    extra = total - 100.0
+    margin = 100.0 - (
+        norm_bricks["Zéro-coupon"]
+        + norm_bricks["Coupons"]
+        + norm_bricks["Options"]
+        - norm_funding
     )
     if ts.kind == "capital_protected":
         bought = next((v for lab, v, _, _ in uses if lab.startswith("Call")), 0.0)
         return (
-            f"Au-delà des {fr_num(ts.notional, 0)}{NNBSP}% payés, les sources "
+            f"Au-delà des 100{NNBSP}% payés, les sources "
             f"complémentaires ajoutent {fr_num(extra)}{NNBSP}% pour financer le "
-            f"zéro-coupon ({fr_num(bricks['Zéro-coupon'])}{NNBSP}%), le call "
+            f"zéro-coupon ({fr_num(norm_bricks['Zéro-coupon'])}{NNBSP}%), le call "
             f"acheté ({fr_num(bought)}{NNBSP}%) et la marge "
             f"({fr_num(margin)}{NNBSP}%)."
         )
     return (
-        f"Au-delà des {fr_num(ts.notional, 0)}{NNBSP}% payés, la vente du put "
+        f"Au-delà des 100{NNBSP}% payés, la vente du put "
         f"et le financement apportent {fr_num(extra)}{NNBSP}% de ressources "
         f"pour financer l’obligation, les coupons "
-        f"({fr_num(bricks['Coupons'])}{NNBSP}%) et la marge "
+        f"({fr_num(norm_bricks['Coupons'])}{NNBSP}%) et la marge "
         f"({fr_num(margin)}{NNBSP}%)."
     )

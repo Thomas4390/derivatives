@@ -49,10 +49,12 @@ def render_hedge_overview(ts: TermSheet) -> None:
     if ts.kind == "capital_protected":
         if ts.cap is not None:
             note_risk = (
-                "Sur un billet à capital protégé plafonné, l’investisseur détient une "
-                "exposition haussière plafonnée. Le desk est donc vendeur de cette "
-                "optionnalité et achète des vanilles pour reproduire la hausse "
-                "encadrée."
+                "Sur un billet à capital protégé plafonné, l’investisseur détient "
+                "un call spread (achat du call de départ et vente du call plafond). "
+                "Le desk porte le miroir exact de ce spread\u202f: il achète et vend "
+                "des vanilles pour répliquer ces deux jambes. Selon la pente du smile "
+                "et la proximité du plafond, le call plafond peut dominer le vega et "
+                "rendre la note courte en vega (donc le desk net long en vega)."
             )
         else:
             note_risk = (
@@ -107,9 +109,7 @@ def render_hedge_overview(ts: TermSheet) -> None:
     )
 
 
-def render_stepwise_guide(
-    model: str, mode: str, *, view: str | None = None
-) -> None:
+def render_stepwise_guide(model: str, mode: str, *, view: str | None = None) -> None:
     """Pedagogical card below Chart 1 (stepwise vega & residual evolution)."""
     if model == "GBM":
         axis_text = (
@@ -170,11 +170,11 @@ def render_stepwise_guide(
         read_col = (
             "Interpréter la courbe du résiduel",
             (
-                "À gauche, une barre sarcelle montre l’empreinte vega de la "
-                "position qui vient d’entrer, tandis que les barres violettes "
-                "mesurent le résiduel restant. À droite, la courbe part de 100"
-                f"{NNBSP}% (note seule) et tend vers 0{NNBSP}% quand la couverture "
-                "épouse la note."
+                "À gauche, une barre sarcelle montre l’empreinte vega réelle du "
+                "desk sur la position ajoutée (même signe que la carte à gauche), "
+                "tandis que les barres violettes mesurent le résiduel restant. À "
+                f"droite, la courbe part de 100{NNBSP}% (note seule) et tend vers "
+                f"0{NNBSP}% quand la couverture neutralise la note."
             ),
         )
 
@@ -249,8 +249,9 @@ def render_profile_guide(
             "Les 4 barres du haut mettent Delta (+5"
             f"{NNBSP}% S), Gamma (±10{NNBSP}% S), Vega (+5 pts σ) et Theta "
             "(1 mois) sur la même échelle en\u202f% du nominal (Note + "
-            "Couverture = Net). Le sous-jacent annule la barre Delta en S₀, "
-            "révélant le gamma résiduel et le portage mensuel (Theta)."
+            "Couverture = Net). Le sous-jacent annule la barre Delta en S₀ "
+            "(à paramètres figés), révélant le gamma résiduel et le portage "
+            "mensuel (Theta)."
         )
     else:
         balance_note = (

@@ -67,7 +67,6 @@ from backend.hedging import (
     instrument_steps,
     kernel_model,
     ngarch_vanilla_prices,
-    quoted_iv_or,
     vanilla_values,
 )
 
@@ -206,7 +205,13 @@ def _normals(seed: int, width: int) -> np.ndarray:
 
 
 def _jump_path(
-    name: str, params: np.ndarray, s0: float, mu: float, dt: float, n: int, z: np.ndarray
+    name: str,
+    params: np.ndarray,
+    s0: float,
+    mu: float,
+    dt: float,
+    n: int,
+    z: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Merton and Bates: the diffusion step (GBM or Heston) at the compensated
     drift, then the step's jumps, count by Poisson inversion, then size."""
@@ -245,7 +250,13 @@ def _jump_path(
 
 
 def _garch_path(
-    name: str, params: np.ndarray, s0: float, mu: float, dt: float, n: int, z: np.ndarray
+    name: str,
+    params: np.ndarray,
+    s0: float,
+    mu: float,
+    dt: float,
+    n: int,
+    z: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Heston-Nandi and NGARCH-Q, one normal a trading day. The variance state
     is the kernels' ``var_stop``: ``252 h``, ``h`` that of the next return."""
@@ -361,7 +372,9 @@ def _events(spec: NoteSpec, spot: np.ndarray, r: float, T: float) -> PathOutcome
                     breached, ki_step = True, j
                 if spec.kind_id == NOTE_KIND_CAPITAL_PROTECTED:
                     up = min(max(s / fixing - 1.0, 0.0), spec.cap - 1.0)
-                    flows[j] += spec.notional * (spec.protection + spec.participation * up)
+                    flows[j] += spec.notional * (
+                        spec.protection + spec.participation * up
+                    )
                 elif breached:
                     flows[j] += spec.notional * min(s / fixing, 1.0)
                 else:
@@ -371,7 +384,14 @@ def _events(spec: NoteSpec, spot: np.ndarray, r: float, T: float) -> PathOutcome
         (not spec.ki_at_maturity) and spot[0] <= ki_level and spec.ki_every_step
     )
     return PathOutcome(
-        spot, np.zeros(0), flows, tuple(events), ki_step, stop, called, ki_state,
+        spot,
+        np.zeros(0),
+        flows,
+        tuple(events),
+        ki_step,
+        stop,
+        called,
+        ki_state,
         missed_state,
     )
 
@@ -492,9 +512,9 @@ def _ngarch_values(
         for inst, t in zip(instruments, tau)
     ]
     prices = ngarch_vanilla_prices(book, market, start, s0)
-    values: np.ndarray = prices.reshape(spots.size, len(instruments)) * (spots / s0)[
-        :, None
-    ]
+    values: np.ndarray = (
+        prices.reshape(spots.size, len(instruments)) * (spots / s0)[:, None]
+    )
     return values
 
 
@@ -602,17 +622,27 @@ def _hedge_values(
             groups.setdefault((t, inst.is_call), []).append(k)
         elif isinstance(model, _STATE_MODELS):
             out[:, k] = vanilla_values(
-                model, spots, np.full(spots.size, var), t, inst.strike, inst.is_call,
-                market.rate, market.dividend_yield,
+                model,
+                spots,
+                np.full(spots.size, var),
+                t,
+                inst.strike,
+                inst.is_call,
+                market.rate,
+                market.dividend_yield,
             ).price
         elif isinstance(model, NGARCHRiskNeutralModel):
             garch.append(k)
         else:
-            fallback_vol = max(math.sqrt(max(var, 0.0)), VOL_FLOOR)
-            vol = quoted_iv_or(inst, market, fallback_vol)
+            vol = max(math.sqrt(max(var, 0.0)), VOL_FLOOR)
             for i, s in enumerate(spots):
                 out[i, k] = bs_price(
-                    float(s), inst.strike, t, market.rate, vol, inst.is_call,
+                    float(s),
+                    inst.strike,
+                    t,
+                    market.rate,
+                    vol,
+                    inst.is_call,
                     market.dividend_yield,
                 )
     if garch and isinstance(model, NGARCHRiskNeutralModel):
@@ -632,8 +662,17 @@ def _hedge_values(
         fn = cos_price_call if is_call else cos_price_put
         prices = np.asarray(
             fn(
-                jnp.asarray(padded), t, s0, market.rate, market.dividend_yield, v0,
-                model.kappa, model.theta, model.alpha, model.rho, SYNTH_COS_N,
+                jnp.asarray(padded),
+                t,
+                s0,
+                market.rate,
+                market.dividend_yield,
+                v0,
+                model.kappa,
+                model.theta,
+                model.alpha,
+                model.rho,
+                SYNTH_COS_N,
             )
         )[: scaled.size]
         out[:, ks] = prices.reshape(spots.size, len(ks)) * (spots / s0)[:, None]
@@ -644,7 +683,9 @@ def _hedge_values(
 
 
 def _frames(n: int, T: float, spec: NoteSpec, stop: int) -> np.ndarray:
-    step = max(round(n / (REPLAY_FRAMES_PER_YEAR * T)), math.ceil(n / REPLAY_MAX_FRAMES))
+    step = max(
+        round(n / (REPLAY_FRAMES_PER_YEAR * T)), math.ceil(n / REPLAY_MAX_FRAMES)
+    )
     grid = set(range(0, n + 1, max(step, 1))) | {n, stop}
     grid |= {int(s) for s in spec.obs_steps}
     return np.array(sorted(grid), dtype=np.int64)
@@ -815,6 +856,13 @@ def replay(
             )
             value[i] = ex + out.flows[j]
             delta[i] = 0.0
+        elif j == 0:
+            # Anchor t = 0 cleanly on the book's initial premium so pnl_unhedged[0] == 0.
+            ex = float(premium) - float(out.flows[0])
+            value[i] = float(premium)
+            if live and h_idx > 0.0 and h_mkt > 0.0:
+                bumps = note_ex_many(0, [s_idx + h_idx, s_idx - h_idx])
+                delta[i] = (float(bumps[0]) - float(bumps[1])) / (2.0 * h_mkt)
         else:
             note_vals = note_ex_many(
                 j,
@@ -847,8 +895,10 @@ def replay(
         if i > 0:
             jp = int(frames[i - 1])
             if jp < stop:
-                gain += u_dyn[i - 1] * math.exp(-r * jp * dt) * (
-                    math.exp(-(r - q) * (j - jp) * dt) * s_mkt - float(spot_mkt[jp])
+                gain += (
+                    u_dyn[i - 1]
+                    * math.exp(-r * jp * dt)
+                    * (math.exp(-(r - q) * (j - jp) * dt) * s_mkt - float(spot_mkt[jp]))
                 )
         if unwind is None:
             book = df * van[i] + expired

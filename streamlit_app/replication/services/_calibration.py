@@ -56,6 +56,7 @@ from backend.rust_accel import f64 as _f64
 from backend.rust_accel import kernels as _rust_kernels
 from backend.utils.constants.replication import (
     CALIB_N_RESTARTS,
+    GARCH_KERNEL_STEPS_PER_YEAR,
     HESTON_CALIB_COS_N,
     HESTON_CALIB_FELLER_WEIGHT,
     NGARCH_CALIB_MAX_NFEV,
@@ -163,7 +164,9 @@ def option_market_data(market: SyntheticMarket) -> OptionMarketData:
             maturity=float(t),
             is_call=bool(c),
             market_price=float(
-                bs_price(market.spot, k, t, market.rate, v, bool(c), market.dividend_yield)
+                bs_price(
+                    market.spot, k, t, market.rate, v, bool(c), market.dividend_yield
+                )
             ),
             implied_vol=float(v),
         )
@@ -206,14 +209,26 @@ def fit_bates(market: SyntheticMarket) -> BatesModel:
 
 def fit_heston_nandi(market: SyntheticMarket) -> HestonNandiGARCHModel:
     """Heston-Nandi fitted on every quote of ``market``."""
+    atm_short = market.atm_vol(float(market.maturities[0]))
+    h0_lo = (0.95 * atm_short) ** 2 / GARCH_KERNEL_STEPS_PER_YEAR
+    h0_hi = (1.35 * atm_short) ** 2 / GARCH_KERNEL_STEPS_PER_YEAR
     cal = HestonNandiGARCHCalibrator(
-        n_restarts=CALIB_N_RESTARTS, compute_uncertainty=False
+        n_restarts=CALIB_N_RESTARTS,
+        compute_uncertainty=False,
+        param_bounds={
+            "beta": (0.82, 0.999),
+            "gamma": (0.0, 220.0),
+            "h0": (h0_lo, h0_hi),
+        },
     )
     return _fit(cal, market, "Heston-Nandi")
 
 
 def fit_ngarch_q(market: SyntheticMarket) -> NGARCHRiskNeutralModel:
     """Duan NGARCH-Q fitted on every quote of ``market`` (Monte-Carlo surface)."""
+    atm_short = market.atm_vol(float(market.maturities[0]))
+    h0_lo = (0.85 * atm_short) ** 2 / GARCH_KERNEL_STEPS_PER_YEAR
+    h0_hi = (1.25 * atm_short) ** 2 / GARCH_KERNEL_STEPS_PER_YEAR
     cal = GARCHRiskNeutralCalibrator(
         garch_type="ngarch",
         n_restarts=CALIB_N_RESTARTS,
@@ -221,15 +236,22 @@ def fit_ngarch_q(market: SyntheticMarket) -> NGARCHRiskNeutralModel:
         n_paths=NGARCH_CALIB_N_PATHS,
         mc_seed=NGARCH_CALIB_MC_SEED,
         polish_nfev=NGARCH_CALIB_POLISH_NFEV,
+        param_bounds={"h0": (h0_lo, h0_hi)},
     )
     return _fit(cal, market, "NGARCH-Q")
 
 
 # Kernel name -> (fitter, model class, shipped parameters of the default market).
-_FITTERS: dict[str, tuple[Callable[[SyntheticMarket], Model], type, tuple[float, ...]]] = {
+_FITTERS: dict[
+    str, tuple[Callable[[SyntheticMarket], Model], type, tuple[float, ...]]
+] = {
     "merton": (fit_merton, MertonModel, SYNTH_MERTON_CALIBRATED),
     "bates": (fit_bates, BatesModel, SYNTH_BATES_CALIBRATED),
-    "heston_nandi": (fit_heston_nandi, HestonNandiGARCHModel, SYNTH_HESTON_NANDI_CALIBRATED),
+    "heston_nandi": (
+        fit_heston_nandi,
+        HestonNandiGARCHModel,
+        SYNTH_HESTON_NANDI_CALIBRATED,
+    ),
     "ngarch_q": (fit_ngarch_q, NGARCHRiskNeutralModel, SYNTH_NGARCH_Q_CALIBRATED),
 }
 CALIBRATED_KEYS: tuple[str, ...] = tuple(_FITTERS)
@@ -355,14 +377,16 @@ def fit_rmse_iv(model: Model, market: SyntheticMarket) -> float:
     """Root mean square gap, in vol, between the IVs of ``model`` and of ``market``.
 
     Quotes whose model price admits no implied vol are left out, with a logged
-    warning (3 of the 180 quotes of the default market under NGARCH-Q: the
-    calls struck at 130 % and 140 % at 3 months and at 140 % at 6 months, which
-    its Monte-Carlo prices below the inversion floor).
+    warning (all 180 quotes invert cleanly for the closed-form and COS models
+    including Heston-Nandi, while 3 deep OTM short-maturity calls under
+    NGARCH-Q fall below the Monte-Carlo inversion floor).
     """
     gap = model_ivs(model, market) - market.ivs.ravel()
     n_nan = int(np.isnan(gap).sum())
     if n_nan:
-        logger.warning("%s: %d quote(s) without a model IV left out of the RMSE", model, n_nan)
+        logger.warning(
+            "%s: %d quote(s) without a model IV left out of the RMSE", model, n_nan
+        )
     return float(np.sqrt(np.nanmean(gap * gap)))
 
 

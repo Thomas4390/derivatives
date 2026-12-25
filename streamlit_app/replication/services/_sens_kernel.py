@@ -188,6 +188,12 @@ JACOBIAN_MODELS: tuple[str, ...] = ("Merton", "Bates", "Heston-Nandi")
 KERNEL_MODE_IV_RMS = 0.005
 # Note: central bump of the rate (absolute, both drift and discounting).
 KERNEL_RATE_BUMP = 1e-3
+# Note: wider relative spot bump for Gamma FD (reduces MC variance by 9x over
+# the 1 % Delta bump while staying well inside the smooth interior).
+KERNEL_GAMMA_BUMP_REL = 0.03
+# Note: multi-day horizon for Theta FD (trading days), strictly before the
+# first observation/call date so no discrete coupon/autocall jump is crossed.
+KERNEL_THETA_STEPS = 10
 # NGARCH-Q: central bump of the parallel vol shock (1 vol point).
 KERNEL_VOL_BUMP = 0.01
 # Jacobian: central bumps on closed-form prices (relative to theta and S,
@@ -491,24 +497,29 @@ class _AtmCall:
     is_call: bool = True
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=32)
 def _ngarch_parallel_iv_shift(
     market: SyntheticMarket,
     model: NGARCHRiskNeutralModel,
     h: float,
+    maturity: float | None = None,
+    ref_maturity: float | None = None,
 ) -> float:
-    """Mean ATM implied-vol shift produced by ``vol_shifted(model, +-h)``.
+    """ATM implied-vol shift produced by ``vol_shifted(model, +-h)``.
 
-    Evaluated once across ``market.maturities`` and shared by both
-    ``kernel_greeks`` and ``instrument_parallel_vega`` so that:
-    1. reported NGARCH-Q parallel Vegas are scaled per 1.00 of implied vol, and
-    2. the ratio ``note_vega / inst_vega`` stays exact for ``vol_shifted``
-       hedging without distorting instrument maturity selection.
+    When ``maturity`` is given, evaluates the ATM implied-vol shift directly at
+    that maturity (matching the note or vanilla horizon) instead of averaging
+    across all market maturities. Falls back to the mean across
+    ``market.maturities`` only when ``maturity`` is omitted or invalid.
     """
     fallback = 2.0 * float(h)
-    m_up = cast(NGARCHRiskNeutralModel, vol_shifted(model, h))
-    m_dn = cast(NGARCHRiskNeutralModel, vol_shifted(model, -h))
-    mats = [float(t) for t in market.maturities if float(t) > 0.0]
+    shift_kw = {} if ref_maturity is None else {"ref_maturity": float(ref_maturity)}
+    m_up = cast(NGARCHRiskNeutralModel, vol_shifted(model, h, **shift_kw))
+    m_dn = cast(NGARCHRiskNeutralModel, vol_shifted(model, -h, **shift_kw))
+    if maturity is not None and float(maturity) > 0.0:
+        mats = [float(maturity)]
+    else:
+        mats = [float(t) for t in market.maturities if float(t) > 0.0]
     if not mats:
         return fallback
     atm_probes = [_AtmCall(float(market.spot), t, True) for t in mats]
@@ -680,9 +691,9 @@ def instrument_parallel_vega(
     """NGARCH-Q vanillas along ``vol_shifted``, shape ``(n_instruments, 1)``.
 
     Monte-Carlo prices on fixed normals (``_repricing.ngarch_vanilla_prices``),
-    central difference of ``KERNEL_VOL_BUMP``, normalised by the same mean ATM
-    implied-vol shift as ``kernel_greeks`` so hedge-book and note parallel
-    Vegas share one exact 1-vol-point scale.
+    central difference of ``KERNEL_VOL_BUMP``, normalised per maturity by the
+    ATM implied-vol shift at each instrument's horizon so every vanilla shares
+    the exact 1-vol-point scale.
     """
     insts = list(instruments)
     if not insts:
@@ -694,8 +705,14 @@ def instrument_parallel_vega(
     m_dn = cast(NGARCHRiskNeutralModel, vol_shifted(model, -h))
     up = ngarch_vanilla_prices(insts, market, m_up, market.spot)
     dn = ngarch_vanilla_prices(insts, market, m_dn, market.spot)
-    d_iv = _ngarch_parallel_iv_shift(market, model, h)
-    out: np.ndarray = ((up - dn) / d_iv)[:, None]
+    d_ivs = np.array(
+        [
+            _ngarch_parallel_iv_shift(market, model, h, maturity=float(i.maturity))
+            for i in insts
+        ],
+        dtype=np.float64,
+    )
+    out: np.ndarray = ((up - dn) / d_ivs)[:, None]
     return out
 
 
@@ -732,9 +749,9 @@ class _NoteRun:
         *,
         spot: float | None = None,
         rate: float | None = None,
-        shorter: bool = False,
+        shorter_steps: int = 0,
     ) -> np.ndarray:
-        """Block means of the note value, ``(SENS_SE_BLOCKS,)``, same normals."""
+        """Antithetic block means of the note value, ``(SENS_SE_BLOCKS,)``, CRN."""
         m = self.market
         r = m.rate if rate is None else rate
         spec = (
@@ -743,15 +760,16 @@ class _NoteRun:
             else note_spec_from_product(self.product, self.n_steps, r)
         )
         T, n = self.T, self.n_steps
-        if shorter:
+        if shorter_steps > 0:
+            k = int(shorter_steps)
             dt = T / n
             spec = dataclasses.replace(
                 spec,
-                obs_steps=spec.obs_steps - 1,
-                obs_df=spec.obs_df * math.exp(r * dt),
-                first_call_step=max(0, spec.first_call_step - 1),
+                obs_steps=spec.obs_steps - k,
+                obs_df=spec.obs_df * math.exp(r * k * dt),
+                first_call_step=max(0, spec.first_call_step - k),
             )
-            T, n = T - dt, n - 1
+            T, n = T - k * dt, n - k
         pv = price_note(
             spec,
             params,
@@ -762,9 +780,20 @@ class _NoteRun:
             n,
             self.n_paths,
             self.seed,
+            antithetic=True,
             fixing=m.spot,
         ).pv
+        # Antithetic pairs sit adjacent at (2*i, 2*i + 1) and n_paths is a
+        # multiple of 2 * SENS_SE_BLOCKS, so each block holds complete pairs.
         return pv.reshape(SENS_SE_BLOCKS, -1).mean(axis=1)
+
+
+def _theta_horizon_steps(spec: NoteSpec, n_steps: int) -> int:
+    """Multi-day Theta FD step count, strictly before any observation/call jump."""
+    max_k = int(spec.obs_steps[0]) - 1 if spec.obs_steps.size else n_steps - 1
+    if spec.first_call_step > 0:
+        max_k = min(max_k, int(spec.first_call_step) - 1)
+    return max(1, min(KERNEL_THETA_STEPS, max_k, max(1, n_steps // 12)))
 
 
 def kernel_greeks(
@@ -780,12 +809,14 @@ def kernel_greeks(
     T = float(ts.maturity)
     n = max(1, round(PRICING_STEPS_PER_YEAR * T))
     product = ts.build_note()
-    usable = n_paths - n_paths % SENS_SE_BLOCKS
-    if usable < 2 * SENS_SE_BLOCKS:
-        raise ValueError(f"n_paths must be >= {2 * SENS_SE_BLOCKS}, got {n_paths}")
+    block_unit = 2 * SENS_SE_BLOCKS
+    usable = n_paths - n_paths % block_unit
+    if usable < block_unit:
+        raise ValueError(f"n_paths must be >= {block_unit}, got {n_paths}")
+    spec = note_spec_from_product(product, n, market.rate)
     run = _NoteRun(
         product,
-        note_spec_from_product(product, n, market.rate),
+        spec,
         market,
         T,
         n,
@@ -800,24 +831,35 @@ def kernel_greeks(
     up = run.blocks((name, theta), spot=s + h_s)
     dn = run.blocks((name, theta), spot=s - h_s)
     g_spot = (up - dn) / (2.0 * h_s)
-    gamma = (up - 2.0 * base + dn) / (h_s * h_s)
+
+    h_g = KERNEL_GAMMA_BUMP_REL * s
+    if spec.ki_every_step and ts.kind != "capital_protected" and ts.ki_barrier < 1.0:
+        margin = 0.5 * (1.0 - float(ts.ki_barrier)) * s
+        if margin > 0.0:
+            h_g = min(h_g, max(margin, h_s))
+    if abs(h_g - h_s) <= 1e-12 * s:
+        up_g, dn_g = up, dn
+    else:
+        up_g = run.blocks((name, theta), spot=s + h_g)
+        dn_g = run.blocks((name, theta), spot=s - h_g)
+    gamma = (up_g - 2.0 * base + dn_g) / (h_g * h_g)
+
     h_r = KERNEL_RATE_BUMP
     g_rate = (
         run.blocks((name, theta), rate=r + h_r)
         - run.blocks((name, theta), rate=r - h_r)
     ) / (2.0 * h_r)
-    dt = T / n
-    theta_t = (run.blocks((name, theta), shorter=True) - base) / dt
+    k_theta = _theta_horizon_steps(spec, n)
+    dt_theta = k_theta * (T / n)
+    theta_t = (run.blocks((name, theta), shorter_steps=k_theta) - base) / dt_theta
 
     if model_name not in JACOBIAN_MODELS:
         hv = KERNEL_VOL_BUMP
         assert isinstance(model, NGARCHRiskNeutralModel)
-        m_up = cast(NGARCHRiskNeutralModel, vol_shifted(model, hv))
-        m_dn = cast(NGARCHRiskNeutralModel, vol_shifted(model, -hv))
-        d_iv = _ngarch_parallel_iv_shift(market, model, hv)
-        vega = (
-            run.blocks(kernel_model(m_up)) - run.blocks(kernel_model(m_dn))
-        ) / d_iv
+        m_up = cast(NGARCHRiskNeutralModel, vol_shifted(model, hv, ref_maturity=T))
+        m_dn = cast(NGARCHRiskNeutralModel, vol_shifted(model, -hv, ref_maturity=T))
+        d_iv = _ngarch_parallel_iv_shift(market, model, hv, maturity=T, ref_maturity=T)
+        vega = (run.blocks(kernel_model(m_up)) - run.blocks(kernel_model(m_dn))) / d_iv
         blocks = {
             "delta": g_spot,
             "gamma": gamma,
@@ -841,8 +883,12 @@ def kernel_greeks(
     slope = np.empty((SENS_SE_BLOCKS, jac.directions.shape[0]))
     for j, direction in enumerate(jac.directions):
         step_j = _safe_mode_step(name, jac.theta_star, direction, eps)
-        th_up = _clamp_zero_boundary(name, jac.theta_star, jac.theta_star + step_j * direction)
-        th_dn = _clamp_zero_boundary(name, jac.theta_star, jac.theta_star - step_j * direction)
+        th_up = _clamp_zero_boundary(
+            name, jac.theta_star, jac.theta_star + step_j * direction
+        )
+        th_dn = _clamp_zero_boundary(
+            name, jac.theta_star, jac.theta_star - step_j * direction
+        )
         up = run.blocks((name, th_up))
         dn = run.blocks((name, th_dn))
         slope[:, j] = (up - dn) / (2.0 * step_j)

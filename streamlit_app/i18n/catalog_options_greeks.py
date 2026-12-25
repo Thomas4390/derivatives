@@ -389,15 +389,15 @@ _EXACT: dict[str, str] = {
         "l’extremum de la trajectoire. Payoff du call : S_T - min(S). Payoff du put : max(S) - S_T. "
         "Elles expirent toujours ITM et coûtent plus cher que les lookbacks à strike fixe."
     ),
-    "**Chooser options** (Rubinstein 1991) let the holder choose at a predetermined time t_c whether the option becomes a call or put. The price is always >= max(call, put). **Decomposition:** V = BS_call(S,K,T) + BS_put(S, K*exp(-(r-q)*(T-t_c)), t_c).": (
+    "**Chooser options** (Rubinstein 1991) let the holder choose at a predetermined time t_c whether the option becomes a call or put. The price is always >= max(call, put). **Decomposition:** V = BS_call(S,K,T) + exp(-q*(T-t_c)) * BS_put(S, K*exp(-(r-q)*(T-t_c)), t_c).": (
         "Les **options Chooser** (Rubinstein 1991) permettent au détenteur de choisir à une date prédéterminée t_c "
         "si l’option devient un call ou un put. Le prix est toujours >= max(call, put). "
-        "**Décomposition :** V = BS_call(S,K,T) + BS_put(S, K*exp(-(r-q)*(T-t_c)), t_c)."
+        "**Décomposition :** V = BS_call(S,K,T) + exp(-q*(T-t_c)) * BS_put(S, K*exp(-(r-q)*(T-t_c)), t_c)."
     ),
-    "**Asset-or-Nothing options** pay the asset price S if the option expires ITM, and zero otherwise. Call: S*exp(-qT)*N(d1). Put: S*exp(-qT)*N(-d1). **Key identity:** Asset-or-Nothing Call + Digital Call*K = Vanilla Call + K*exp(-rT).": (
+    "**Asset-or-Nothing options** pay the asset price S if the option expires ITM, and zero otherwise. Call: S*exp(-qT)*N(d1). Put: S*exp(-qT)*N(-d1). **Key identity:** Asset-or-Nothing Call - K * Digital Call = Vanilla Call (unit payout Digital).": (
         "Les **options Asset-or-Nothing** paient le prix de l’actif S si l’option expire ITM, et zéro sinon. "
         "Call : S*exp(-qT)*N(d1). Put : S*exp(-qT)*N(-d1). "
-        "**Identité clé :** Asset-or-Nothing Call + Digital Call*K = Call vanille + K*exp(-rT)."
+        "**Identité clé :** Asset-or-Nothing Call - K * Digital Call = Call vanille (Digital à versement unitaire)."
     ),
     "**Power options** have payoff based on S^n instead of S. Call: max(S_T^n - K, 0). The adjusted volatility is n*sigma and the drift includes an extra n*(n-1)*sigma^2/2 term. For n=1, the power option reduces to a vanilla option.": (
         "Les **options Power** reposent sur un payoff en S^n au lieu de S. Call : max(S_T^n - K, 0). "
@@ -477,6 +477,7 @@ _EXACT: dict[str, str] = {
     "LONG STOCK": "ACTION LONG",
     "SHORT STOCK": "ACTION SHORT",
     "per contract": "par contrat",
+    "per share": "par action",
     "Debit:": "Débit :",
     "Credit:": "Crédit :",
     "Cost:": "Coût :",
@@ -648,6 +649,9 @@ _EXACT: dict[str, str] = {
     "maximum gain": "gain maximal",
     "Maximum Loss": "Perte maximale",
     "maximum risk": "risque maximal",
+    "Guaranteed Min Profit": "Profit min. garanti",
+    "minimum gain (no loss)": "gain minimal (sans perte)",
+    "no downside risk": "aucun risque de perte",
     "Breakeven Prices": "Prix de breakeven",
     "at expiration": "à maturité",
     "No Positions": "Aucune position",
@@ -678,6 +682,9 @@ _EXACT: dict[str, str] = {
     # -----------------------------------------------------------------------
     "No positions — add a leg in the sidebar to see the payoff diagram.": (
         "Aucune position — ajoutez une jambe dans la barre latérale pour afficher le diagramme de payoff."
+    ),
+    "No positions — add a leg in the sidebar to see the Greeks.": (
+        "Aucune position — ajoutez une jambe dans la barre latérale pour afficher les Greeks."
     ),
     "No positions — add a leg in the sidebar to see the 3D surface.": (
         "Aucune position — ajoutez une jambe dans la barre latérale pour afficher la surface 3D."
@@ -721,8 +728,12 @@ _EXACT: dict[str, str] = {
     "Strike Price:": "Strike :",
     "Strike Price: ": "Strike : ",
     "DTE (days)": "DTE (jours)",
+    "DTE (days):": "DTE (jours) :",
+    "IV (%):": "IV (%) :",
     "Strike (% of Spot)": "Strike (% du spot)",
+    "Strike (% of Spot):": "Strike (% du spot) :",
     "Option Price (V)": "Prix de l’option (V)",
+    "Option Price (V):": "Prix de l’option (V) :",
     "Option Price": "Prix de l’option",
     "Option Price ($)": "Prix de l’option ($)",
     "Exotic vs Vanilla Price": "Prix exotique vs vanille",
@@ -758,12 +769,15 @@ _EXACT: dict[str, str] = {
     "Color Scheme": "Palette de couleurs",
     "Choose the color palette for the surface": "Choisir la palette de couleurs de la surface",
     "Current Parameters": "Paramètres actuels",
+    "Greek:": "Greek :",
     "Varying:": "Variable :",
+    "Options:": "Options :",
     "Stock:": "Action :",
     "Yes": "Oui",
     "No": "Non",
     "3D Navigation": "Navigation 3D",
     "Rotate:": "Rotation :",
+    "Zoom:": "Zoom :",
     "Left click + drag": "Clic gauche + glisser",
     "Scroll wheel": "Molette de la souris",
     "Pan:": "Déplacement :",
@@ -930,7 +944,7 @@ _EXACT: dict[str, str] = {
         "| Deep OTM | tend vers 0,0 | tend vers 0,0 | Exposition minimale |"
     ),
     "Delta Trading Insights": "Points clés de trading — Delta",
-    "**Delta Hedging:** - To delta-hedge a long call, short Delta shares of stock - To delta-hedge a long put, buy |Delta| shares of stock - Hedge must be rebalanced as delta changes (gamma risk) **Delta as Probability:** - N(d2) is the exact risk-neutral probability of ITM expiry - Delta approximately equals N(d1) is slightly higher due to stock drift adjustment - The difference becomes significant for longer-dated options **Position Delta:** - Long calls have positive delta (bullish) - Long puts have negative delta (bearish) - Portfolio delta = sum of individual position deltas x quantity **Dollar Delta:** - Dollar Delta = Delta x S x Position Size - Represents the dollar P&L for a $1 move in the underlying": (
+    "**Delta Hedging:** - To delta-hedge a long call, short Delta shares of stock - To delta-hedge a long put, buy |Delta| shares of stock - Hedge must be rebalanced as delta changes (gamma risk) **Delta as Probability:** - N(d2) is the exact risk-neutral probability of ITM expiry - Delta approximately equals N(d1) is slightly higher due to stock drift adjustment - The difference becomes significant for longer-dated options **Position Delta:** - Long calls have positive delta (bullish) - Long puts have negative delta (bearish) - Portfolio delta = sum of individual position deltas x quantity **Dollar Delta:** - Dollar Delta = Delta x S x Position Size - Represents the equivalent dollar notional exposure in the underlying (P&L for a 1% move ≈ Dollar Delta x 0.01; P&L for a $1 move ≈ Delta x Position Size)": (
         "**Delta Hedging :**\n"
         "- Pour delta-hedger un call long, vendre à découvert Delta actions\n"
         "- Pour delta-hedger un put long, acheter |Delta| actions\n"
@@ -945,7 +959,7 @@ _EXACT: dict[str, str] = {
         "- Delta du portefeuille = somme des deltas individuels × quantité\n\n"
         "**Dollar Delta :**\n"
         "- Dollar Delta = Delta × S × Taille de position\n"
-        "- Représente l’exposition équivalente en dollars sur le sous-jacent"
+        "- Représente l’exposition notionnelle équivalente en dollars sur le sous-jacent (P&L pour +1 % ≈ Dollar Delta × 0,01, P&L pour +1 $ ≈ Delta × Taille de position)"
     ),
     "### Gamma - Convexity": "### Gamma — Convexité",
     "Gamma measures the rate of change of delta with respect to changes in the underlying price. It represents the **convexity** or **curvature** of the option's price profile and is identical for calls and puts with the same parameters. High gamma means delta changes rapidly, requiring frequent hedge adjustments.": (
@@ -973,7 +987,7 @@ _EXACT: dict[str, str] = {
         "Gamma plus faible — le delta reste relativement stable"
     ),
     "Gamma Trading Insights": "Points clés de trading — Gamma",
-    "**Gamma Scalping:** - Long gamma positions profit from realized volatility > implied volatility - Delta-hedge frequently to \"scalp\" profits from price movements - P&L from gamma: 0.5 x Gamma x (Delta S)^2 per rebalance **Gamma Risk:** - Short gamma positions (sold options) face unlimited risk from large moves - Near expiry, short gamma on ATM options is extremely dangerous - Known as \"gamma risk\" or \"pin risk\" **Dollar Gamma:** - Dollar Gamma = 0.5 x Gamma x S^2 x 0.01 - P&L for a 1% move in the underlying (approximately) **Gamma-Theta Relationship:** - Long gamma comes with negative theta (time decay cost) - This is the fundamental gamma-theta tradeoff - You pay theta to be long gamma (insurance premium)": (
+    "**Gamma Scalping:** - Long gamma positions profit from realized volatility > implied volatility - Delta-hedge frequently to \"scalp\" profits from price movements - P&L from gamma: 0.5 x Gamma x (Delta S)^2 per rebalance **Gamma Risk:** - Short gamma positions (sold options) face unlimited risk from large moves - Near expiry, short gamma on ATM options is extremely dangerous - Known as \"gamma risk\" or \"pin risk\" **Dollar Gamma:** - Dollar Gamma = 0.5 x Gamma x S^2 x (0.01)^2 - Approximate convexity P&L for a 1% move in the underlying (ΔS = 0.01 x S) **Gamma-Theta Relationship:** - Long gamma comes with negative theta (time decay cost) - This is the fundamental gamma-theta tradeoff - You pay theta to be long gamma (insurance premium)": (
         "**Gamma Scalping :**\n"
         "- Les positions long gamma profitent lorsque la volatilité réalisée > volatilité implicite\n"
         "- Rebalancer fréquemment le delta hedge pour « scalper » les variations du spot\n"
@@ -983,8 +997,8 @@ _EXACT: dict[str, str] = {
         "- Près de la maturité, être short gamma sur des options ATM est extrêmement risqué\n"
         "- C’est le « risque gamma » ou « pin risk »\n\n"
         "**Dollar Gamma :**\n"
-        "- Dollar Gamma = 0,5 × Gamma × S² × 0,01\n"
-        "- P&L approximatif pour un mouvement de 1 % du sous-jacent\n\n"
+        "- Dollar Gamma = 0,5 × Gamma × S² × (0,01)²\n"
+        "- P&L de convexité approximatif pour un mouvement de 1 % du sous-jacent (ΔS = 0,01 × S)\n\n"
         "**Relation Gamma-Theta :**\n"
         "- Être long gamma s’accompagne d’un theta négatif (coût du passage du temps)\n"
         "- C’est l’arbitrage fondamental gamma-theta\n"
@@ -1244,9 +1258,9 @@ _EXACT: dict[str, str] = {
     "Gamma acceleration": "Accélération du Gamma",
     "Large move risk": "Risque de fort mouvement",
     "Speed Trading Insights": "Points clés de trading — Speed",
-    "**Speed Characteristics:** - Negative below ATM, positive above ATM (for standard options) - Tells you whether gamma is increasing or decreasing as price moves - Important for predicting hedge adjustments **Practical Use:** - Anticipate gamma changes during trending markets - Understand convexity risk for large positions - Important for stress testing **Speed vs. Gamma:** - Gamma tells you current convexity - Speed tells you how convexity will change - Together they give a complete picture of price risk": (
+    "**Speed Characteristics:** - Positive below ATM (gamma rising toward the peak), negative above ATM (gamma falling past the peak) - Tells you whether gamma is increasing or decreasing as price moves - Important for predicting hedge adjustments **Practical Use:** - Anticipate gamma changes during trending markets - Understand convexity risk for large positions - Important for stress testing **Speed vs. Gamma:** - Gamma tells you current convexity - Speed tells you how convexity will change - Together they give a complete picture of price risk": (
         "**Caractéristiques du Speed :**\n"
-        "- Négatif sous l’ATM, positif au-dessus (pour des options standards)\n"
+        "- Positif sous l’ATM (le gamma croît vers le pic), négatif au-dessus (le gamma décroît après le pic)\n"
         "- Indique si le gamma croît ou décroît lorsque le spot évolue\n"
         "- Utile pour anticiper les ajustements de hedge\n\n"
         "**Usage pratique :**\n"
@@ -1291,9 +1305,9 @@ _EXACT: dict[str, str] = {
     "Expiration dynamics": "Dynamique à l’échéance",
     "Pin risk": "Pin risk",
     "Color Trading Insights": "Points clés de trading — Color",
-    "**Color Characteristics:** - Usually negative: gamma increases as expiry approaches (for ATM) - Accelerates dramatically in final days - Important for weekly options **Pin Risk:** - ATM gamma spikes near expiry - Color quantifies this spike rate - Critical for market makers **Weekend/Overnight:** - Color tells you how much gamma changes overnight - Important for position sizing - Helps anticipate Monday opening risk": (
+    "**Color Characteristics:** - Positive near ATM: gamma increases as time passes toward expiry - Accelerates dramatically in final days - Important for weekly options **Pin Risk:** - ATM gamma spikes near expiry - Color quantifies this spike rate - Critical for market makers **Weekend/Overnight:** - Color tells you how much gamma changes overnight - Important for position sizing - Helps anticipate Monday opening risk": (
         "**Caractéristiques du Color :**\n"
-        "- Généralement négatif : le gamma augmente à l’approche de l’échéance (ATM)\n"
+        "- Positif près de l’ATM : le gamma augmente à mesure que l’on se rapproche de l’échéance\n"
         "- S’accélère fortement dans les derniers jours\n"
         "- Important pour les options hebdomadaires (weeklies)\n\n"
         "**Pin Risk :**\n"
@@ -1414,11 +1428,11 @@ _EXACT: dict[str, str] = {
         "- Le ratio dépend directement de la volatilité"
     ),
     "#### Cross-Greek Symmetries": "#### Symétries entre Greeks croisés",
-    "| Relationship | Implication | |-------------|-------------| | Vanna = ∂Δ/∂σ = ∂ν/∂S | Delta and vega are connected | | Charm = ∂Δ/∂t = -∂Θ/∂S | Delta decay equals theta sensitivity | | Zomma = ∂Γ/∂σ = ∂Vanna/∂S | Gamma and vanna are connected | | Veta = ∂ν/∂t = ∂Θ/∂σ | Vega decay equals theta-vol sensitivity |": (
+    "| Relationship | Implication | |-------------|-------------| | Vanna = ∂Δ/∂σ = ∂ν/∂S | Delta and vega are connected | | Charm = ∂Δ/∂t = ∂Θ/∂S | Delta decay equals theta sensitivity | | Zomma = ∂Γ/∂σ = ∂Vanna/∂S | Gamma and vanna are connected | | Veta = ∂ν/∂t = ∂Θ/∂σ | Vega decay equals theta-vol sensitivity |": (
         "| Relation | Implication |\n"
         "|-------------|-------------|\n"
         "| Vanna = ∂Δ/∂σ = ∂ν/∂S | Delta et vega sont couplés |\n"
-        "| Charm = ∂Δ/∂t = -∂Θ/∂S | L’érosion du delta égale la sensibilité du theta |\n"
+        "| Charm = ∂Δ/∂t = ∂Θ/∂S | L’érosion du delta égale la sensibilité du theta |\n"
         "| Zomma = ∂Γ/∂σ = ∂Vanna/∂S | Gamma et vanna sont couplés |\n"
         "| Veta = ∂ν/∂t = ∂Θ/∂σ | L’érosion du vega égale la sensibilité theta-vol. |"
     ),
@@ -1614,6 +1628,11 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     ("At Expiration", "À maturité"),
     ("Max Profit:", "Profit max. :"),
     ("Max Loss:", "Perte max. :"),
+    ("Premium:", "Prime :"),
+    ("Debit:", "Débit :"),
+    ("Credit:", "Crédit :"),
+    ("Cost:", "Coût :"),
+    ("per share", "par action"),
     ("per contract", "par contrat"),
     ("Barrier Option", "Option barrière"),
     ("Digital Option", "Option digitale"),

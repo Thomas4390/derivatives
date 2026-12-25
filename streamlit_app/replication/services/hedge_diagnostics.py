@@ -39,6 +39,7 @@ from backend.hedging import (
     ngarch_vanilla_prices,
     quoted_iv_or,
     vanilla_price_grid,
+    vanilla_prices,
     vol_shifted,
 )
 from backend.market.synthetic import SyntheticMarket
@@ -50,8 +51,10 @@ from backend.utils.constants.replication import (
     STRESS_SEED,
     SURFACE_N_PATHS,
     SURFACE_STEPS_PER_YEAR,
+    SYNTH_IV_PRICE_TOL,
 )
 from backend.utils.logging import get_logger
+from backend.utils.math import implied_volatility
 from backend.utils.math.black_scholes import bs_price_batch
 from streamlit_app.replication.services import backtest
 from streamlit_app.replication.services.models import calibrated_model
@@ -198,31 +201,95 @@ def _theta_step(obs_steps: np.ndarray, n_steps: int, spy: int) -> int:
     return min(step, n_steps - 1)
 
 
-def _d1(s: np.ndarray, v: np.ndarray, i: int) -> float:
-    hl, hr = float(s[i] - s[i - 1]), float(s[i + 1] - s[i])
-    if hl > 1e-12 and hr > 1e-12:
+def _same_side(s: np.ndarray, a: int, b: int, ki_pct: float | None) -> bool:
+    if ki_pct is None:
+        return True
+    return bool((float(s[a]) > ki_pct + 1e-9) == (float(s[b]) > ki_pct + 1e-9))
+
+
+def _d1(s: np.ndarray, v: np.ndarray, i: int, ki_pct: float | None = None) -> float:
+    left_ok = i - 1 >= 0 and _same_side(s, i - 1, i, ki_pct) and float(s[i] - s[i - 1]) > 1e-12
+    right_ok = i + 1 < s.size and _same_side(s, i + 1, i, ki_pct) and float(s[i + 1] - s[i]) > 1e-12
+    if left_ok and right_ok:
+        hl, hr = float(s[i] - s[i - 1]), float(s[i + 1] - s[i])
         if abs(hl - hr) <= 1e-10:
             return float((v[i + 1] - v[i - 1]) / (hl + hr))
         return float((hl / (hr * (hl + hr))) * v[i + 1] + ((hr - hl) / (hl * hr)) * v[i] - (hr / (hl * (hl + hr))) * v[i - 1])
-    h1, h2 = float(s[i + 1] - s[i]), float(s[i + 2] - s[i])
-    if h1 > 1e-12 and h2 > h1 + 1e-12:
-        return float((-(h1 + h2) / (h1 * h2)) * v[i] + (h2 / (h1 * (h2 - h1))) * v[i + 1] - (h1 / (h2 * (h2 - h1))) * v[i + 2])
-    return float((v[i + 1] - v[i]) / h1) if h1 > 1e-12 else 0.0
+    if left_ok:
+        h1 = float(s[i] - s[i - 1])
+        if i - 2 >= 0 and _same_side(s, i - 2, i, ki_pct):
+            h2 = float(s[i] - s[i - 2])
+            if h2 > h1 + 1e-12:
+                return float(((h1 + h2) / (h1 * h2)) * v[i] - (h2 / (h1 * (h2 - h1))) * v[i - 1] + (h1 / (h2 * (h2 - h1))) * v[i - 2])
+        return float((v[i] - v[i - 1]) / h1)
+    if right_ok:
+        h1 = float(s[i + 1] - s[i])
+        if i + 2 < s.size and _same_side(s, i + 2, i, ki_pct):
+            h2 = float(s[i + 2] - s[i])
+            if h2 > h1 + 1e-12:
+                return float((-(h1 + h2) / (h1 * h2)) * v[i] + (h2 / (h1 * (h2 - h1))) * v[i + 1] - (h1 / (h2 * (h2 - h1))) * v[i + 2])
+        return float((v[i + 1] - v[i]) / h1)
+    return 0.0
 
 
-def _d2(s: np.ndarray, v: np.ndarray, i: int) -> float:
-    for il, im, ir in ((i - 2, i, i + 2), (i - 1, i, i + 1), (i, i + 1, i + 2)):
+def _d2(s: np.ndarray, v: np.ndarray, i: int, ki_pct: float | None = None) -> float:
+    candidates = (
+        (i - 2, i, i + 2),
+        (i - 1, i, i + 1),
+        (i - 4, i - 2, i),
+        (i, i + 2, i + 4),
+        (i - 2, i - 1, i),
+        (i, i + 1, i + 2),
+    )
+    for il, im, ir in candidates:
+        if il < 0 or ir >= s.size:
+            continue
+        if not (_same_side(s, il, i, ki_pct) and _same_side(s, im, i, ki_pct) and _same_side(s, ir, i, ki_pct)):
+            continue
         a, b = float(s[im] - s[il]), float(s[ir] - s[im])
         if a > 1e-12 and b > 1e-12:
             return float(2.0 * (a * v[ir] - (a + b) * v[im] + b * v[il]) / (a * b * (a + b)))
     return 0.0
 
 
-def _profile_derivatives(s_eval: np.ndarray, v_eval: np.ndarray, n_disp: int) -> tuple[np.ndarray, np.ndarray]:
+def _profile_derivatives(
+    s_eval: np.ndarray,
+    v_eval: np.ndarray,
+    n_disp: int,
+    *,
+    ki_pct: float | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     return (
-        np.array([_d1(s_eval, v_eval, j + 2) for j in range(n_disp)], dtype=float),
-        np.array([_d2(s_eval, v_eval, j + 2) for j in range(n_disp)], dtype=float),
+        np.array([_d1(s_eval, v_eval, j + 2, ki_pct) for j in range(n_disp)], dtype=float),
+        np.array([_d2(s_eval, v_eval, j + 2, ki_pct) for j in range(n_disp)], dtype=float),
     )
+
+
+def _effective_vol_span_pts(
+    market: SyntheticMarket,
+    model: Model,
+    m_dn: Model,
+    m_up: Model,
+    maturity: float,
+) -> float:
+    """Actual ATM implied-vol span (in vol pts) produced by ``m_dn`` and ``m_up``."""
+    fallback = 2.0 * _VOL_BUMP_PTS
+    if isinstance(model, GBMModel):
+        return fallback
+    t_ref = max(float(maturity), 1.0 / 12.0)
+    s0, r, q = float(market.spot), float(market.rate), float(market.dividend_yield)
+    atm_call = (HedgeInstrument(s0, t_ref, True, 0.0, 0.0),)
+    try:
+        p_up = float(vanilla_prices(atm_call, market, m_up)[0])
+        p_dn = float(vanilla_prices(atm_call, market, m_dn)[0])
+        iv_up = float(implied_volatility(p_up, s0, s0, t_ref, r, True, q, tol=SYNTH_IV_PRICE_TOL))
+        iv_dn = float(implied_volatility(p_dn, s0, s0, t_ref, r, True, q, tol=SYNTH_IV_PRICE_TOL))
+        span_pts = 100.0 * (iv_up - iv_dn)
+        if math.isfinite(span_pts) and span_pts > 1e-4:
+            return span_pts
+    except (ValueError, RuntimeError):
+        pass
+    return fallback
 
 
 def _intrinsic(spot: float, inst: HedgeInstrument) -> float:
@@ -404,7 +471,17 @@ def hedge_greeks_diagnostic(
     T = float(ts.maturity)
     model = calibrated_model(model_name, market, T=T)
     km_name, _ = kernel_model(model)
-    spy = PRICING_STEPS_PER_YEAR if km_name in _DAILY_FAMILIES else SURFACE_STEPS_PER_YEAR
+    cont_ki = (
+        ts.kind != "capital_protected"
+        and ts.barrier_monitoring == "continuous"
+        and float(ts.ki_barrier) > 0.0
+    )
+    ki_pct: float | None = (100.0 * float(ts.ki_barrier)) if cont_ki else None
+    spy = (
+        PRICING_STEPS_PER_YEAR
+        if (km_name in _DAILY_FAMILIES or cont_ki)
+        else SURFACE_STEPS_PER_YEAR
+    )
     n_steps = max(1, round(spy * T))
     dt = T / n_steps
     spec = note_spec_from_product(ts.build_note(), n_steps, market.rate)
@@ -445,7 +522,10 @@ def hedge_greeks_diagnostic(
     all_spots_abs = (np.asarray(eval_list, dtype=np.float64) / 100.0) * s_fix
     s0_c = s0_indices[2]
 
-    vol_models = [vol_shifted(model, dv / 100.0) for dv in (-_VOL_BUMP_PTS, 0.0, _VOL_BUMP_PTS)]
+    vol_models = [
+        vol_shifted(model, dv / 100.0, ref_maturity=T)
+        for dv in (-_VOL_BUMP_PTS, 0.0, _VOL_BUMP_PTS)
+    ]
     params_grid = np.ascontiguousarray(np.vstack([kernel_model(m)[1] for m in vol_models]), dtype=float)
     n_even = max(2, int(n_paths) - int(n_paths) % 2)
     raw_note = spot_vol_value_grid(
@@ -466,12 +546,12 @@ def hedge_greeks_diagnostic(
     hedge_t0, hedge_th_s0 = scale * raw_h_t0, scale * raw_h_th
     hedge_theta = (hedge_th_s0 - float(hedge_t0[1, s0_c])) / dt_theta if dt_theta > 0.0 else 0.0
 
-    dv_span = 2.0 * _VOL_BUMP_PTS
+    dv_span = _effective_vol_span_pts(market, model, vol_models[0], vol_models[2], T)
     n_s0, h_s0 = note_t0[1, s0_indices], hedge_t0[1, s0_indices]
     impacts = _build_impacts(
-        _d1(s0_stencil, n_s0, 2),
+        _d1(s0_stencil, n_s0, 2, ki_pct),
         _d1(s0_stencil, h_s0, 2),
-        _d2(s0_stencil, n_s0, 2),
+        _d2(s0_stencil, n_s0, 2, ki_pct),
         _d2(s0_stencil, h_s0, 2),
         float((note_t0[2, s0_c] - note_t0[0, s0_c]) / dv_span),
         float((hedge_t0[2, s0_c] - hedge_t0[0, s0_c]) / dv_span),
@@ -481,7 +561,7 @@ def hedge_greeks_diagnostic(
 
     if n_disp > 0:
         note_mid, hedge_mid = note_t0[1, : prof_eval.size], hedge_t0[1, : prof_eval.size]
-        nd_s, ng_s = _profile_derivatives(prof_eval, note_mid, n_disp)
+        nd_s, ng_s = _profile_derivatives(prof_eval, note_mid, n_disp, ki_pct=ki_pct)
         hd_s, hg_s = _profile_derivatives(prof_eval, hedge_mid, n_disp)
         inv = np.empty(n_disp, dtype=np.int64)
         inv[order] = np.arange(n_disp)
@@ -515,6 +595,7 @@ def hedge_architecture(
         raise ValueError(f"Modèle inconnu «\u00a0{model_name}\u00a0» (valeurs admises\u202f: {', '.join(MODEL_NAMES)}).")
 
     T, s_fix = float(ts.maturity), float(market.spot)
+    cost_scale = 100.0 / float(ts.notional)
     obs_times = np.asarray(ts.build_note().observation_schedule.times, dtype=np.float64)
     first_call = float(ts.first_call_time) if ts.kind == "phoenix" else 0.0
 
@@ -532,7 +613,7 @@ def hedge_architecture(
             (
                 HedgeLegDetail(
                     bool(inst.is_call), 100.0 * float(inst.strike) / s_fix, float(inst.maturity),
-                    float(q), float(inst.half_spread) * abs(float(q)), float(w),
+                    float(q), cost_scale * float(inst.half_spread) * abs(float(q)), float(w),
                     (100.0 * float(w) / total_w) if total_w > 0.0 else 0.0,
                 )
                 for inst, q, w in zip(active_insts, active_qty, weights, strict=True)
@@ -575,13 +656,13 @@ def hedge_architecture(
             mask[0] = True
         maturities = all_mats[mask]
         strikes_pct = 100.0 * np.asarray(market.strikes, dtype=np.float64) / s_fix
-        note_vega_2d = 0.01 * raw_b[mask, :]
+        note_vega_2d = (0.01 * cost_scale) * raw_b[mask, :]
 
     return HedgeArchitecture(
         legs, survival,
         np.array([p.time for p in survival], dtype=np.float64),
         np.array([p.vega_alive_pct for p in survival], dtype=np.float64),
         np.array([p.options_alive for p in survival], dtype=np.int64),
-        obs_times, first_call, T, float(hp.cost), float(hp.underlying_qty),
+        obs_times, first_call, T, cost_scale * float(hp.cost), float(hp.underlying_qty),
         model_name, strikes_pct, maturities, note_vega_2d,
     )

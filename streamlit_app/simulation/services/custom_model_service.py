@@ -7,8 +7,13 @@ Provides:
 - Registration/unregistration in session state
 """
 
+import ast
 import math
+import sys
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -37,50 +42,195 @@ class ValidationResult:
         self.all_passed = all(t.passed for t in self.tests)
 
 
-# Allowed builtins and modules for user code execution
-_SAFE_BUILTINS = {
-    "abs",
-    "all",
-    "any",
-    "bool",
-    "dict",
-    "enumerate",
-    "float",
-    "frozenset",
-    "getattr",
-    "hasattr",
-    "int",
-    "isinstance",
-    "issubclass",
-    "len",
-    "list",
-    "map",
-    "max",
-    "min",
-    "print",
-    "property",
-    "range",
-    "repr",
-    "reversed",
-    "round",
-    "set",
-    "sorted",
-    "str",
-    "sum",
-    "tuple",
-    "type",
-    "zip",
-    "__build_class__",
-    "__name__",
+# Allowed builtins and modules for user code execution (strict whitelist)
+_SAFE_BUILTINS = frozenset(
+    {
+        "abs",
+        "all",
+        "any",
+        "bool",
+        "complex",
+        "dict",
+        "divmod",
+        "enumerate",
+        "float",
+        "frozenset",
+        "getattr",
+        "hasattr",
+        "int",
+        "isinstance",
+        "issubclass",
+        "len",
+        "list",
+        "map",
+        "max",
+        "min",
+        "pow",
+        "print",
+        "property",
+        "range",
+        "repr",
+        "reversed",
+        "round",
+        "set",
+        "sorted",
+        "staticmethod",
+        "str",
+        "sum",
+        "tuple",
+        "type",
+        "zip",
+        "ValueError",
+        "TypeError",
+        "ZeroDivisionError",
+        "__build_class__",
+        "__name__",
+    }
+)
+
+_ALLOWED_TOP_IMPORTS = frozenset({"numpy", "math", "scipy.stats"})
+_ALLOWED_FROM_IMPORTS: dict[str, frozenset[str] | None] = {
+    "numpy": None,  # any public attribute from numpy
+    "math": None,  # any public attribute from math
+    "scipy": frozenset({"stats"}),
+    "scipy.stats": None,  # any public attribute from scipy.stats
+    "backend.core.interfaces": frozenset({"Model"}),
+    "backend.core.result_types": frozenset({"PricingCapability"}),
 }
 
+_DEFAULT_EXECUTION_TIMEOUT_SECONDS = 5.0
 
-def compile_and_validate(source_code: str) -> ValidationResult:
+
+def _validate_ast(tree: ast.AST) -> None:
+    """Reject dunder traversal and non-whitelisted imports at AST level."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("__"):
+                raise ValueError(
+                    f"Access to dunder attribute '{node.attr}' is not allowed in custom models"
+                )
+        elif isinstance(node, ast.Name):
+            if node.id.startswith("__") and node.id != "__name__":
+                raise ValueError(
+                    f"Access to dunder name '{node.id}' is not allowed in custom models"
+                )
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name not in _ALLOWED_TOP_IMPORTS:
+                    raise ImportError(
+                        f"Module '{alias.name}' is not allowed in custom models"
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            if node.level != 0 or not node.module:
+                raise ImportError("Relative imports are not allowed in custom models")
+            if node.module not in _ALLOWED_FROM_IMPORTS:
+                raise ImportError(
+                    f"Module '{node.module}' is not allowed in custom models"
+                )
+            allowed_names = _ALLOWED_FROM_IMPORTS[node.module]
+            for alias in node.names:
+                if alias.name == "*" or alias.name.startswith("__"):
+                    raise ImportError(
+                        f"Importing '{alias.name}' from '{node.module}' is not allowed in custom models"
+                    )
+                if allowed_names is not None and alias.name not in allowed_names:
+                    raise ImportError(
+                        f"Symbol '{alias.name}' from '{node.module}' is not allowed in custom models"
+                    )
+
+
+@contextmanager
+def _execution_timeout(timeout_seconds: float):
+    """Enforce a wall-clock timeout on Python bytecode execution (thread-safe)."""
+    deadline = time.monotonic() + float(timeout_seconds)
+    previous_trace = sys.gettrace()
+
+    def _trace(frame, event, arg):
+        if time.monotonic() > deadline:
+            raise TimeoutError(
+                f"Custom model execution exceeded {timeout_seconds:.1f}s timeout"
+            )
+        return _trace
+
+    sys.settrace(_trace)
+    try:
+        yield
+    finally:
+        sys.settrace(previous_trace)
+
+
+def _safe_getattr(obj, name, *default):
+    """Guarded getattr blocking dunder attribute traversal."""
+    if not isinstance(name, str) or name.startswith("__"):
+        raise AttributeError(
+            f"Access to dunder attribute '{name}' is not allowed in custom models"
+        )
+    return getattr(obj, name, *default)
+
+
+def _safe_hasattr(obj, name) -> bool:
+    """Guarded hasattr blocking dunder attribute traversal."""
+    if not isinstance(name, str) or name.startswith("__"):
+        return False
+    return hasattr(obj, name)
+
+
+def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    """Strict whitelist importer for custom model user code."""
+    if level != 0:
+        raise ImportError("Relative imports are not allowed in custom models")
+    req_from = tuple(fromlist) if fromlist else ()
+
+    if name == "numpy":
+        if any(s.startswith("__") or s == "*" for s in req_from):
+            raise ImportError("Restricted numpy import is not allowed in custom models")
+        return np
+    if name == "math":
+        if any(s.startswith("__") or s == "*" for s in req_from):
+            raise ImportError("Restricted math import is not allowed in custom models")
+        return math
+    if name == "scipy.stats":
+        if any(s.startswith("__") or s == "*" for s in req_from):
+            raise ImportError(
+                "Restricted scipy.stats import is not allowed in custom models"
+            )
+        from scipy import stats as scipy_stats
+
+        if req_from:
+            return scipy_stats
+        return SimpleNamespace(stats=scipy_stats)
+    if name == "scipy":
+        if req_from and set(req_from) <= {"stats"}:
+            from scipy import stats as scipy_stats
+
+            return SimpleNamespace(stats=scipy_stats)
+        raise ImportError(
+            f"Module '{name}' is not allowed in custom models (only scipy.stats is permitted)"
+        )
+    if name == "backend.core.interfaces":
+        if req_from and set(req_from) <= {"Model"}:
+            return SimpleNamespace(Model=Model)
+        raise ImportError(
+            f"Module '{name}' is restricted to importing Model in custom models"
+        )
+    if name == "backend.core.result_types":
+        if req_from and set(req_from) <= {"PricingCapability"}:
+            return SimpleNamespace(PricingCapability=PricingCapability)
+        raise ImportError(
+            f"Module '{name}' is restricted to importing PricingCapability in custom models"
+        )
+
+    raise ImportError(f"Module '{name}' is not allowed in custom models")
+
+
+def compile_and_validate(
+    source_code: str, timeout_seconds: float = _DEFAULT_EXECUTION_TIMEOUT_SECONDS
+) -> ValidationResult:
     """
     Compile user code and run a validation suite.
 
     Steps:
-    1. Compile — exec() in restricted namespace
+    1. AST security check & Compile — exec() in restricted namespace with timeout
     2. Discover — Find the Model subclass
     3. Check PARAMETER_SPECS
     4. Instantiate with defaults
@@ -92,40 +242,16 @@ def compile_and_validate(source_code: str) -> ValidationResult:
     tests: list[TestResult] = []
     model_class = None
 
-    # 1. Compilation — use restricted namespace with pre-injected safe modules
+    # 1. Compilation — strict whitelist builtins, AST check, whitelisted imports, timeout
     import builtins as _builtins
 
     restricted_builtins = {
-        k: getattr(_builtins, k)
-        for k in dir(_builtins)
-        if not k.startswith("_") or k in _SAFE_BUILTINS
+        k: getattr(_builtins, k) for k in _SAFE_BUILTINS if hasattr(_builtins, k)
     }
-    # Allow __build_class__ and __name__ for class definitions
+    restricted_builtins["getattr"] = _safe_getattr
+    restricted_builtins["hasattr"] = _safe_hasattr
     restricted_builtins["__build_class__"] = _builtins.__build_class__
     restricted_builtins["__name__"] = "__custom_model__"
-
-    # Custom __import__ that blocks dangerous modules
-    _BLOCKED_MODULES = {
-        "os",
-        "sys",
-        "subprocess",
-        "shutil",
-        "socket",
-        "http",
-        "importlib",
-        "ctypes",
-        "signal",
-        "multiprocessing",
-        "threading",
-    }
-    _original_import = _builtins.__import__
-
-    def _safe_import(name, *args, **kwargs):
-        top_level = name.split(".")[0]
-        if top_level in _BLOCKED_MODULES:
-            raise ImportError(f"Module '{name}' is not allowed in custom models")
-        return _original_import(name, *args, **kwargs)
-
     restricted_builtins["__import__"] = _safe_import
 
     namespace = {
@@ -138,8 +264,11 @@ def compile_and_validate(source_code: str) -> ValidationResult:
     }
 
     try:
-        compiled = compile(source_code, "<custom_model>", "exec")
-        exec(compiled, namespace)
+        tree = ast.parse(source_code, filename="<custom_model>", mode="exec")
+        _validate_ast(tree)
+        compiled = compile(tree, "<custom_model>", "exec")
+        with _execution_timeout(timeout_seconds):
+            exec(compiled, namespace)  # noqa: S102 - AST-validated, restricted sandbox
         tests.append(TestResult("Compilation", True, "Code compiled successfully"))
     except SyntaxError as e:
         tests.append(
@@ -147,6 +276,9 @@ def compile_and_validate(source_code: str) -> ValidationResult:
                 "Compilation", False, f"Syntax error on line {e.lineno}: {e.msg}"
             )
         )
+        return ValidationResult(tests=tests)
+    except TimeoutError as e:
+        tests.append(TestResult("Compilation", False, str(e)))
         return ValidationResult(tests=tests)
     except Exception as e:
         tests.append(TestResult("Compilation", False, f"Compilation error: {e}"))
@@ -243,7 +375,8 @@ def compile_and_validate(source_code: str) -> ValidationResult:
     # 4. Instantiate with defaults
     defaults = {s["name"]: s["default"] for s in specs}
     try:
-        instance = model_class(**defaults)
+        with _execution_timeout(timeout_seconds):
+            instance = model_class(**defaults)
         tests.append(
             TestResult(
                 "Instantiation", True, "Created instance with default parameters"
@@ -286,8 +419,9 @@ def compile_and_validate(source_code: str) -> ValidationResult:
     # 6. SDE test (if MONTE_CARLO supported)
     if PricingCapability.MONTE_CARLO in instance.supported_engines:
         try:
-            drift_val = instance.drift(100.0, 0.04, 0.0, 0.05, 0.0)
-            diff_val = instance.diffusion(100.0, 0.04, 0.0)
+            with _execution_timeout(timeout_seconds):
+                drift_val = instance.drift(100.0, 0.04, 0.0, 0.05, 0.0)
+                diff_val = instance.diffusion(100.0, 0.04, 0.0)
 
             assert np.isfinite(drift_val), f"drift returned non-finite: {drift_val}"
             assert np.isfinite(diff_val), f"diffusion returned non-finite: {diff_val}"
@@ -306,7 +440,8 @@ def compile_and_validate(source_code: str) -> ValidationResult:
     if has_jump:
         try:
             s_arr = np.full(5, 100.0)
-            jump_val = instance.jump(s_arr, 1.0 / 252)
+            with _execution_timeout(timeout_seconds):
+                jump_val = instance.jump(s_arr, 1.0 / 252)
             assert len(jump_val) == 5, (
                 f"jump() must return array of same length as s, got {len(jump_val)}"
             )
@@ -327,8 +462,14 @@ def compile_and_validate(source_code: str) -> ValidationResult:
         try:
             v_arr = np.full(5, 0.04)
             s_arr = np.full(5, 100.0)
-            vd = instance.variance_drift(v_arr, s_arr, 0.0)
-            vdiff = instance.variance_diffusion(v_arr, s_arr, 0.0)
+            with _execution_timeout(timeout_seconds):
+                vd = instance.variance_drift(v_arr, s_arr, 0.0)
+                vdiff = instance.variance_diffusion(v_arr, s_arr, 0.0)
+                rho = (
+                    instance.get_correlation()
+                    if hasattr(instance, "get_correlation")
+                    else 0.0
+                )
             assert len(vd) == 5, (
                 f"variance_drift must return array of length 5, got {len(vd)}"
             )
@@ -338,12 +479,6 @@ def compile_and_validate(source_code: str) -> ValidationResult:
             assert np.all(np.isfinite(vd)), "variance_drift returned non-finite values"
             assert np.all(np.isfinite(vdiff)), (
                 "variance_diffusion returned non-finite values"
-            )
-
-            rho = (
-                instance.get_correlation()
-                if hasattr(instance, "get_correlation")
-                else 0.0
             )
             assert -1.0 <= rho <= 1.0, (
                 f"get_correlation() must be in [-1, 1], got {rho}"
@@ -361,12 +496,13 @@ def compile_and_validate(source_code: str) -> ValidationResult:
     # 7. CF test (if FFT supported)
     if PricingCapability.FFT in instance.supported_engines:
         try:
-            cf_0 = instance.characteristic_function(0.0, 100.0, 1.0, 0.05, 0.0)
-            assert abs(cf_0 - 1.0) < 0.01, f"CF(0) should be ~1.0, got {cf_0}"
+            with _execution_timeout(timeout_seconds):
+                cf_0 = instance.characteristic_function(0.0, 100.0, 1.0, 0.05, 0.0)
+                assert abs(cf_0 - 1.0) < 0.01, f"CF(0) should be ~1.0, got {cf_0}"
 
-            for u in [0.5, 1.0, 2.0, 5.0]:
-                cf_u = instance.characteristic_function(u, 100.0, 1.0, 0.05, 0.0)
-                assert abs(cf_u) <= 1.01, f"|CF({u})| = {abs(cf_u):.4f} > 1"
+                for u in [0.5, 1.0, 2.0, 5.0]:
+                    cf_u = instance.characteristic_function(u, 100.0, 1.0, 0.05, 0.0)
+                    assert abs(cf_u) <= 1.01, f"|CF({u})| = {abs(cf_u):.4f} > 1"
 
             tests.append(
                 TestResult("CF Test", True, "Characteristic function passed all checks")
@@ -381,9 +517,10 @@ def compile_and_validate(source_code: str) -> ValidationResult:
             from backend.simulation.models.generic_euler import GenericEulerSimulator
 
             sim = GenericEulerSimulator(instance)
-            terminals = sim.simulate_terminal(
-                s0=100.0, mu=0.05, t=1.0, n_paths=10, n_steps=10, seed=42
-            )
+            with _execution_timeout(timeout_seconds):
+                terminals = sim.simulate_terminal(
+                    s0=100.0, mu=0.05, t=1.0, n_paths=10, n_steps=10, seed=42
+                )
 
             assert len(terminals) == 10, (
                 f"Expected 10 terminal values, got {len(terminals)}"

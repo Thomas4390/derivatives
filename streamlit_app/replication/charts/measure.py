@@ -41,6 +41,7 @@ Created: 2026
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -167,21 +168,31 @@ def greek_reading(key: str, value: float, se: float, actor: str) -> str:
     )
 
 
+def _notional_scale(notional: float) -> float:
+    """Convert raw currency sensitivities into ``% of notional`` display units."""
+    return 100.0 / float(notional)
+
+
 def greeks_frame(
     greeks: dict[str, float],
     se: dict[str, float],
     methods: dict[str, str],
     sign: float = 1.0,
     actor: str = "l’investisseur",
+    *,
+    notional: float = 100.0,
 ) -> pd.DataFrame:
     """One row per Greek: value and SE in display units, status, reading, method, unit.
 
     ``sign`` turns the note-signed values into the viewpoint's (−1 for the desk),
     ``actor`` names it in the « Lecture » sentence. The SE stays positive.
+    ``notional`` normalises raw currency sensitivities into ``% du nominal``.
     """
+    n_scale = _notional_scale(notional)
     rows = []
     for key, (label, scale, unit) in GREEK_LABELS.items():
-        value, err = sign * scale * greeks[key], scale * se[key]
+        value = sign * scale * n_scale * greeks[key]
+        err = scale * n_scale * se[key]
         rows.append(
             {
                 "Greek": label,
@@ -244,9 +255,14 @@ DIGITAL_FORMATS: dict[str, str] = {
 
 
 def heatmap_table(
-    bucket: np.ndarray, se: np.ndarray, market: SyntheticMarket
+    bucket: np.ndarray,
+    se: np.ndarray,
+    market: SyntheticMarket,
+    *,
+    notional: float = 100.0,
 ) -> pd.DataFrame:
     """Long table of the K×T buckets (per vol point) with their SE."""
+    factor = _PER_POINT * _notional_scale(notional)
     levels = _pct_levels(market)
     mats = np.asarray(market.maturities, dtype=np.float64)
     tt, kk = np.meshgrid(mats, levels, indexing="ij")
@@ -254,8 +270,8 @@ def heatmap_table(
         {
             "Échéance (années)": tt.ravel(),
             "Strike (% spot)": kk.ravel(),
-            "Vega (% nominal / pt)": _PER_POINT * np.asarray(bucket).ravel(),
-            "Erreur type": _PER_POINT * np.asarray(se).ravel(),
+            "Vega (% nominal / pt)": factor * np.asarray(bucket).ravel(),
+            "Erreur type": factor * np.asarray(se).ravel(),
         }
     )
 
@@ -266,14 +282,17 @@ def heatmap_figure(
     market: SyntheticMarket,
     maturity: float,
     sign_text: str = "signe de l’investisseur",
+    *,
+    notional: float = 100.0,
 ) -> go.Figure:
     """K×T vega heatmap, symmetric diverging scale, SE in the hover.
 
     ``bucket`` is already in the viewpoint's sign, ``sign_text`` names it in the
     subtitle. The title names the largest |vega|, whatever the sign.
     """
-    z = _PER_POINT * np.asarray(bucket, dtype=np.float64)
-    err = _PER_POINT * np.asarray(se, dtype=np.float64)
+    factor = _PER_POINT * _notional_scale(notional)
+    z = factor * np.asarray(bucket, dtype=np.float64)
+    err = factor * np.asarray(se, dtype=np.float64)
     levels = _pct_levels(market)
     mats = np.asarray(market.maturities, dtype=np.float64)
     bound = float(np.max(np.abs(z))) or 1.0
@@ -323,22 +342,25 @@ def _intervals(market: SyntheticMarket, maturity: float) -> tuple[np.ndarray, in
 
 def _interval_labels(mats: np.ndarray, n: int) -> list[str]:
     edges = np.concatenate([[0.0], mats[:n]])
-    return [
-        f"{fr_num(a, 2)}–{fr_num(b, 2)}"
-        for a, b in zip(edges[:-1], edges[1:], strict=True)
-    ]
+    return [f"{fr_num(a, 2)}–{fr_num(b, 2)}" for a, b in itertools.pairwise(edges)]
 
 
 def gbm_bucket_table(
-    bucket: np.ndarray, se: np.ndarray, market: SyntheticMarket, maturity: float
+    bucket: np.ndarray,
+    se: np.ndarray,
+    market: SyntheticMarket,
+    maturity: float,
+    *,
+    notional: float = 100.0,
 ) -> pd.DataFrame:
     """Forward-vol buckets up to the note maturity, per vol point, with SE."""
+    factor = _PER_POINT * _notional_scale(notional)
     mats, n = _intervals(market, maturity)
     return pd.DataFrame(
         {
             "Intervalle (années)": _interval_labels(mats, n),
-            "Vega (% nominal / pt)": _PER_POINT * np.asarray(bucket)[:n],
-            "Erreur type": _PER_POINT * np.asarray(se)[:n],
+            "Vega (% nominal / pt)": factor * np.asarray(bucket)[:n],
+            "Erreur type": factor * np.asarray(se)[:n],
         }
     )
 
@@ -357,9 +379,11 @@ def gbm_bucket_figure(
     market: SyntheticMarket,
     maturity: float,
     sign_text: str = "signe de l’investisseur",
+    *,
+    notional: float = 100.0,
 ) -> go.Figure:
     """Bars of the GBM forward-vol buckets with ±1 SE error bars."""
-    table = gbm_bucket_table(bucket, se, market, maturity)
+    table = gbm_bucket_table(bucket, se, market, maturity, notional=notional)
     values = table["Vega (% nominal / pt)"].to_numpy()
     k = int(np.argmax(np.abs(values)))
     iv_k = str(table["Intervalle (années)"][k])
@@ -409,13 +433,20 @@ def gbm_bucket_figure(
 
 
 def gbm_bucket_example(
-    bucket: np.ndarray, market: SyntheticMarket, maturity: float, actor: str
+    bucket: np.ndarray,
+    market: SyntheticMarket,
+    maturity: float,
+    actor: str,
+    *,
+    notional: float = 100.0,
 ) -> str:
     """The interval of largest |vega| read in one sentence, from ``actor``'s side.
 
     ``bucket`` is per 1.00 of vol and already in the actor's sign.
     """
-    table = gbm_bucket_table(bucket, np.zeros_like(bucket), market, maturity)
+    table = gbm_bucket_table(
+        bucket, np.zeros_like(bucket), market, maturity, notional=notional
+    )
     values = table["Vega (% nominal / pt)"].to_numpy()
     if not np.any(values):
         return (
@@ -506,16 +537,24 @@ def vega_shift_figure(
 
 
 def spot_greeks_table(
-    profile: SpotGreeksProfile, sign: float = 1.0
+    profile: SpotGreeksProfile,
+    sign: float = 1.0,
+    *,
+    notional: float | None = None,
 ) -> pd.DataFrame:
     """Spot profile of Delta, Gamma and Vega in display units."""
+    n_scale = _notional_scale(profile.notional if notional is None else notional)
     return pd.DataFrame(
         {
             "Spot (% spot)": np.asarray(profile.spots_pct, dtype=np.float64),
-            "Delta (% / pt)": sign * np.asarray(profile.delta, dtype=np.float64),
-            "Gamma (% / pt²)": sign * np.asarray(profile.gamma, dtype=np.float64),
+            "Delta (% / pt)": sign
+            * n_scale
+            * np.asarray(profile.delta, dtype=np.float64),
+            "Gamma (% / pt²)": sign
+            * n_scale
+            * np.asarray(profile.gamma, dtype=np.float64),
             "Vega (% / pt)": (
-                _PER_POINT * sign * np.asarray(profile.vega, dtype=np.float64)
+                _PER_POINT * sign * n_scale * np.asarray(profile.vega, dtype=np.float64)
             ),
         }
     )
@@ -528,10 +567,11 @@ def spot_greeks_figure(
     sign_text: str = "signe du desk",
 ) -> go.Figure:
     """Three stacked spot profiles: Delta(S), Gamma(S) and Vega(S)."""
+    n_scale = _notional_scale(ts.notional)
     x = np.asarray(profile.spots_pct, dtype=np.float64)
-    d = np.asarray(profile.delta, dtype=np.float64)
-    g = np.asarray(profile.gamma, dtype=np.float64)
-    v = np.asarray(profile.vega, dtype=np.float64)
+    d = n_scale * np.asarray(profile.delta, dtype=np.float64)
+    g = n_scale * np.asarray(profile.gamma, dtype=np.float64)
+    v = n_scale * np.asarray(profile.vega, dtype=np.float64)
     if x.size > 1:
         order = np.argsort(x, kind="stable")
         x, d, g, v = x[order], d[order], g[order], v[order]
@@ -581,7 +621,9 @@ def spot_greeks_figure(
     if ts.kind == "phoenix":
         ac = 100.0 * float(ts.autocall_trigger)
         if lo <= ac <= hi:
-            markers.append((ac, f"Seuil de rappel {fr_num(ac, 0)}{NNBSP}%", "top right"))
+            markers.append(
+                (ac, f"Seuil de rappel {fr_num(ac, 0)}{NNBSP}%", "top right")
+            )
     for x_val, label, pos in markers:
         for row in (1, 2, 3):
             kw: dict[str, object] = {}
@@ -641,15 +683,20 @@ def spot_greeks_figure(
 
 
 def spot_greeks_example(
-    profile: SpotGreeksProfile, sign: float = 1.0, actor: str = "le desk"
+    profile: SpotGreeksProfile,
+    sign: float = 1.0,
+    actor: str = "le desk",
+    *,
+    notional: float | None = None,
 ) -> str:
     """The spot level of largest |Delta| read with its Delta, Gamma and Vega."""
     x = np.asarray(profile.spots_pct, dtype=np.float64)
     if x.size == 0:
         return "Profil vide."
-    d = sign * np.asarray(profile.delta, dtype=np.float64)
-    g = sign * np.asarray(profile.gamma, dtype=np.float64)
-    v = _PER_POINT * sign * np.asarray(profile.vega, dtype=np.float64)
+    n_scale = _notional_scale(profile.notional if notional is None else notional)
+    d = sign * n_scale * np.asarray(profile.delta, dtype=np.float64)
+    g = sign * n_scale * np.asarray(profile.gamma, dtype=np.float64)
+    v = _PER_POINT * sign * n_scale * np.asarray(profile.vega, dtype=np.float64)
     k = int(np.argmax(np.abs(d)))
     return (
         f"À S = {fr_trim(float(x[k]), 1)}{NNBSP}% du spot initial, le delta atteint "

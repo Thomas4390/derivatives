@@ -348,13 +348,20 @@ def _cached_implied_grid(
     rate: float,
     strikes: tuple[float, ...],
     maturities: tuple[float, ...],
+    steps_per_year: int = 252,
 ) -> np.ndarray:
     """MC-priced model-implied IV grid for a per-period risk-neutral GARCH."""
     from backend.simulation.models.garch_q import GARCHRiskNeutralSimulator
     from services.post_calibration import iv_grid_from_simulator
 
     sim = GARCHRiskNeutralSimulator(
-        garch_type, omega=omega_per, alpha=alpha, beta=beta, gamma=gamma, h0=h0_per
+        garch_type,
+        omega=omega_per,
+        alpha=alpha,
+        beta=beta,
+        gamma=gamma,
+        h0=h0_per,
+        steps_per_year=max(int(steps_per_year), 1),
     )
     return iv_grid_from_simulator(
         sim,
@@ -442,12 +449,21 @@ def _fitted_implied_grid(
             rate,
             strikes,
             maturities,
+            steps_per_year=max(int(round(af)), 1),
         )
     except (ValueError, RuntimeError, FloatingPointError, AttributeError, KeyError):
         return None
 
 
-def _true_implied_grid(garch_type, true_params, spot, rate, strikes, maturities):
+def _true_implied_grid(
+    garch_type,
+    true_params,
+    spot,
+    rate,
+    strikes,
+    maturities,
+    annualization_factor: float = 252.0,
+):
     """Implied IV grid of the synthetic generator (per-period params as entered)."""
     try:
         omega_per = float(true_params["omega"])  # entered per-period
@@ -469,6 +485,7 @@ def _true_implied_grid(garch_type, true_params, spot, rate, strikes, maturities)
             rate,
             strikes,
             maturities,
+            steps_per_year=max(int(round(float(annualization_factor))), 1),
         )
     except (ValueError, RuntimeError, FloatingPointError, KeyError):
         return None
@@ -557,7 +574,13 @@ def _render_returns_implied_surface(
             and true_params
         ):
             ref_grid = _true_implied_grid(
-                generator_model, true_params, spot, rate, strikes, maturities
+                generator_model,
+                true_params,
+                spot,
+                rate,
+                strikes,
+                maturities,
+                annualization_factor=annualization_factor,
             )
 
     if not fit_grids:

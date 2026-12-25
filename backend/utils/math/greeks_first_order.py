@@ -31,13 +31,21 @@ def bs_delta(
     float
         Delta (dV/dS)
     """
-    if time_to_expiry <= 0 or volatility <= 0:
+    if time_to_expiry <= 0:
         if is_call:
             return 1.0 if spot > strike else 0.0
         return -1.0 if spot < strike else 0.0
 
-    d1, _ = d1_d2(spot, strike, time_to_expiry, rate, volatility, dividend_yield)
     forward_discount = math.exp(-dividend_yield * time_to_expiry)
+    if volatility <= 0:
+        discount = math.exp(-rate * time_to_expiry)
+        pv_spot = spot * forward_discount
+        pv_strike = strike * discount
+        if is_call:
+            return forward_discount if pv_spot > pv_strike else 0.0
+        return -forward_discount if pv_spot < pv_strike else 0.0
+
+    d1, _ = d1_d2(spot, strike, time_to_expiry, rate, volatility, dividend_yield)
 
     if is_call:
         return forward_discount * norm_cdf(d1)

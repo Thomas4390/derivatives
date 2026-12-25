@@ -188,6 +188,65 @@ def calculate_pnl_at_expiry_arrays(
     )
 
 
+def find_zero_crossings(
+    spots: np.ndarray,
+    pnls: np.ndarray,
+    *,
+    round_decimals: int | None = None,
+) -> list[float]:
+    """Find spot prices where a finite P&L curve crosses zero.
+
+    Handles both strict sign changes between adjacent nodes AND exact/near-zero
+    grid nodes (``abs(pnls[i]) <= tol``) whose finite non-zero neighbors have
+    opposite signs. Never crosses across NaN gaps or flat-zero boundaries.
+    """
+    n = len(pnls)
+    if n == 0:
+        return []
+    finite_mask = np.isfinite(pnls)
+    scale = float(np.max(np.abs(pnls[finite_mask]))) if finite_mask.any() else 0.0
+    tol = max(1e-12, 1e-12 * scale)
+
+    breakevens: list[float] = []
+    i = 0
+    while i < n:
+        yi = pnls[i]
+        if not np.isfinite(yi):
+            i += 1
+            continue
+        if abs(yi) <= tol:
+            start = i
+            while (
+                i + 1 < n
+                and np.isfinite(pnls[i + 1])
+                and abs(pnls[i + 1]) <= tol
+            ):
+                i += 1
+            end = i
+            left_ok = start > 0 and np.isfinite(pnls[start - 1])
+            right_ok = end + 1 < n and np.isfinite(pnls[end + 1])
+            if left_ok and right_ok and pnls[start - 1] * pnls[end + 1] < 0:
+                bp = 0.5 * (float(spots[start]) + float(spots[end]))
+                breakevens.append(
+                    round(bp, round_decimals) if round_decimals is not None else bp
+                )
+            i += 1
+            continue
+        if (
+            i + 1 < n
+            and np.isfinite(pnls[i + 1])
+            and abs(pnls[i + 1]) > tol
+            and yi * pnls[i + 1] < 0
+        ):
+            ratio = abs(yi) / (abs(yi) + abs(pnls[i + 1]))
+            bp = float(spots[i] + ratio * (spots[i + 1] - spots[i]))
+            breakevens.append(
+                round(bp, round_decimals) if round_decimals is not None else bp
+            )
+        i += 1
+    return breakevens
+
+
 def find_breakeven_points(
     strikes: np.ndarray,
     option_types: np.ndarray,
@@ -238,14 +297,8 @@ def find_breakeven_points(
         stock_entry_price,
     )
 
-    # Find breakeven points (sign changes)
-    breakeven_points = []
-    for i in range(len(pnls) - 1):
-        if pnls[i] * pnls[i + 1] < 0:  # Sign change
-            # Linear interpolation for more precise breakeven
-            ratio = abs(pnls[i]) / (abs(pnls[i]) + abs(pnls[i + 1]))
-            breakeven = spots[i] + ratio * (spots[i + 1] - spots[i])
-            breakeven_points.append(round(breakeven, 2))
+    # Find breakeven points (strict sign changes + exact grid-node zeros)
+    breakeven_points = find_zero_crossings(spots, pnls, round_decimals=2)
 
     # Find max profit and max loss
     max_profit_idx = np.argmax(pnls)

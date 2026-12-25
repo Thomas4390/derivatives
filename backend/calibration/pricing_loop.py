@@ -66,6 +66,7 @@ class MCTerminalSimulator(Protocol):
         n_paths: int,
         rng: np.random.Generator,
         antithetic: bool = ...,
+        q: float = ...,
     ) -> np.ndarray: ...
 
 
@@ -96,6 +97,7 @@ class NoiseReplayTerminalSimulator(MCTerminalSimulator, Protocol):
         rng: np.random.Generator,
         antithetic: bool = ...,
         noise: np.ndarray | None = ...,
+        q: float = ...,
     ) -> np.ndarray: ...
 
 
@@ -253,6 +255,7 @@ def price_surface_mc(
                 rng=rng,
                 antithetic=True,
                 noise=noise,  # type: ignore[call-arg]
+                q=market_data.dividend_yield,
             )
         else:
             terminals = simulator.terminals(
@@ -262,6 +265,7 @@ def price_surface_mc(
                 n_paths=n_paths,
                 rng=rng,
                 antithetic=True,
+                q=market_data.dividend_yield,
             )
         disc = float(np.exp(-market_data.rate * float(T)))
         calls = disc * np.maximum(terminals[:, None] - strikes[None, :], 0.0).mean(0)
@@ -478,7 +482,7 @@ def _fused_garch_q(simulator: Any):  # noqa: ANN202 -- private closure factory
                 noises,
                 int(n_paths),
                 float(np.log(md.spot)),
-                float(md.rate) / spy,
+                float(md.rate - md.dividend_yield) / spy,
                 discounts,
                 rust_accel.f64(strikes),
                 np.ascontiguousarray(is_call),

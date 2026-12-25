@@ -237,7 +237,9 @@ def initial_frame_index(evo: AnatomyEvolution) -> int:
     mid-life frame for ``ki_hit0``, else 0 (``t = 0``)."""
     if evo.scenario.missed_cap > 0 and np.any(evo.missed_per_time > 0):
         # Pick the first frame reaching the scenario's peak memory load before maturity.
-        interior = evo.missed_per_time[:-1] if evo.times.size > 1 else evo.missed_per_time
+        interior = (
+            evo.missed_per_time[:-1] if evo.times.size > 1 else evo.missed_per_time
+        )
         if np.any(interior > 0):
             return int(np.argmax(interior))
         return int(np.argmax(evo.missed_per_time))
@@ -303,13 +305,13 @@ def frame_bricks(
     cpn = float(evo.coupons[ti, spot_idx])
     opt_bricks = {k: float(evo.option_legs[k][ti, spot_idx]) for k in evo.option_keys}
     opt_total = sum(opt_bricks.values())
-    cost = float(evo.replication_cost[ti, spot_idx])
     fund = float(evo.funding[ti, spot_idx])
+    est = float(evo.estimated_value[ti, spot_idx])
     bricks = {
         "Zéro-coupon": zero,
         "Coupons": cpn,
         "Options": opt_total,
-        "Marge émetteur": 100.0 - cost,
+        "Marge émetteur": 100.0 - est,
     }
     return bricks, opt_bricks, fund
 
@@ -585,9 +587,10 @@ def anatomy_evolution(
     initial_margin = 100.0 - init_est
 
     obs_times = spec.obs_steps.astype(np.float64) * dt
-    first_call_time = (
-        float(eff_ts.first_call_time) if eff_ts.kind == "phoenix" else 0.0
-    )
+    if eff_ts.kind == "phoenix" and spec.first_call_step > 0:
+        first_call_time = float(min(spec.first_call_step, n_steps)) * dt
+    else:
+        first_call_time = 0.0
     engine = "closed_form" if use_cpn_bs else ENGINE
     elapsed_s = time.perf_counter() - start
     logger.debug(
@@ -630,6 +633,21 @@ def anatomy_evolution(
     )
 
 
+_NONPOS_OPTION_KEYS: frozenset[str] = frozenset({"Put KI vendu", "Call plafond vendu"})
+_NONNEG_OPTION_KEYS: frozenset[str] = frozenset({"Call acheté"})
+
+
+def _clamp_option_leg(key: str, values: np.ndarray, *, rate: float) -> np.ndarray:
+    """Preserve the no-arbitrage sign of option brick ``key`` after anchoring."""
+    if key in _NONPOS_OPTION_KEYS:
+        return np.minimum(values, 0.0)
+    if key in _NONNEG_OPTION_KEYS:
+        return np.maximum(values, 0.0)
+    if key == "Rappel anticipé":
+        return np.maximum(values, 0.0) if rate >= 0.0 else np.minimum(values, 0.0)
+    return values
+
+
 def anchor_inception(
     evo: AnatomyEvolution,
     result: PriceResult,
@@ -640,22 +658,28 @@ def anchor_inception(
     Applies a Gaussian-weighted additive shift
     ``w(S) = exp(-0.5 * ((S - 100) / 15)**2)`` across finite spots at ``ti = 0``
     so ``(t = 0, S = 100 %)`` matches the headline KPI strip identically without
-    creating a slope kink, while preserving exact accounting identities across
-    every finite cell. Always updates ``initial_margin`` from ``view``.
+    creating a slope kink, while preserving no-arbitrage leg signs and exact
+    accounting identities across every finite cell. Exact closed-form
+    Black-Scholes evolutions (``engine == "closed_form"``) are left untouched
+    so Monte-Carlo noise never corrupts analytical curves. Memory scenarios
+    with zero missed coupons at ``t = 0`` are anchored identically to the base
+    scenario at ``ti = 0`` while leaving ``ti >= 1`` untouched.
     """
+    if evo.engine == "closed_form":
+        return evo
+
     scale = 100.0 / float(evo.base_term_sheet.notional)
     init_margin = scale * float(view.issuer_margin)
     if (
         evo.scenario.ki_hit0
-        or evo.scenario.missed_cap > 0
         or evo.scenario.uncapped_override
+        or (evo.times.size > 0 and int(evo.missed_per_time[0]) > 0)
     ):
         return dataclasses.replace(evo, initial_margin=init_margin)
 
     i100 = nearest_spot_index(evo, 100.0)
-    if (
-        abs(float(evo.spots_pct[i100]) - 100.0) > 1e-6
-        or not np.isfinite(evo.estimated_value[0, i100])
+    if abs(float(evo.spots_pct[i100]) - 100.0) > 1e-6 or not np.isfinite(
+        evo.estimated_value[0, i100]
     ):
         return dataclasses.replace(evo, initial_margin=init_margin)
 
@@ -675,22 +699,29 @@ def anchor_inception(
 
     target_cpn = scale * float(result.bricks["Coupons"])
     delta_cpn = target_cpn - float(cpn[0, i100])
-    cpn[0, finite] = cpn[0, finite] + delta_cpn * w_fin
+    cpn[0, finite] = np.maximum(cpn[0, finite] + delta_cpn * w_fin, 0.0)
 
     if result.option_bricks and all(k in result.option_bricks for k in evo.option_keys):
         for k in evo.option_keys:
             target_leg = scale * float(result.option_bricks[k])
             delta_leg = target_leg - float(legs[k][0, i100])
-            legs[k][0, finite] = legs[k][0, finite] + delta_leg * w_fin
+            legs[k][0, finite] = _clamp_option_leg(
+                k, legs[k][0, finite] + delta_leg * w_fin, rate=evo.rate
+            )
     elif len(evo.option_keys) == 1:
         k0 = evo.option_keys[0]
         target_leg = scale * float(result.bricks["Options"])
         delta_leg = target_leg - float(legs[k0][0, i100])
-        legs[k0][0, finite] = legs[k0][0, finite] + delta_leg * w_fin
+        legs[k0][0, finite] = _clamp_option_leg(
+            k0, legs[k0][0, finite] + delta_leg * w_fin, rate=evo.rate
+        )
 
     target_fund = scale * float(view.funding_benefit)
     delta_fund = target_fund - float(fund[0, i100])
-    fund[0, finite] = fund[0, finite] + delta_fund * w_fin
+    shifted_fund = fund[0, finite] + delta_fund * w_fin
+    fund[0, finite] = (
+        np.maximum(shifted_fund, 0.0) if evo.funding_spread >= 0.0 else shifted_fund
+    )
 
     opt_sum_0 = np.zeros(int(np.count_nonzero(finite)), dtype=np.float64)
     for k in evo.option_keys:

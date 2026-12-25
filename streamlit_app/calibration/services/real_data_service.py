@@ -81,12 +81,27 @@ def load_snapshot(
 
     df = load_raw_dataframe(entry.file)
     n_raw = len(df)
-    # The constant underlying quote for the snapshot is ``spotPrice`` (one value
-    # per file); ``stockPrice`` varies row to row (it carries a per-row quote
-    # print, including the discarded dte=1 row), so ``stockPrice.iloc[0]`` gave
-    # a spot up to ~0.3 % off — shifting the moneyness filter and the OTM
-    # call/put side selection.
-    spot = float(df["spotPrice"].iloc[0])
+    # In ORATS SPX snapshots, ``stockPrice`` is the per-expiry implied forward
+    # (verified by ATM put-call parity to ~0.05 pt), whereas ``spotPrice`` can
+    # diverge from the option-implied spot by up to ~18 pts (creating up to
+    # -64 bps median discrepancy between mid prices and vendor IVs). Compute a
+    # single file-level forward-consistent spot from all expiries (dte >= 2)
+    # BEFORE applying the dte filter so ``spot`` stays invariant to the filter
+    # window while keeping mid prices and vendor IVs mutually consistent.
+    valid_fwd = df[
+        (df["dte"] >= 2) & df["stockPrice"].notna() & (df["stockPrice"] > 0)
+    ]
+    if not valid_fwd.empty:
+        exp_fwd = valid_fwd.groupby("expirDate", as_index=False).agg(
+            dte=("dte", "first"), stockPrice=("stockPrice", "median")
+        )
+        t_exp = (exp_fwd["dte"].astype(float) - 1.0) / 365.0
+        implied_spots = exp_fwd["stockPrice"].astype(float) * np.exp(
+            -(rate - dividend_yield) * t_exp
+        )
+        spot = float(np.median(implied_spots))
+    else:
+        spot = float(df["spotPrice"].iloc[0])
 
     df = df[(df["dte"] >= dte_min) & (df["dte"] <= dte_max)]
     df["moneyness"] = df["strike"] / spot
@@ -105,7 +120,6 @@ def load_snapshot(
         .drop_duplicates(subset=["expirDate", "strike"], keep="first")
         .sort_index()
     )
-    n_total = len(df)
 
     df["call_mid"] = 0.5 * (df["callBidPrice"].fillna(0) + df["callAskPrice"].fillna(0))
     df["put_mid"] = 0.5 * (df["putBidPrice"].fillna(0) + df["putAskPrice"].fillna(0))
@@ -119,11 +133,18 @@ def load_snapshot(
         # structure and biasing mean-reversion / vol-of-vol.
         T = (float(r["dte"]) - 1.0) / 365.0
         K = float(r["strike"])
-        is_call = K >= spot  # OTM convention — picks the more liquid side
+        # OTM convention anchored on the forward F(T) = S_0 * exp((r - q) * T),
+        # so no ITM calls (spot <= K < F(T)) sneak into the OTM strip.
+        forward = spot * float(np.exp((rate - dividend_yield) * T))
+        is_call = K >= forward
         if is_call:
+            bid_raw = float(r["callBidPrice"]) if pd.notna(r["callBidPrice"]) else None
+            ask_raw = float(r["callAskPrice"]) if pd.notna(r["callAskPrice"]) else None
             mid = float(r["call_mid"])
             iv = float(r["callMidIv"]) if pd.notna(r["callMidIv"]) else None
         else:
+            bid_raw = float(r["putBidPrice"]) if pd.notna(r["putBidPrice"]) else None
+            ask_raw = float(r["putAskPrice"]) if pd.notna(r["putAskPrice"]) else None
             mid = float(r["put_mid"])
             iv = float(r["putMidIv"]) if pd.notna(r["putMidIv"]) else None
         if (
@@ -135,12 +156,26 @@ def load_snapshot(
             or iv > IV_FILTER_MAX
         ):
             continue
+        bid = (
+            bid_raw
+            if (bid_raw is not None and np.isfinite(bid_raw) and bid_raw >= 0.0)
+            else None
+        )
+        ask = (
+            ask_raw
+            if (ask_raw is not None and np.isfinite(ask_raw) and ask_raw >= 0.0)
+            else None
+        )
+        if bid is not None and ask is not None and ask < bid:
+            bid, ask = None, None
         quotes.append(
             OptionQuote(
                 strike=K,
                 maturity=T,
                 is_call=bool(is_call),
                 market_price=mid,
+                bid=bid,
+                ask=ask,
                 implied_vol=iv,
             )
         )

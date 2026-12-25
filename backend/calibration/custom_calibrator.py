@@ -28,6 +28,7 @@ Created: 2026
 
 from __future__ import annotations
 
+import inspect
 import time
 from typing import Any
 
@@ -91,11 +92,10 @@ class CustomTerminalSimulator:
     consumed by :func:`price_surface_mc`.
 
     Unlike :class:`~backend.simulation.models.generic_euler.GenericEulerSimulator`,
-    every normal is drawn from the **injected** ``rng`` (never the global NumPy
-    RNG), so the surface pricer's common-random-number seed yields a smooth
-    objective across optimizer evaluations, and antithetic variates are
-    supported. Risk-neutral with ``q = 0`` (consistent with the existing
-    nonaffine MC path, whose synthetic surfaces are dividend-free).
+    every normal is drawn from the **injected** ``rng`` (never mutating the
+    global NumPy RNG state), so the surface pricer's common-random-number seed
+    yields a smooth objective across optimizer evaluations, and antithetic
+    variates and continuous dividend yield ``q`` are supported.
     """
 
     def __init__(
@@ -105,7 +105,18 @@ class CustomTerminalSimulator:
         self._steps_per_year = int(steps_per_year)
         self._drift = model.drift
         self._diffusion = model.diffusion
-        self._has_jump = callable(getattr(model, "jump", None))
+        jump_fn = getattr(model, "jump", None)
+        self._has_jump = callable(jump_fn)
+        self._jump_accepts_rng = False
+        if self._has_jump:
+            try:
+                sig = inspect.signature(jump_fn)
+                self._jump_accepts_rng = "rng" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                self._jump_accepts_rng = False
         self._has_stoch_vol = callable(
             getattr(model, "variance_drift", None)
         ) and callable(getattr(model, "variance_diffusion", None))
@@ -137,46 +148,60 @@ class CustomTerminalSimulator:
         n_paths: int,
         rng: np.random.Generator,
         antithetic: bool = True,
+        q: float = 0.0,
     ) -> np.ndarray:
         """Simulate terminal prices ``S(T)`` — shape ``(n_paths,)``."""
         n_paths = int(n_paths)
         n_steps = max(2, round(self._steps_per_year * float(t)))
         dt = float(t) / n_steps
         sqrt_dt = np.sqrt(dt)
+        q_val = float(q)
 
-        # The optional jump() hook draws from the *global* NumPy RNG; reseed it
-        # deterministically from the injected generator so the same mc_seed
-        # reproduces the same surfaces across optimizer evaluations (CRN).
-        if self._has_jump:
+        # User-defined jump() hooks that pre-date injected RNGs may draw from
+        # NumPy's legacy global RNG. Isolate any legacy seeding by saving and
+        # restoring the global RNG state so callers never see global state leak.
+        use_legacy_jump_rng = self._has_jump and not self._jump_accepts_rng
+        saved_global_rng_state = (
+            np.random.get_state() if use_legacy_jump_rng else None
+        )
+        if use_legacy_jump_rng:
             np.random.seed(int(rng.integers(0, 2**31 - 1)))
 
-        s = np.full(n_paths, float(s0), dtype=np.float64)
-        v: Any = np.full(n_paths, self._v0) if self._has_stoch_vol else self._v0
-        sqrt_1mrho2 = (
-            np.sqrt(max(0.0, 1.0 - self._rho**2)) if self._has_stoch_vol else 0.0
-        )
+        try:
+            s = np.full(n_paths, float(s0), dtype=np.float64)
+            v: Any = np.full(n_paths, self._v0) if self._has_stoch_vol else self._v0
+            sqrt_1mrho2 = (
+                np.sqrt(max(0.0, 1.0 - self._rho**2)) if self._has_stoch_vol else 0.0
+            )
 
-        for j in range(n_steps):
-            t_j = j * dt
-            z1 = self._normals(rng, n_paths, antithetic)
-            drift_val = np.asarray(self._drift(s, v, t_j, r, 0.0), dtype=float)
-            diff_val = np.asarray(self._diffusion(s, v, t_j), dtype=float)
-            s = s + drift_val * dt + diff_val * sqrt_dt * z1
-            if self._has_jump:
-                s = s + np.asarray(self._model.jump(s, dt), dtype=float)
-            np.maximum(s, 1e-10, out=s)
+            for j in range(n_steps):
+                t_j = j * dt
+                z1 = self._normals(rng, n_paths, antithetic)
+                drift_val = np.asarray(self._drift(s, v, t_j, r, q_val), dtype=float)
+                diff_val = np.asarray(self._diffusion(s, v, t_j), dtype=float)
+                s = s + drift_val * dt + diff_val * sqrt_dt * z1
+                if self._has_jump:
+                    if self._jump_accepts_rng:
+                        jump_delta = self._model.jump(s, dt, rng=rng)
+                    else:
+                        jump_delta = self._model.jump(s, dt)
+                    s = s + np.asarray(jump_delta, dtype=float)
+                np.maximum(s, 1e-10, out=s)
 
-            if self._has_stoch_vol:
-                z_indep = self._normals(rng, n_paths, antithetic)
-                z2 = self._rho * z1 + sqrt_1mrho2 * z_indep
-                vd = np.asarray(self._model.variance_drift(v, s, t_j), dtype=float)
-                vdiff = np.asarray(
-                    self._model.variance_diffusion(v, s, t_j), dtype=float
-                )
-                v = v + vd * dt + vdiff * sqrt_dt * z2
-                np.maximum(v, 1e-10, out=v)
+                if self._has_stoch_vol:
+                    z_indep = self._normals(rng, n_paths, antithetic)
+                    z2 = self._rho * z1 + sqrt_1mrho2 * z_indep
+                    vd = np.asarray(self._model.variance_drift(v, s, t_j), dtype=float)
+                    vdiff = np.asarray(
+                        self._model.variance_diffusion(v, s, t_j), dtype=float
+                    )
+                    v = v + vd * dt + vdiff * sqrt_dt * z2
+                    np.maximum(v, 1e-10, out=v)
 
-        return s
+            return s
+        finally:
+            if saved_global_rng_state is not None:
+                np.random.set_state(saved_global_rng_state)
 
 
 class CustomModelCalibrator(BaseCalibrator):

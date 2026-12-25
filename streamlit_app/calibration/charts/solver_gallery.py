@@ -44,13 +44,16 @@ def _base_figure(title: str, sub: str) -> go.Figure:
         hovertemplate="optimum<extra></extra>",
     ))
     sub_color = COLORS["text_dim"]
+    # Use double quotes around the style attribute because FONT_FAMILY embeds
+    # single-quoted font names (e.g. 'Inter'), and omit redundant <b> tags
+    # (Streamlit's Plotly theme already bolds figure titles).
     sub_html = (
-        f"<span style='font-size:0.78rem;color:{sub_color};"
-        f"font-family:{FONT_FAMILY}'>{sub}</span>"
+        f'<span style="font-size:0.78rem;color:{sub_color};'
+        f'font-family:{FONT_FAMILY}">{sub}</span>'
     )
     apply_lab_theme(
         fig, height=320,
-        title=f"<b>{title}</b><br>{sub_html}",
+        title=f"{title}<br>{sub_html}",
         legend_horizontal=False,
         margin=(40, 20, 60, 30),
     )

@@ -275,36 +275,13 @@ def render_3d_tab(
         len(positions) == 1
         and stock_position is None
         and positions[0].get("instrument_class", "vanilla") == "vanilla"
-    ) or (len(positions) == 0 and stock_position is None)
+    )
     is_single_exotic_leg = (
         len(positions) == 1
         and stock_position is None
         and positions[0].get("instrument_class", "vanilla") != "vanilla"
     )
     is_single_leg = is_single_vanilla_leg
-
-    if not positions and not stock_position:
-        st.markdown(
-            """
-        <div style="
-            background: linear-gradient(135deg, #e0f2fe 0%, #f0f9ff 100%);
-            border: 1px solid #7dd3fc;
-            border-radius: 10px;
-            padding: 1rem 1.25rem;
-            margin-bottom: 1.5rem;
-            display: flex;
-            align-items: center;
-            gap: 0.75rem;
-        ">
-            <div style="font-size: 1.25rem;">ℹ️</div>
-            <div>
-                <div style="font-weight: 600; color: #0c4a6e; font-size: 0.9rem;">No Positions</div>
-                <div style="color: #0369a1; font-size: 0.8rem;">Add positions using the sidebar to begin analysis</div>
-            </div>
-        </div>
-        """,
-            unsafe_allow_html=True,
-        )
 
     # Get position details for strike variation
     if positions:
@@ -318,44 +295,12 @@ def render_3d_tab(
         position_type = "long"
         quantity = 1
 
-    # Surface type toggle buttons (like P&L Profile)
-    st.markdown(
-        """
-    <div style="
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        margin-bottom: 1rem;
-    ">
-        <span style="font-size: 0.8rem; color: #64748b; font-weight: 500;">Vary by:</span>
-    </div>
-    """,
-        unsafe_allow_html=True,
+    # Harmonized Vary By controls matching Tabs 1-4 (icons + info banner)
+    from components.metrics import render_chart_controls
+
+    surface_type = render_chart_controls(
+        "3d_surface", is_single_leg=is_single_leg, spot_price=spot_price
     )
-
-    # Initialize session state for 3D surface type
-    if "3d_surface_type" not in st.session_state:
-        st.session_state["3d_surface_type"] = "DTE"
-
-    # Create toggle buttons
-    if is_single_leg:
-        btn_cols = st.columns([1, 1, 1, 3])
-        options = ["DTE", "IV", "Strike"]
-    else:
-        btn_cols = st.columns([1, 1, 4])
-        options = ["DTE", "IV"]
-
-    for i, opt in enumerate(options):
-        with btn_cols[i]:
-            is_selected = st.session_state["3d_surface_type"] == opt
-            if st.button(
-                opt,
-                key=f"3d_surface_btn_{opt}",
-                type="primary" if is_selected else "secondary",
-                width="stretch",
-            ):
-                st.session_state["3d_surface_type"] = opt
-                st.rerun()
 
     # Inform user when Strike variation is unavailable for exotic legs
     if is_single_exotic_leg:
@@ -364,45 +309,35 @@ def render_3d_tab(
             "(DTE and IV variation still work)."
         )
 
-    surface_type = st.session_state["3d_surface_type"]
-
-    # Controls in a clean card
-    st.markdown(
-        """
-    <div style="
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 1rem 1.5rem;
-        margin-bottom: 1rem;
-        margin-top: 1rem;
-    ">
-        <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px; color: #64748b; margin-bottom: 0.75rem; font-weight: 600;">
+    # Controls wrapped inside a real bordered container (no empty floating div)
+    with st.container(border=True):
+        st.markdown(
+            """
+        <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px; color: #475569; margin-bottom: 0.5rem; font-weight: 600;">
             Surface Configuration
         </div>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-
-    col1, col2 = st.columns([3, 3])
-
-    with col1:
-        selected_greek = st.selectbox(  # pyright: ignore[reportCallIssue]
-            "Greek",
-            options=GREEK_NAMES,
-            format_func=lambda x: GREEK_TITLES.get(x, x.capitalize()),
-            index=1,  # Default to delta
-            help="Select which Greek to visualize",
+        """,
+            unsafe_allow_html=True,
         )
 
-    with col2:
-        colorscale = st.selectbox(
-            "Color Scheme",
-            SURFACE_COLORSCALES["alternatives"] + [SURFACE_COLORSCALES["default"]],
-            index=len(SURFACE_COLORSCALES["alternatives"]),  # Default to Viridis
-            help="Choose the color palette for the surface",
-        )
+        col1, col2 = st.columns([3, 3])
+
+        with col1:
+            selected_greek = st.selectbox(  # pyright: ignore[reportCallIssue]
+                "Greek",
+                options=GREEK_NAMES,
+                format_func=lambda x: GREEK_TITLES.get(x, x.capitalize()),
+                index=1,  # Default to delta
+                help="Select which Greek to visualize",
+            )
+
+        with col2:
+            colorscale = st.selectbox(
+                "Color Scheme",
+                SURFACE_COLORSCALES["alternatives"] + [SURFACE_COLORSCALES["default"]],
+                index=len(SURFACE_COLORSCALES["alternatives"]),  # Default to Viridis
+                help="Choose the color palette for the surface",
+            )
 
     st.markdown("<div style='height: 0.5rem'></div>", unsafe_allow_html=True)
 
@@ -481,14 +416,14 @@ def _render_3d_info_boxes(
             border-radius: 10px;
             padding: 1rem 1.25rem;
         ">
-            <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px; color: #64748b; margin-bottom: 0.5rem; font-weight: 600;">
+            <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px; color: #475569; margin-bottom: 0.5rem; font-weight: 600;">
                 Current Parameters
             </div>
             <div style="font-size: 0.85rem; color: #334155; line-height: 1.8;">
-                <div><span style="color: #64748b;">Greek:</span> <strong>{greek_title}</strong></div>
-                <div><span style="color: #64748b;">Varying:</span> <strong>{variation_desc}</strong></div>
-                <div><span style="color: #64748b;">Options:</span> <strong>{option_count}</strong></div>
-                <div><span style="color: #64748b;">Stock:</span> <strong>{"Yes" if stock_count else "No"}</strong></div>
+                <div><span style="color: #475569;">Greek:</span> <strong>{greek_title}</strong></div>
+                <div><span style="color: #475569;">Varying:</span> <strong>{variation_desc}</strong></div>
+                <div><span style="color: #475569;">Options:</span> <strong>{option_count}</strong></div>
+                <div><span style="color: #475569;">Stock:</span> <strong>{"Yes" if stock_count else "No"}</strong></div>
             </div>
         </div>
         """,

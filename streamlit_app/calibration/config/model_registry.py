@@ -479,7 +479,10 @@ GJR_Q_SPEC = ModelSpec(
     display_name="GJR-GARCH-Q (risk-neutral)",
     params=(
         # omega/alpha/beta sliders aligned with the P-family — LRNVR-invariant.
-        # Only γ stays Q-specific (γ* = γ + λ, positive on this side).
+        # Under Duan (1995) LRNVR (z = z* - λ), GJR-GARCH becomes
+        # (α + γ·1{z* < λ})(z* - λ)^2 rather than a pure additive shift γ* = γ + λ;
+        # the Q-measure model here calibrates an effective risk-neutral γ directly
+        # under Q (coinciding with the P-measure forward map when λ = 0).
         ParamSpec(
             "omega",
             "ω (variance intercept)",
@@ -520,8 +523,8 @@ GJR_Q_SPEC = ModelSpec(
             0.3,
             0.02,
             "%.3f",
-            "Risk-neutral leverage-indicator coefficient (γ* = γ + λ): extra "
-            "ARCH on negative shocks → skew. Stationarity needs β + α + γ/2 < 1.",
+            "Risk-neutral leverage-indicator coefficient under Q (extra ARCH on "
+            "negative shocks → skew). Stationarity needs β + α + γ/2 < 1.",
         ),
         ParamSpec(
             "h0",
@@ -640,9 +643,9 @@ GJR_SPEC = ModelSpec(
             0.04,
             0.01,
             "%.3f",
-            "Physical-measure (P) leverage-indicator coefficient "
-            "(non-negative). Risk-neutral pricing uses γ* = γ + λ "
-            "(forward map assumes λ = 0).",
+            "Physical-measure (P) leverage-indicator coefficient (non-negative). "
+            "Under Duan LRNVR with λ != 0 the indicator threshold shifts to z* < λ "
+            "(unlike NGARCH's pure γ* = γ + λ); the Diagnostics forward map assumes λ = 0.",
         ),
     ),
 )
@@ -739,12 +742,12 @@ def default_solver(model_key: str) -> str | None:
 def supported_objectives(model_key: str) -> tuple[str, ...]:
     """Objective functions the user can pick for this model.
 
-    Surface models (Heston/Bates/Merton) support the full catalogue:
-    price MSE, vega-weighted, spread-weighted, relative/log, Huber, and
-    IV MSE (the latter falling back to vega_weighted under LM-JAX).
-    GARCH-family calibration is MLE-on-returns and does not consume an
-    objective function in the same sense — we return an empty tuple so
-    the UI masks the selector.
+    Surface models (Heston/Bates/Merton/Heston-Nandi/GARCH-Q) support the full
+    catalogue: price MSE, IV MSE (natively JAX-differentiated under LM-JAX via
+    an implicit-function-theorem custom JVP), vega-weighted, spread-weighted,
+    relative/log, and Huber. GARCH-family calibration is MLE-on-returns and
+    does not consume an objective function in the same sense — we return an
+    empty tuple so the UI masks the selector.
     """
     if model_key == "custom":
         # Same catalogue minus spread_weighted — synthetic / most snapshot

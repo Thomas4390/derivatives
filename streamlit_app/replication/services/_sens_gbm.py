@@ -71,6 +71,7 @@ from backend.utils.logging import get_logger
 from streamlit_app.replication.services._sens_common import (
     SpecKey,
     SpecShape,
+    bgk_adjust_spec,
     bind_numbers,
     block_se,
     n_steps_for,
@@ -125,7 +126,7 @@ def _compiled(
     obs_t = np.asarray(template.obs_steps, dtype=np.float64) * (T / n_steps)
     dt = T / n_steps
 
-    def value(nums, s0, r, q, sigmas, z):  # noqa: ANN001, ANN202
+    def value(nums, s0, r, q, sigmas, z):
         # Traced arrays where the backend annotations say ndarray / float.
         spec_r = dataclasses.replace(
             bind_numbers(template, nums),
@@ -192,7 +193,13 @@ def gbm_problem(
     """Note of ``ts`` under GBM at the ATM vol of its maturity, on the AAD grid."""
     T = float(ts.maturity)
     n_steps = n_steps_for(T)
-    spec = note_spec_from_product(ts.build_note(), n_steps, market.rate)
+    sigma = market.atm_vol(T)
+    spec = bgk_adjust_spec(
+        note_spec_from_product(ts.build_note(), n_steps, market.rate),
+        T,
+        n_steps,
+        sigma,
+    )
     edges = term_edges(market, T)
     fixing = float(market.spot)
     values, vg = _compiled(
@@ -204,7 +211,7 @@ def gbm_problem(
         n_steps=n_steps,
         edges=edges,
         fixing=fixing,
-        sigma=market.atm_vol(T),
+        sigma=sigma,
         z=_normals(n_paths, n_steps, seed),
         eps=float(eps),
         _values=values,
@@ -296,17 +303,17 @@ def _bench_fns(
     n_steps = int(spec.obs_steps[-1])
     dt = T / n_steps
 
-    def value(sigmas, s0, r, q, z):  # noqa: ANN001, ANN202
+    def value(sigmas, s0, r, q, z):
         raw = gbm_term_paths_jax(s0, r, q, sigmas, T, z)
         paths = apply_decrement_paths_jax(
             raw, fixing, spec.decrement_mode, spec.decrement_rate, q, dt
         )
         return jnp.mean(note_payoff_jax(spec, paths, eps, fixing=fixing))
 
-    def fd_smooth(sigmas, s0, r, q, z, h_smooth):  # noqa: ANN001, ANN202
+    def fd_smooth(sigmas, s0, r, q, z, h_smooth):
         eye = jnp.eye(n_buckets, dtype=sigmas.dtype)
 
-        def one_bucket(e):  # noqa: ANN001, ANN202
+        def one_bucket(e):
             return (
                 value(sigmas + h_smooth * e, s0, r, q, z)
                 - value(sigmas - h_smooth * e, s0, r, q, z)
@@ -358,7 +365,9 @@ def aad_vs_fd(
     spec = note_spec_from_product(ts.build_note(), n_steps, market.rate)
     s, r, q = market.spot, market.rate, market.dividend_yield
     sigma, dt = market.atm_vol(T), T / n_steps
-    z = np.array(_normals(n_paths, n_steps, seed), dtype=np.float64, order="C", copy=True)
+    z = np.array(
+        _normals(n_paths, n_steps, seed), dtype=np.float64, order="C", copy=True
+    )
     zj = jnp.asarray(z)
     key, model = SpecKey.of(spec), ("gbm", np.array([sigma]))
     h, h_smooth = SENS_BENCH_VOL_BUMP, SENS_BENCH_SMOOTH_FD_BUMP
@@ -384,15 +393,12 @@ def aad_vs_fd(
         )
         bucket_of = (np.arange(n_steps) * nb) // n_steps
 
-        def fd_all() -> np.ndarray:
+        def fd_all(bo: np.ndarray = bucket_of, count: int = nb) -> np.ndarray:
             return np.array(
                 [
-                    (
-                        fd_price(bucket_of == b, sigma + h)
-                        - fd_price(bucket_of == b, sigma - h)
-                    )  # noqa: B023
+                    (fd_price(bo == b, sigma + h) - fd_price(bo == b, sigma - h))
                     / (2.0 * h)
-                    for b in range(nb)  # noqa: B023
+                    for b in range(count)
                 ]
             )
 

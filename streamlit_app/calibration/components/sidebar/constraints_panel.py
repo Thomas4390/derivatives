@@ -60,14 +60,14 @@ def _format_mode(label: str) -> str:
 
 
 _FELLER_HELP = (
-    "How the Feller condition **2κθ > α²** (strictly positive variance) is "
+    "How the Feller condition **2κσ² > α²** (strictly positive variance) is "
     "treated during calibration:\n\n"
     "- **Off** — no constraint; the optimiser is free to land in the "
     "Feller-violating region (the empirically realistic regime for equity "
     "index surfaces).\n"
     "- **Soft penalty** — violations are penalised in the loss with the weight "
     "below; Feller is *discouraged* but still reachable (legacy default).\n"
-    "- **Hard enforce** — α is reparametrised so α ≤ √(2κθ) always holds; "
+    "- **Hard enforce** — α is reparametrised so α ≤ √(2κσ²) always holds; "
     "Feller is *guaranteed* at the cost of fit quality."
 )
 
@@ -102,7 +102,8 @@ def render(candidates: tuple[str, ...]) -> dict[str, Any]:
     if has_feller:
         _render_feller(settings)
     if has_stationarity:
-        _render_stationarity(settings)
+        stat_candidates = tuple(c for c in candidates if c in _STATIONARITY_MODELS)
+        _render_stationarity(settings, stat_candidates)
 
     state_manager.update(calib_constraint_settings=settings)
     return settings
@@ -119,7 +120,7 @@ def _render_feller(settings: dict[str, Any]) -> None:
         current_mode = "soft"
     options = list(_MODE_LABELS.values())
     picked_label = st.segmented_control(
-        "Feller condition  2κθ > α²",
+        "Feller condition  2κσ² > α²",
         options=options,
         default=_MODE_LABELS[current_mode],
         selection_mode="single",
@@ -153,12 +154,12 @@ def _render_feller(settings: dict[str, Any]) -> None:
 
     if mode == "off":
         st.caption(
-            "ℹ️  Feller free — calibrated κ, θ, α may violate 2κθ > α² "
+            "ℹ️  Feller free — calibrated κ, σ², α may violate 2κσ² > α² "
             "(variance can touch zero)."
         )
     elif mode == "hard":
         st.caption(
-            "✅  Feller guaranteed — α is capped at √(2κθ) by reparametrisation."
+            "✅  Feller guaranteed — α is capped at √(2κσ²) by reparametrisation."
         )
     else:
         st.caption("⚖️  Feller penalised — violations are discouraged, not forbidden.")
@@ -167,17 +168,39 @@ def _render_feller(settings: dict[str, Any]) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Stationarity (Heston-Nandi GARCH)
+# Stationarity (GARCH-Q / Heston-Nandi)
 # --------------------------------------------------------------------------- #
 
 
-def _render_stationarity(settings: dict[str, Any]) -> None:
+_PERSISTENCE_EXPR: dict[str, str] = {
+    "heston_nandi": "β + αγ²",
+    "ngarch_q": "β + α(1+γ²)",
+    "garch_q": "β + α",
+    "gjr_q": "β + α + γ/2",
+}
+
+
+def _stationarity_formula_label(candidates: tuple[str, ...]) -> str:
+    """Model-specific persistence expression for the active candidates."""
+    exprs = [
+        _PERSISTENCE_EXPR[c] for c in candidates if c in _PERSISTENCE_EXPR
+    ]
+    unique = list(dict.fromkeys(exprs))
+    if len(unique) == 1:
+        return unique[0]
+    return "persistence"
+
+
+def _render_stationarity(
+    settings: dict[str, Any], candidates: tuple[str, ...] = ()
+) -> None:
+    expr = _stationarity_formula_label(candidates)
     current_mode = str(settings.get("stationarity_mode", "soft")).lower()
     if current_mode not in _MODE_LABELS:
         current_mode = "soft"
     options = list(_MODE_LABELS.values())
     picked_label = st.segmented_control(
-        "GARCH stationarity  (persistence < 1)",
+        f"GARCH stationarity  ({expr} < 1)",
         options=options,
         default=_MODE_LABELS[current_mode],
         selection_mode="single",
@@ -204,8 +227,8 @@ def _render_stationarity(settings: dict[str, Any]) -> None:
                 step=PENALTY_WEIGHT_STEP,
                 help=(
                     "Strength of the soft stationarity penalty added to the "
-                    "loss. 0 ≈ Off; higher values push the fit toward "
-                    "β + αγ² < 1 (default 1000)."
+                    f"loss. 0 ≈ Off; higher values push the fit toward "
+                    f"{expr} < 1 (default 1000)."
                 ),
                 key="constraint_stationarity_weight",
             )
@@ -213,13 +236,13 @@ def _render_stationarity(settings: dict[str, Any]) -> None:
 
     if mode == "off":
         st.caption(
-            "ℹ️  Stationarity free — calibrated β + αγ² may exceed 1 "
+            f"ℹ️  Stationarity free — calibrated {expr} may exceed 1 "
             "(unconditional variance diverges)."
         )
     elif mode == "hard":
         st.caption(
-            "✅  Stationarity guaranteed — γ is capped so β + αγ² < 1 by "
-            "reparametrisation."
+            f"✅  Stationarity guaranteed — parameters are capped so {expr} < 1 "
+            "by construction."
         )
     else:
         st.caption(

@@ -62,9 +62,9 @@ from services.state_manager import consume_pending_snapshot, init_session_state
 from services.structured_pricing_adapter import (
     calculate_structured_greeks_3d_dte,
     calculate_structured_greeks_3d_iv,
-    calculate_structured_surfaces,
 )
 
+from streamlit_app.common.plotly_fullscreen_fix import inject_plotly_fullscreen_fix
 from streamlit_app.i18n import activate_translation, language_selector, t
 from streamlit_app.i18n.catalog_options_greeks import OPTIONS_GREEKS_EN_TO_FR
 
@@ -76,11 +76,12 @@ st.set_page_config(
     page_title=t("Options Greeks Explorer", "Explorateur des Greeks d’options"),
     page_icon="📊",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 # Inject custom CSS styles
 inject_styles()
+inject_plotly_fullscreen_fix()
 
 # Language selector (EN | FR) and runtime translation bridge
 language_selector()
@@ -169,21 +170,10 @@ if sp_mode and sp_config:
     sp_result = st.session_state.get("sp_result", {})
     entry_price = sp_result.get("price", 0.0)
 
-    with st.spinner(
-        "Calculating structured product surfaces (MC, may take a few minutes)..."
-    ):
-        all_data = calculate_structured_surfaces(
-            product_type=sp_config["product_type"],
-            product_params_json=sp_config["product_params_json"],
-            model_type=sp_config["model_type"],
-            model_params_json=sp_config["model_params_json"],
-            spot=sp_config["spot"],
-            rate=sp_config["rate"],
-            dividend_yield=sp_config.get("dividend_yield", 0.0),
-            spot_range_tuple=tuple(spot_range.tolist()),
-            entry_price=entry_price,
-            seed=sp_config.get("seed"),
-        )
+    # Tabs 1-5 currently render "under development" notices for structured
+    # products, so skip the expensive MC surface computation until those views
+    # are re-enabled.
+    all_data = {"pnl_data": {}, "greeks_data": {}}
 
     # 3D functions: wrap sp_config into the JSON expected by surface_3d.py
     sp_config_with_entry = dict(sp_config)

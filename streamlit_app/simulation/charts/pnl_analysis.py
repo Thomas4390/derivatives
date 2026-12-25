@@ -50,9 +50,9 @@ def render_payoff_with_distribution(
     terminal = result.terminal_prices
     n = len(terminal)
 
-    # Subsample for performance
+    # Subsample for performance (deterministic local RNG — never mutates global np.random)
     if n > max_scatter:
-        idx = np.random.choice(n, max_scatter, replace=False)
+        idx = np.random.default_rng(42).choice(n, max_scatter, replace=False)
     else:
         idx = np.arange(n)
 
@@ -316,6 +316,89 @@ def render_payoff_with_distribution(
 _BASE_TRACES = 4  # profit scatter, loss scatter, profit hist, loss hist
 
 
+def _compute_midlife_breakevens(
+    be_spot_grid: np.ndarray,
+    position_arrays: dict,
+    step_idx: int,
+    n_steps: int,
+    tau: float,
+    rate: float,
+    sigma: float,
+    time_to_expiry: float,
+    leg_sigmas: np.ndarray,
+    q: float = 0.0,
+    multiplier: float = 100.0,
+) -> np.ndarray:
+    """Compute mid-life breakeven spots for vanilla AND exotic option strategies.
+
+    When exotic legs are present, evaluates the true exotic MTM curve via
+    ``compute_mtm_pnl_at_step`` instead of erroneously applying vanilla BS to
+    exotic strikes (e.g. Power Call K=10,000 or Digital payout).
+    """
+    from scipy.stats import norm as sp_norm
+    from services.simulation_runner import compute_mtm_pnl_at_step, has_exotic_legs
+
+    from backend.portfolio.pnl import find_breakeven_points
+
+    if has_exotic_legs(position_arrays):
+        grid_paths = np.repeat(be_spot_grid[:, None], n_steps + 1, axis=1)
+        be_pnl = compute_mtm_pnl_at_step(
+            paths=grid_paths,
+            step_idx=step_idx,
+            position_arrays=position_arrays,
+            rate=rate,
+            sigma=sigma,
+            time_to_expiry=time_to_expiry,
+            multiplier=multiplier,
+            sigmas=leg_sigmas,
+            q=q,
+        )
+        return find_breakeven_points(be_pnl, be_spot_grid)
+
+    strikes = position_arrays["strikes"]
+    option_types = position_arrays["option_types"]
+    position_types = position_arrays["position_types"]
+    quantities = position_arrays["quantities"]
+    premiums = position_arrays["premiums"]
+    stock_qty = position_arrays.get("stock_quantity", 0.0)
+    stock_entry = position_arrays.get("stock_entry_price", 0.0)
+
+    be_pnl = np.zeros_like(be_spot_grid)
+    for j in range(len(strikes)):
+        K = strikes[j]
+        is_call = option_types[j] == 1
+        d = position_types[j]
+        qty = quantities[j]
+        prem = premiums[j]
+        sig_j = float(leg_sigmas[j]) if j < len(leg_sigmas) else sigma
+
+        if tau < 1e-10:
+            v = (
+                np.maximum(be_spot_grid - K, 0)
+                if is_call
+                else np.maximum(K - be_spot_grid, 0)
+            )
+        else:
+            sqrt_tau = np.sqrt(tau)
+            df_r = np.exp(-rate * tau)
+            df_q = np.exp(-q * tau)
+            d1 = (np.log(be_spot_grid / K) + (rate - q + 0.5 * sig_j**2) * tau) / (
+                sig_j * sqrt_tau
+            )
+            d2 = d1 - sig_j * sqrt_tau
+            if is_call:
+                v = be_spot_grid * df_q * sp_norm.cdf(d1) - K * df_r * sp_norm.cdf(d2)
+            else:
+                v = K * df_r * sp_norm.cdf(-d2) - be_spot_grid * df_q * sp_norm.cdf(-d1)
+
+        be_pnl += d * (v - prem) * qty * multiplier
+
+    if stock_qty != 0.0:
+        be_pnl += stock_qty * (be_spot_grid - stock_entry)
+
+    return find_breakeven_points(be_pnl, be_spot_grid)
+
+
 def render_pnl_by_dte(
     result: SimulationResult,
     position_arrays: dict,
@@ -351,16 +434,9 @@ def render_pnl_by_dte(
     q : float
         Continuous dividend yield, carried into the revaluation.
     """
-    from scipy.stats import norm as sp_norm
-    from backend.portfolio.pnl import find_breakeven_points
     from utils.leg_vols import per_leg_implied_vols
 
     strikes = position_arrays["strikes"]
-    option_types = position_arrays["option_types"]
-    position_types = position_arrays["position_types"]
-    quantities = position_arrays["quantities"]
-    premiums = position_arrays["premiums"]
-    multiplier = 100.0
     n_legs = len(strikes)
 
     if n_legs == 0:
@@ -370,15 +446,12 @@ def render_pnl_by_dte(
     n_steps = result.n_steps
     dt = time_to_expiry / n_steps
 
-    # Subsample for performance
+    # Subsample for performance (local RNG — never mutates global np.random)
     if n_paths > max_scatter:
-        idx = np.random.choice(n_paths, max_scatter, replace=False)
+        idx = np.random.default_rng(42).choice(n_paths, max_scatter, replace=False)
     else:
         idx = np.arange(n_paths)
     paths = result.price_paths[idx]
-
-    stock_qty = position_arrays.get("stock_quantity", 0.0)
-    stock_entry = position_arrays.get("stock_entry_price", 0.0)
 
     # Per-leg implied vol: makes the mid-life revaluation reproduce the premiums
     # the legs were opened at, whatever engine priced them.
@@ -444,45 +517,18 @@ def render_pnl_by_dte(
             # Use pre-computed breakevens (exact for exotics)
             all_breakevens[dte] = terminal_breakevens
         else:
-            # Theoretical BS payoff curve → breakevens
-            be_pnl = np.zeros_like(be_spot_grid)
-            for j in range(n_legs):
-                K = strikes[j]
-                is_call = option_types[j] == 1
-                d = position_types[j]
-                qty = quantities[j]
-                prem = premiums[j]
-                sig_j = float(leg_sigmas[j]) if j < len(leg_sigmas) else sigma
-
-                if tau < 1e-10:
-                    v = (
-                        np.maximum(be_spot_grid - K, 0)
-                        if is_call
-                        else np.maximum(K - be_spot_grid, 0)
-                    )
-                else:
-                    sqrt_tau = np.sqrt(tau)
-                    df_r = np.exp(-rate * tau)
-                    df_q = np.exp(-q * tau)
-                    d1 = (
-                        np.log(be_spot_grid / K) + (rate - q + 0.5 * sig_j**2) * tau
-                    ) / (sig_j * sqrt_tau)
-                    d2 = d1 - sig_j * sqrt_tau
-                    if is_call:
-                        v = be_spot_grid * df_q * sp_norm.cdf(d1) - K * df_r * sp_norm.cdf(
-                            d2
-                        )
-                    else:
-                        v = K * df_r * sp_norm.cdf(-d2) - be_spot_grid * df_q * sp_norm.cdf(
-                            -d1
-                        )
-
-                be_pnl += d * (v - prem) * qty * multiplier
-
-            if stock_qty != 0.0:
-                be_pnl += stock_qty * (be_spot_grid - stock_entry)
-
-            all_breakevens[dte] = find_breakeven_points(be_pnl, be_spot_grid)
+            all_breakevens[dte] = _compute_midlife_breakevens(
+                be_spot_grid=be_spot_grid,
+                position_arrays=position_arrays,
+                step_idx=step_idx,
+                n_steps=n_steps,
+                tau=tau,
+                rate=rate,
+                sigma=sigma,
+                time_to_expiry=time_to_expiry,
+                leg_sigmas=leg_sigmas,
+                q=q,
+            )
 
     # ── Determine max breakeven count (for fixed trace count per DTE) ─
     max_be = max((len(b) for b in all_breakevens.values()), default=0)
@@ -884,9 +930,9 @@ def render_3d_pnl_chart(
     realized_vol = result.realized_volatility(annualization_factor=ann_factor) * 100
     n = len(terminal)
 
-    # Subsample for performance
+    # Subsample for performance (local RNG — never mutates global np.random)
     if n > max_points:
-        idx = np.random.choice(n, max_points, replace=False)
+        idx = np.random.default_rng(42).choice(n, max_points, replace=False)
     else:
         idx = np.arange(n)
 
@@ -1079,9 +1125,9 @@ def render_vol_pnl_scatter(
     # Conditional mean / std of P&L per realized-vol bin (uses ALL paths).
     cx, cm, cs = _vol_pnl_conditional_mean(rv_all, pnl_all, n_bins)
 
-    # Scatter cloud (subsampled for performance), split by P&L sign.
+    # Scatter cloud (subsampled for performance with local RNG), split by P&L sign.
     if n > max_points:
-        sub = np.random.choice(n, max_points, replace=False)
+        sub = np.random.default_rng(42).choice(n, max_points, replace=False)
     else:
         sub = np.arange(n)
     rv, pnl = rv_all[sub], pnl_all[sub]
@@ -1209,7 +1255,7 @@ def render_vol_pnl_scatter_by_dte(
     ann_factor = np.sqrt(n_steps / time_to_expiry)
 
     if n_paths > max_scatter:
-        idx = np.random.choice(n_paths, max_scatter, replace=False)
+        idx = np.random.default_rng(42).choice(n_paths, max_scatter, replace=False)
     else:
         idx = np.arange(n_paths)
     paths = result.price_paths[idx]

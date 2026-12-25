@@ -78,7 +78,9 @@ def heston_nandi_cf_jax(
         Complex CF values, shape (N,).
     """
     n_steps = max(int(round(float(tau) * steps_per_year)), 1)
-    r_step = (r - q) / steps_per_year
+    # Exact per-step drift so n_steps * r_step == (r - q) * tau even when
+    # tau * steps_per_year is non-integer (preserves martingale & parity).
+    r_step = (r - q) * tau / n_steps
 
     phi = 1j * (u * 1.0 + 0.0j)  # promote to complex, phi = i u
     a0 = jnp.zeros_like(phi)

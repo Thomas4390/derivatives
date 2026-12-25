@@ -33,10 +33,12 @@ def vega_weights(
     rate: float,
     ivs: np.ndarray,
     dividend_yield: float = 0.0,
+    min_vega: float = 1e-6,
 ) -> np.ndarray:
-    """Compute vega-based weights for objective function normalization.
+    """Compute squared inverse-vega weights ``w_i ∝ 1 / vega_i^2``.
 
-    Weighting by 1/vega prevents deep OTM/ITM options from dominating.
+    So that ``sqrt(w_i) * (P_mod - P_mkt) ∝ (P_mod - P_mkt) / vega_i``
+    matches the first-order IV error ``Δσ ≈ ΔP / Vega`` (Cont & Tankov 2004).
     Fully vectorized with NumPy broadcasting.
     """
     strikes = np.asarray(strikes, dtype=float)
@@ -50,7 +52,7 @@ def vega_weights(
     ) / (sigmas * sqrt_t)
     pdf_d1 = np.exp(-0.5 * d1**2) / np.sqrt(2.0 * np.pi)
     vegas = spot * np.exp(-dividend_yield * maturities) * pdf_d1 * sqrt_t
-    weights = 1.0 / np.maximum(vegas, 1e-6)
+    weights = 1.0 / np.maximum(vegas, float(min_vega)) ** 2
     # Normalize so weights sum to number of observations
     weights *= len(weights) / np.sum(weights)
     return weights

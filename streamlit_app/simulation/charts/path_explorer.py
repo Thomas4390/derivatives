@@ -44,13 +44,13 @@ def _compute_path_aware_pnl(
     price_path: np.ndarray,
     position_arrays: dict,
     multiplier: float = 100.0,
+    q: float | None = None,
 ) -> float:
     """Compute P&L for a single simulated path, using the full path for
-    path-dependent exotics (barrier, asian, lookback).
+    path-dependent exotics (barrier, asian, lookback, chooser, Haug barriers).
 
     Non-path-dependent legs (vanilla, digital, power, gap,
     asset_or_nothing) use terminal price only.
-    Chooser is path-dependent (optimal choice at t_c).
     """
     from backend.portfolio.pnl import calculate_portfolio_pnl_vectorized
 
@@ -81,6 +81,8 @@ def _compute_path_aware_pnl(
     ]
     for j in exotic_idx:
         meta = exotic_metadata[j]
+        if q is not None and "q" not in meta:
+            meta = {**meta, "q": float(q)}
         premium = float(position_arrays["premiums"][j])
         direction = float(position_arrays["position_types"][j])
         qty = float(position_arrays["quantities"][j])
@@ -99,80 +101,24 @@ def _compute_path_aware_pnl(
 def _exotic_payoff_from_path(price_path: np.ndarray, meta: dict) -> float:
     """Compute per-share exotic payoff using the full simulated path.
 
-    For path-dependent options (barrier, asian, lookback), this gives the
-    correct payoff. For terminal-price-only options, it falls back to the
-    standard calculation.
+    For path-dependent options (barrier, asian, lookback, chooser, and the 4
+    Haug advanced barriers: double, discrete, partial, binary), evaluates the
+    exact path-monitored payoff consistent with ``simulation_runner``.
+    For terminal-price-only options, falls back to the terminal payoff function.
     """
+    from services.simulation_runner import (
+        _PATH_DEPENDENT_CLASSES,
+        _get_exotic_payoff_fn,
+        _path_dependent_payoff,
+    )
+
     inst = meta.get("instrument_class", "vanilla")
-    is_call = meta.get("option_type") == "call"
-    strike = float(meta.get("strike", 0.0))
     spot_t = float(price_path[-1])
 
-    # ── Barrier ─────────────────────────────────────────────────────────
-    if inst == "barrier":
-        barrier = float(meta.get("barrier", 0.0))
-        is_up = meta.get("is_up", True)
-        is_knock_in = meta.get("is_knock_in", False)
-        vanilla_payoff = (
-            max(spot_t - strike, 0.0) if is_call else max(strike - spot_t, 0.0)
-        )
+    if inst in _PATH_DEPENDENT_CLASSES:
+        return _path_dependent_payoff(price_path, meta)
 
-        # Check if barrier was hit at any point during the path
-        if is_up:
-            barrier_hit = bool(np.any(price_path >= barrier))
-        else:
-            barrier_hit = bool(np.any(price_path <= barrier))
-
-        if is_knock_in:
-            # KI: payoff only if barrier was activated
-            return vanilla_payoff if barrier_hit else 0.0
-        else:
-            # KO: payoff zeroed if barrier was hit
-            return 0.0 if barrier_hit else vanilla_payoff
-
-    # ── Asian (geometric average) ───────────────────────────────────────
-    if inst == "asian":
-        # Geometric average of the full path
-        log_avg = float(np.mean(np.log(price_path)))
-        geo_avg = float(np.exp(log_avg))
-        if is_call:
-            return max(geo_avg - strike, 0.0)
-        return max(strike - geo_avg, 0.0)
-
-    # ── Lookback floating ───────────────────────────────────────────────
-    if inst == "lookback_floating":
-        if is_call:
-            # Call: S_T - min(path)
-            return max(spot_t - float(np.min(price_path)), 0.0)
-        # Put: max(path) - S_T
-        return max(float(np.max(price_path)) - spot_t, 0.0)
-
-    # ── Lookback fixed ──────────────────────────────────────────────────
-    if inst == "lookback_fixed":
-        if is_call:
-            # Call: max(max(path) - K, 0)
-            return max(float(np.max(price_path)) - strike, 0.0)
-        # Put: max(K - min(path), 0)
-        return max(strike - float(np.min(price_path)), 0.0)
-
-    # ── Chooser — optimal choice at t_c, payoff at T ─────────────────
-    if inst == "chooser":
-        choice_pct = float(meta.get("choice_time_pct", 0.5))
-        n_steps = len(price_path) - 1
-        step_tc = max(1, min(int(choice_pct * n_steps), n_steps - 1))
-        s_tc = float(price_path[step_tc])
-        r = float(meta.get("r", 0.0))
-        maturity = float(meta.get("maturity", 1.0))
-        t_c = choice_pct * maturity
-        threshold = strike * np.exp(-(r) * (maturity - t_c))
-        if s_tc > threshold:
-            return max(spot_t - strike, 0.0)
-        return max(strike - spot_t, 0.0)
-
-    # ── Non-path-dependent exotics — delegate to standard function ──────
-    from services.simulation_runner import _get_exotic_payoff_fn
-
-    return _get_exotic_payoff_fn()(spot_t, meta)
+    return float(_get_exotic_payoff_fn()(spot_t, meta))
 
 
 _SPOT_LINE = "rgba(255,255,255,0.45)"
@@ -220,7 +166,11 @@ def render_path_explorer_chart(
     path_color = _PRICE_COLOR
 
     if position_arrays is not None:
-        single_pnl = _compute_path_aware_pnl(result.price_paths[0], position_arrays)
+        single_pnl = _compute_path_aware_pnl(
+            result.price_paths[0],
+            position_arrays,
+            q=float(params.get("dividend_yield", 0.0)),
+        )
         is_profit = single_pnl >= 0
         path_color = _PROFIT_COLOR if is_profit else _LOSS_COLOR
 
@@ -272,7 +222,11 @@ def render_path_explorer_chart(
 
     # ── P&L annotation at terminal point ───────────────────────────────────
     if single_pnl is not None:
-        pnl_label = f"P&L: ${single_pnl:+,.2f}"
+        pnl_label = (
+            f"P&L: +${single_pnl:,.2f}"
+            if single_pnl >= 0
+            else f"P&L: -${abs(single_pnl):,.2f}"
+        )
         fig.add_annotation(
             x=time_grid[-1],
             y=float(result.price_paths[0, -1]),

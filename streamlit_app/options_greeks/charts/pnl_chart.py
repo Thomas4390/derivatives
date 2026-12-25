@@ -7,15 +7,28 @@ Professional, clean chart design with interactive features.
 import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
-from .slider_factory import create_param_slider, find_default_param_value
 from config.chart_theme import (
     AXIS_DEFAULTS,
     CHART_COLORS,
     LINE_STYLES,
+    PLOTLY_2D_CONFIG,
     SLIDER_DEFAULTS,
     get_layout_config,
 )
 from config.constants import DTE_RANGE, IV_RANGE, STRIKE_RANGE_FACTORS
+
+from streamlit_app.i18n import t
+
+from .slider_factory import create_param_slider, find_default_param_value
+
+
+def _strike_moneyness(strike_factor: float, option_type: str) -> str:
+    """Return 'ATM', 'ITM', or 'OTM' for a strike factor relative to spot."""
+    if strike_factor == 1.0:
+        return "ATM"
+    if option_type == "call":
+        return "ITM" if strike_factor < 1.0 else "OTM"
+    return "ITM" if strike_factor > 1.0 else "OTM"
 
 
 def create_pnl_figure(
@@ -347,9 +360,7 @@ def create_pnl_figure_strike(
     for idx, strike_factor in enumerate(STRIKE_RANGE_FACTORS):
         key = f"strike_{int(strike_factor * 100)}"
         strike_price_val = spot_price * strike_factor
-        moneyness = (
-            "ATM" if strike_factor == 1.0 else ("ITM" if strike_factor < 1.0 else "OTM")
-        )
+        moneyness = _strike_moneyness(strike_factor, option_type)
 
         visible = idx == default_idx
 
@@ -434,26 +445,43 @@ def create_pnl_figure_strike(
     num_strikes = len(STRIKE_RANGE_FACTORS)
     traces_per_strike = 2  # P&L + Expiry
 
+    # Localize slider step annotations directly because i18n.translate_figure
+    # does not traverse Plotly slider step args[1]["annotations"].
+    lbl_strike = t("Strike:", "Strike :")
+    lbl_max_profit = t("Max Profit:", "Profit max. :")
+    lbl_max_loss = t("Max Loss:", "Perte max. :")
+    lbl_min_profit = t("Min Profit:", "Profit min. :")
+    lbl_breakeven = t("Breakeven:", "Breakeven :")
+    lbl_unlimited = t("Unlimited", "Illimité")
+    lbl_points = t("points", "points")
+
     for idx, strike_factor in enumerate(STRIKE_RANGE_FACTORS):
         key = f"strike_{int(strike_factor * 100)}"
         strike_price_val = spot_price * strike_factor
-        moneyness = (
-            "ATM" if strike_factor == 1.0 else ("ITM" if strike_factor < 1.0 else "OTM")
-        )
+        moneyness = _strike_moneyness(strike_factor, option_type)
 
         # Get metrics for this strike
+        loss_label_step = lbl_max_loss
+        loss_color_step = "#dc2626"
         if breakeven_data and key in breakeven_data and breakeven_data[key]:
             be_result = breakeven_data[key]
             breakeven_points = be_result.breakeven_points or []
             be_count = len(breakeven_points)
 
             if unlimited_profit:
-                max_profit_text = "Unlimited"
+                max_profit_text = lbl_unlimited
             else:
                 max_profit_text = f"${be_result.max_profit:,.0f}"
 
             if unlimited_loss:
-                max_loss_text = "Unlimited"
+                max_loss_text = lbl_unlimited
+            elif be_result.max_loss > 0:
+                loss_label_step = lbl_min_profit
+                loss_color_step = "#059669"
+                max_loss_text = f"+${be_result.max_loss:,.0f}"
+            elif be_result.max_loss == 0:
+                loss_color_step = "#059669"
+                max_loss_text = "$0"
             else:
                 max_loss_text = f"${abs(be_result.max_loss):,.0f}"
 
@@ -462,7 +490,7 @@ def create_pnl_figure_strike(
             elif be_count == 2:
                 be_text = f"${breakeven_points[0]:,.0f} / ${breakeven_points[1]:,.0f}"
             elif be_count > 2:
-                be_text = f"{be_count} points"
+                be_text = f"{be_count} {lbl_points}"
             else:
                 be_text = "N/A"
         else:
@@ -484,7 +512,7 @@ def create_pnl_figure_strike(
                 y=1.02,
                 xref="x",
                 yref="paper",
-                text=f"Strike: ${strike_price_val:.0f}",
+                text=f"{lbl_strike} ${strike_price_val:.0f}",
                 showarrow=False,
                 font=dict(size=10, color="#8b5cf6", weight="bold"),
                 bgcolor="rgba(255,255,255,0.9)",
@@ -499,10 +527,10 @@ def create_pnl_figure_strike(
                 xref="paper",
                 yref="paper",
                 text=(
-                    f"<b>Strike:</b> ${strike_price_val:.0f} ({moneyness})<br>"
-                    f"<b>Max Profit:</b> <span style='color:#059669'>{max_profit_text}</span><br>"
-                    f"<b>Max Loss:</b> <span style='color:#dc2626'>{max_loss_text}</span><br>"
-                    f"<b>Breakeven:</b> {be_text}"
+                    f"<b>{lbl_strike}</b> ${strike_price_val:.0f} ({moneyness})<br>"
+                    f"<b>{lbl_max_profit}</b> <span style='color:#059669'>{max_profit_text}</span><br>"
+                    f"<b>{loss_label_step}</b> <span style='color:{loss_color_step}'>{max_loss_text}</span><br>"
+                    f"<b>{lbl_breakeven}</b> {be_text}"
                 ),
                 showarrow=False,
                 font=dict(size=12, family="Inter, sans-serif"),
@@ -737,11 +765,21 @@ def render_pnl_tab(
                 "can occur), so you can compare them without toggling."
             )
 
-    # Detect single-leg position (structured products are never single-leg)
-    is_single_leg = not sp_mode and (
-        (len(positions) == 1 and stock_position is None)
-        or (len(positions) == 0 and stock_position is None)
+    # Detect single-leg vanilla position (Strike variation uses vanilla BS only;
+    # matches surface_3d.py's vanilla-only restriction)
+    is_single_vanilla_leg = (
+        not sp_mode
+        and len(positions) == 1
+        and stock_position is None
+        and positions[0].get("instrument_class", "vanilla") == "vanilla"
     )
+    is_single_exotic_leg = (
+        not sp_mode
+        and len(positions) == 1
+        and stock_position is None
+        and positions[0].get("instrument_class", "vanilla") != "vanilla"
+    )
+    is_single_leg = is_single_vanilla_leg
 
     # Extract base data
     pnl_data = all_data["pnl_data"]
@@ -880,14 +918,20 @@ def render_pnl_tab(
         quantity = 1
         base_strike = spot_price
 
-    # Chart controls with Strike option for single-leg (render early to get slider type)
+    # Chart controls with Strike option for single-leg vanilla only
     slider_type = render_chart_controls(
         "pnl_slider", is_single_leg=is_single_leg, spot_price=spot_price
     )
+    if is_single_exotic_leg:
+        st.caption(
+            "Strike variation is not available for exotic options "
+            "(DTE and IV variation still work)."
+        )
 
     # Handle Strike variation for single-leg (with Plotly slider)
     if slider_type == "Strike" and is_single_leg and calculate_all_greeks_func:
-        # Calculate strike surfaces with breakeven
+        # Calculate strike surfaces with breakeven (explicit hashed bool prevents
+        # Tab 2's include_breakevens=False call from poisoning Tab 1's cache)
         strike_pnl_data, _, strike_breakeven_data = calculate_strike_surfaces(
             spot_price=spot_price,
             spot_range=tuple(spot_range),
@@ -900,6 +944,7 @@ def render_pnl_tab(
             _calculate_pnl_at_expiry_func=calculate_pnl_at_expiry_func,
             _find_breakeven_func=find_breakeven_func,
             dividend_yield=dividend_yield,
+            include_breakevens=True,
         )
 
         # Create chart with integrated Plotly slider and metrics
@@ -912,30 +957,62 @@ def render_pnl_tab(
             position_type=position_type,
         )
 
-        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+        st.plotly_chart(fig, width="stretch", config=PLOTLY_2D_CONFIG)
 
     else:
         # Standard mode (DTE or IV) - show metrics row
+        chart_breakeven_result = breakeven_result
         if breakeven_result:
             max_profit = all_data.get("max_profit_display", breakeven_result.max_profit)
             max_loss = all_data.get("max_loss_display", breakeven_result.max_loss)
             breakeven_points = breakeven_result.breakeven_points
             if has_discrete_event and scenario_expiries:
-                # The chart overlays the two conditional outcome curves, so the
-                # metrics must describe those curves too — not the
-                # scenario-agnostic base. ±inf (unlimited) from the base flags
-                # is kept: the grid-bounded curves cannot see an unbounded tail.
-                from services.portfolio_calculator import combine_scenario_metrics
-
-                combined = combine_scenario_metrics(
-                    [curve for _, curve in scenario_expiries], spot_range
+                # Evaluate overlaid scenario curves on a barrier-augmented grid
+                # so boundary supremums (e.g. H - eps on Up-and-Out Call) are
+                # captured accurately and pass the combined result to BOTH the
+                # KPI cards AND create_pnl_figure (keeping BE lines in sync).
+                from services.portfolio_calculator import (
+                    _calculate_expiry_pnl,
+                    augment_spot_range_for_exotics,
+                    combine_scenario_metrics,
+                    prepare_portfolio_arrays,
                 )
+                from services.scenario_labels import scenario_options
+
+                metric_spot = augment_spot_range_for_exotics(spot_range, positions)
+                if len(metric_spot) != len(spot_range) and calculate_pnl_at_expiry_func is not None:
+                    metric_curves = []
+                    for scen_idx in (0, 1):
+                        scen_positions = [dict(p) for p in positions]
+                        for i in discrete_event_legs:
+                            key, _ = scenario_options(scen_positions[i])[scen_idx]
+                            scen_positions[i]["scenario"] = key
+                        sp_data = {
+                            "spot_price": spot_price,
+                            "options": scen_positions,
+                            "stock": stock_position,
+                        }
+                        s_arrays = prepare_portfolio_arrays(sp_data)
+                        metric_curves.append(
+                            _calculate_expiry_pnl(
+                                metric_spot,
+                                *s_arrays[:7],
+                                calculate_pnl_at_expiry_func,
+                                exotic_metadata=s_arrays[7],
+                                portfolio_data=sp_data,
+                            )
+                        )
+                else:
+                    metric_curves = [curve for _, curve in scenario_expiries]
+
+                combined = combine_scenario_metrics(metric_curves, metric_spot)
                 if combined is not None:
                     if max_profit != float("inf"):
                         max_profit = combined.max_profit
                     if max_loss != float("-inf"):
                         max_loss = combined.max_loss
                     breakeven_points = combined.breakeven_points
+                    chart_breakeven_result = combined
             be_count = len(breakeven_points) if breakeven_points else 0
         else:
             max_profit = max_loss = 0
@@ -953,7 +1030,7 @@ def render_pnl_tab(
             spot_range=spot_range,
             spot_price=spot_price,
             slider_type=slider_type,
-            breakeven_result=breakeven_result,
+            breakeven_result=chart_breakeven_result,
             dte_range=dte_range,
             iv_range=iv_range,
             scenario_expiries=scenario_expiries,
@@ -966,4 +1043,4 @@ def render_pnl_tab(
 
             add_barrier_markers(fig, positions)
 
-        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+        st.plotly_chart(fig, width="stretch", config=PLOTLY_2D_CONFIG)

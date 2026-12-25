@@ -161,10 +161,20 @@ COST_WEIGHTS: tuple[float, ...] = (0.0, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
 MAX_OPTIONS = 12
 _COST_TOL = 1e-9  # % of the nominal: below this the set-up cost has not moved
 # Cost weights the corrigé tries, at the challenge's cap on the options.
-CORRIGE_WEIGHTS: tuple[float, ...] = tuple(
-    float(w) for w in np.geomspace(0.25, 16.0, 25)
+# Includes weights below 0.25 so notes with small L1 vega (e.g. CPN 5y GBM)
+# can reach the 70 % reduction target well below the 0.30 % cost ceiling.
+CORRIGE_WEIGHTS: tuple[float, ...] = (
+    0.02,
+    0.05,
+    0.10,
+    0.15,
+    0.20,
+    *(float(w) for w in np.geomspace(0.25, 16.0, 25)),
 )
 _CORRIGE_KEY = _KEY + "corrige_shown"
+_RECALIBRATED_DELTA_MODELS: frozenset[str] = frozenset(
+    {"Heston", "Merton", "Bates", "Heston-Nandi"}
+)
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -313,14 +323,15 @@ def _sweep(
     max_instruments: int,
     weights: tuple[float, ...],
 ) -> pd.DataFrame:
-    """Bucket hedges over ``weights``: options kept, cost, relative residual."""
+    """Bucket hedges over ``weights``: options kept, cost (% nominal), relative residual."""
     hps = _bucket_books(key, _ts, _sens, model, ridge, max_instruments, weights)
     norm = float(np.linalg.norm(_sens.bucket_vega)) or 1.0
+    cost_scale = 100.0 / float(_ts.notional)
     return pd.DataFrame(
         {
             "cost_weight": weights,
             "n_options": [len(hp.instruments) for hp in hps],
-            "cost": [hp.cost for hp in hps],
+            "cost": [cost_scale * hp.cost for hp in hps],
             "residual": [
                 float(np.linalg.norm(hp.residual_buckets)) / norm for hp in hps
             ],
@@ -353,6 +364,7 @@ def _stepwise(
         _hp.quantities,
         market.spot,
         preserve_order=preserve_order,
+        notional=_ts.notional,
     )
 
 
@@ -516,12 +528,19 @@ def _universe_note(ts: TermSheet) -> None:
 # --- hedge result ------------------------------------------------------------------
 
 
-def _stats(result: HedgeResult) -> None:
+def _stats(result: HedgeResult, sens: Sensitivities | None = None) -> None:
     """The four key figures of the hedge on one line, the bridge under them."""
     hp = result.portfolio
+    ts = result.term_sheet
+    market = get_market()
+    cost_scale = 100.0 / float(ts.notional)
+    cost_pct = cost_scale * float(hp.cost)
+    spot_pct = cost_scale * float(market.spot)
     red = residual_reduction(result.before, result.after)
     n_active = int(
-        np.count_nonzero(np.abs(np.asarray(hp.quantities, dtype=np.float64)) > HEDGE_QTY_ZERO_TOL)
+        np.count_nonzero(
+            np.abs(np.asarray(hp.quantities, dtype=np.float64)) > HEDGE_QTY_ZERO_TOL
+        )
     )
     if result.mode == "manual":
         options = Stat(
@@ -536,18 +555,27 @@ def _stats(result: HedgeResult) -> None:
             "Options gardées par l’optimiseur, sous le plafond.",
         )
     unit = "unité" if abs(hp.underlying_qty) == 1.0 else "unités"
+    delta_help = (
+        "Unités de sous-jacent achetées (positif) ou vendues. Une unité vaut "
+        f"{fr_trim(spot_pct, 2)}{NNBSP}% du nominal."
+    )
+    if result.model in _RECALIBRATED_DELTA_MODELS:
+        delta_help += (
+            f" Sous {result.model}, le sous-jacent neutralise le delta à "
+            "paramètres figés (∂V/∂S), distinct du delta total recalibré "
+            "affiché dans Mesurer tant que le vega par bucket reste ouvert."
+        )
     stat_strip(
         [
             options,
             Stat(
                 "Sous-jacent",
                 f"{fr_signed(hp.underlying_qty, 3)} {unit}",
-                "Unités de sous-jacent achetées (positif) ou vendues. Son prix vaut "
-                f"100{NNBSP}% du nominal, car le nominal égale le spot (100).",
+                delta_help,
             ),
             Stat(
                 "Coût de mise en place",
-                f"{fr_num(hp.cost, 3)}{NNBSP}%",
+                f"{fr_num(cost_pct, 3)}{NNBSP}%",
                 "Σ demi-fourchette × |quantité| des options, en\u202f% du nominal.",
             ),
             Stat(
@@ -560,16 +588,45 @@ def _stats(result: HedgeResult) -> None:
         ]
     )
     st.caption(bridge_text(red))
+    if (
+        sens is not None
+        and result.model in _RECALIBRATED_DELTA_MODELS
+        and n_active == 0
+        and abs(hp.underlying_qty) > HEDGE_QTY_ZERO_TOL
+    ):
+        tab3_delta = (
+            cost_scale * (float(market.spot) / 100.0) * float(sens.greeks["delta"])
+        )
+        tab4_delta = (
+            cost_scale * (float(market.spot) / 100.0) * float(hp.underlying_qty)
+        )
+        if abs(tab3_delta - tab4_delta) >= 0.02:
+            sign = note_sign()
+            st.caption(
+                f"Régime de delta sous {result.model}{NNBSP}: l’onglet Mesurer "
+                f"affiche le delta total recalibré ({fr_signed(sign * tab3_delta, 3)}"
+                f"{NNBSP}%/pt), tandis que Couvrir neutralise le delta à paramètres "
+                f"figés ({fr_signed(sign * tab4_delta, 3)}{NNBSP}%/pt). Les deux "
+                "se rejoignent une fois les buckets de vega couverts."
+            )
 
 
 def bridge_text(reduction: float) -> str:
     """The bridge to Backtester under the stat strip and its « Réduction du résidu »."""
-    share = fr_pct(reduction, 0)
-    if math.isfinite(reduction) and reduction >= 0.005 and share != f"0{NNBSP}%":
-        return (
-            f"La couverture retire {share} du vega par bucket à t = 0. Ce n’est pas "
-            f"{share} du risque sur la vie de la note\u202f: le Backtester le montre."
-        )
+    if math.isfinite(reduction) and reduction >= 0.005:
+        share = fr_pct(reduction, 0)
+        if share != f"0{NNBSP}%":
+            return (
+                f"La couverture retire {share} du vega par bucket à t = 0. Ce n’est pas "
+                f"{share} du risque sur la vie de la note\u202f: le Backtester le montre."
+            )
+    if math.isfinite(reduction) and reduction <= -0.005:
+        extra = fr_pct(-reduction, 0)
+        if extra != f"0{NNBSP}%":
+            return (
+                f"La couverture augmente le résiduel de vega par bucket de {extra} "
+                "à t = 0. Le Backtester montre le risque de la note sur toute sa vie."
+            )
     return (
         "La couverture ne retire aucun vega par bucket à t = 0. Le Backtester "
         "montre le risque de la note sur toute sa vie."
@@ -600,10 +657,16 @@ def _stepwise_chart(result: HedgeResult, steps: tuple[HedgeStep, ...]) -> str:
             market,
             sign=sign,
             show_challenge_target=result.mode == "manual",
+            notional=ts.notional,
         )
     elif layout == "Heston" and view == MAP:
         fig = stepwise_heatmap_figure(
-            steps, result.bucket_se, market, ts.maturity, sign=sign
+            steps,
+            result.bucket_se,
+            market,
+            ts.maturity,
+            sign=sign,
+            notional=ts.notional,
         )
     else:
         fig = stepwise_figure(
@@ -614,6 +677,7 @@ def _stepwise_chart(result: HedgeResult, steps: tuple[HedgeStep, ...]) -> str:
             sign=sign,
             sign_text=sign_label(),
             show_challenge_target=result.mode == "manual",
+            notional=ts.notional,
         )
 
     plot_chart(
@@ -629,9 +693,14 @@ def _stepwise_chart(result: HedgeResult, steps: tuple[HedgeStep, ...]) -> str:
         else "En mode optimiseur, les positions sont classées par réduction "
         "marginale décroissante du résiduel."
     )
+    sign_rule = (
+        "Résiduel = note + book (les jambes gardent leur signe réel pour le desk)."
+        if sign < 0.0
+        else "Résiduel = note − book (le book réplique la note)."
+    )
     st.caption(
         f"Vega par point de vol, en\u202f% du nominal, en {sign_label()}. "
-        f"{order_note}"
+        f"{sign_rule} {order_note}"
         + (
             " En variance minimale, la régression vise le P&L, pas les buckets, "
             "et Backtester l’évalue hors échantillon."
@@ -656,9 +725,14 @@ POSITIONS_WIDTHS_PX: dict[str, int] = {
 }
 
 
-def _positions(hp: HedgePortfolio, title: str = "Positions") -> None:
+def _positions(
+    hp: HedgePortfolio,
+    title: str = "Positions",
+    *,
+    notional: float = 100.0,
+) -> None:
     spot = get_market().spot
-    table = positions_table(hp, spot)
+    table = positions_table(hp, spot, notional=notional)
     st.markdown(f"##### {title}")
     st.dataframe(
         formatted_frame(table, POSITIONS_FORMATS),
@@ -669,8 +743,11 @@ def _positions(hp: HedgePortfolio, title: str = "Positions") -> None:
             for col, px in POSITIONS_WIDTHS_PX.items()
         },
     )
-    value = float(hp.quantities @ [i.price for i in hp.instruments])
-    value += hp.underlying_qty * spot
+    scale = 100.0 / float(notional)
+    value = scale * (
+        float(hp.quantities @ [i.price for i in hp.instruments])
+        + hp.underlying_qty * spot
+    )
     st.caption(
         "En\u202f% du nominal. Quantités du desk, quel que soit le point de vue\u202f: "
         "> 0 = achat. Valeur du book au mid "
@@ -705,7 +782,11 @@ def _architecture(
 
 
 def _profile_section(
-    result: HedgeResult, ts_key: str, *, neutralize_delta: bool
+    result: HedgeResult,
+    sens: Sensitivities,
+    ts_key: str,
+    *,
+    neutralize_delta: bool,
 ) -> None:
     """Chart 2: 4-Greek P&L balance at S0 and switchable spot profile."""
     ts, hp = result.term_sheet, result.portfolio
@@ -731,20 +812,47 @@ def _profile_section(
         )
         or GREEK_PROFILE_METRICS[0]
     )
+    sign = note_sign()
     with st.spinner(f"Bilan des Grecs et profil spot sous {result.model}…"):
         diag = _greeks_diagnostic(hp_key, ts, hp, result.model)
     plot_chart(
-        hedge_greeks_profile_figure(diag, ts, metric=metric),
+        hedge_greeks_profile_figure(diag, ts, metric=metric, sign=sign),
         key=_KEY + "profile_chart",
-        example=hedge_greeks_profile_example(diag, metric=metric),
+        example=hedge_greeks_profile_example(diag, metric=metric, sign=sign),
         **viz.STREAMLIT_CHART_KWARGS,
     )
     table_view(hedge_greeks_profile_table(diag), formats=HEDGE_GREEKS_FORMATS)
-    st.caption(
-        "En haut\u202f: impacts P&L étalons en S₀ (% du nominal, signe du desk, "
-        "Note + Couverture = Résiduel net). En bas\u202f: profil spot en orientation "
-        "réplication (losanges noirs aux strikes du book)."
-    )
+    parts = [
+        (
+            f"En haut\u202f: impacts P&L étalons en S₀ (% du nominal, {sign_label()}, "
+            "Note + Couverture = Résiduel net). En bas\u202f: profil spot en orientation "
+            "réplication (losanges noirs aux strikes du book)."
+        )
+    ]
+    spots = np.asarray(diag.spots_pct, dtype=np.float64)
+    if spots.size:
+        i100 = int(np.argmin(np.abs(spots - 100.0)))
+        nd100 = float(diag.note_delta[i100])
+        hd100 = float(diag.hedge_delta[i100])
+        res100 = hd100 - nd100
+        parts.append(
+            f"En S₀, delta résiduel = {fr_signed(res100, 3)}{NNBSP}%/pt "
+            f"(couverture {fr_signed(hd100, 3)} contre passif {fr_signed(nd100, 3)})."
+        )
+        if result.model in _RECALIBRATED_DELTA_MODELS:
+            market = get_market()
+            tab3_d = (
+                (100.0 / float(ts.notional))
+                * (float(market.spot) / 100.0)
+                * float(sens.greeks["delta"])
+            )
+            if abs(tab3_d - nd100) >= 0.02:
+                parts.append(
+                    f"Delta à paramètres figés ({fr_signed(nd100, 3)}{NNBSP}%/pt), "
+                    f"contre {fr_signed(tab3_d, 3)}{NNBSP}%/pt en delta total "
+                    "recalibré dans Mesurer."
+                )
+    st.caption(" ".join(parts))
     render_profile_guide(
         ts, neutralize_delta=neutralize_delta, mode=result.mode, metric=metric
     )
@@ -805,7 +913,7 @@ def _cost_frontier(
         )
         arch = _architecture(arch_key, ts, hp, result.model, sens)
         plot_chart(
-            hedge_architecture_figure(arch, ts),
+            hedge_architecture_figure(arch, ts, sign=note_sign()),
             key=_KEY + "sweep_chart",
             example=hedge_architecture_example(arch, ts),
             **viz.STREAMLIT_CHART_KWARGS,
@@ -850,12 +958,13 @@ def _cost_frontier(
         show_challenge_zone=is_manual,
         highlight_weights=is_buckets,
     )
+    cost_scale = 100.0 / float(ts.notional)
     example = (
         sweep_example(df, w0)
         if is_buckets
         else frontier_book_example(
             df,
-            book_cost=float(hp.cost),
+            book_cost=cost_scale * float(hp.cost),
             book_residual=float(steps[-1].residual_ratio),
             n_options=max(len(steps) - 1, 0),
             mode=result.mode,
@@ -884,7 +993,8 @@ def _challenge(
 ) -> None:
     """The challenge box: three criteria checked live, then the corrigé on demand."""
     hp = result.portfolio
-    mine = challenge_checks(result.before, result.after, hp.quantities, hp.cost)
+    cost_pct = (100.0 / float(result.term_sheet.notional)) * float(hp.cost)
+    mine = challenge_checks(result.before, result.after, hp.quantities, cost_pct)
     with st.container(border=True, key="rep_hedge_challenge"):
         lines = [
             "**Défi.** Couvrez la note à la main. Chaque critère se vérifie en direct."
@@ -959,10 +1069,11 @@ def _corrige(
             CHALLENGE_MAX_OPTIONS,
             CORRIGE_WEIGHTS,
         )
-    i = pick_corrige(books, result.before)
+    i = pick_corrige(books, result.before, notional=ts.notional)
     best = books[i]
     after = np.asarray(best.residual_buckets)
-    theirs = challenge_checks(result.before, after, best.quantities, best.cost)
+    best_cost_pct = (100.0 / float(ts.notional)) * float(best.cost)
+    theirs = challenge_checks(result.before, after, best.quantities, best_cost_pct)
     st.dataframe(challenge_table(mine, theirs), hide_index=True, width="stretch")
     lead = (
         f"Corrigé\u202f: appariement des buckets sous {model}, "
@@ -978,7 +1089,7 @@ def _corrige(
             "pénalise le coût sans le plafonner, et un book construit à la main "
             "peut faire mieux."
         )
-    _positions(best, "Positions du corrigé")
+    _positions(best, "Positions du corrigé", notional=ts.notional)
 
 
 def _empty_basket_note(hp: HedgePortfolio, manual: ManualInputs) -> None:
@@ -1028,9 +1139,7 @@ def render(state: ReplicationState) -> None:
         render_stale_banner(state, "hedge")
         if not state.chain_ready("measure"):
             verb = "Corrigez" if state.status("measure") == "invalid" else "Recalculez"
-            st.info(
-                f"{verb} d’abord l’onglet «\u00a0Mesurer\u00a0», puis revenez ici."
-            )
+            st.info(f"{verb} d’abord l’onglet «\u00a0Mesurer\u00a0», puis revenez ici.")
             return
         if not st.button(
             "Recalculer sur les sensibilités actuelles",
@@ -1100,15 +1209,15 @@ def render(state: ReplicationState) -> None:
         section_header_html("🎯", "Construction pas à pas de la couverture"),
         unsafe_allow_html=True,
     )
-    _stats(result)
+    _stats(result, sens)
     active_view = _stepwise_chart(result, steps)
-    _positions(result.portfolio)
+    _positions(result.portfolio, notional=ts.notional)
     render_stepwise_guide(model, mode, view=active_view)
 
     neutralize_delta = (
         manual.neutralize_delta if manual is not None else (mode != "variance")
     )
-    _profile_section(result, ts_key, neutralize_delta=neutralize_delta)
+    _profile_section(result, sens, ts_key, neutralize_delta=neutralize_delta)
     _cost_frontier(
         result,
         sens,

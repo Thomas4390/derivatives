@@ -1159,6 +1159,11 @@ _EXACT: dict[str, str] = {
     "À gauche, une barre sarcelle montre l’empreinte vega de la position qui vient d’entrer, tandis que les barres violettes mesurent le résiduel restant. À droite, la courbe part de 100 % (note seule) et tend vers 0 % quand la couverture épouse la note.": (
         "On the left, a teal bar shows the vega footprint of the newly added leg while violet bars measure remaining residual vega. On the right, the curve starts at 100% (note alone) and approaches 0% as the hedge matches the note."
     ),
+    "À gauche, une barre sarcelle montre l’empreinte vega réelle du desk sur la position ajoutée (même signe que la carte à gauche), tandis que les barres violettes mesurent le résiduel restant. À droite, la courbe part de 100 % (note seule) et tend vers 0 % quand la couverture neutralise la note.": (
+        "On the left, a teal bar shows the desk's actual vega footprint on the added leg (same sign as the card "
+        "on the left), while purple bars show the remaining residual. On the right, the curve starts at 100% "
+        "(unhedged note) and approaches 0% as the hedge neutralizes the note."
+    ),
     "Point clé pour le desk : un vega global nul ne suffit pas. Deux options de strikes ou d’échéances différents peuvent annuler le vega total tout en laissant une exposition massive au skew ou à la pente de la courbe de volatilité.": (
         "Desk takeaway: zero aggregate vega is not enough. Two options at different strikes or maturities can cancel total vega while leaving massive exposure to volatility skew or term-structure tilt."
     ),
@@ -1177,6 +1182,11 @@ _EXACT: dict[str, str] = {
     ),
     "Avec la neutralisation du delta active, les deux courbes de valeur sont tangentes en S₀ (100 %) et les deux courbes de delta s’y croisent. L’écart qui s’ouvre dès que le spot s’éloigne vient uniquement du gamma et des ordres supérieurs.": (
         "With delta neutralization active, both value curves are tangent at S₀ (100%) and both delta curves intersect there. Any gap opening as spot moves away comes purely from gamma and higher-order risks."
+    ),
+    "Avec la neutralisation du delta active, le sous-jacent neutralise le delta à paramètres figés en S₀ (100 %). Les deux courbes de valeur sont tangentes en S₀ et les deux courbes de delta s’y rejoignent à l’écart Monte-Carlo près. L’écart qui s’ouvre lorsque le spot s’éloigne vient du gamma et des ordres supérieurs.": (
+        "With delta neutralization enabled, the underlying neutralizes fixed-parameter delta at S₀ (100%). "
+        "Both value curves are tangent at S₀ and both delta curves meet there within Monte-Carlo error. "
+        "The gap opening as spot moves away comes from gamma and higher-order terms."
     ),
     "La neutralisation automatique du delta est désactivée. Un écart de pente dès S₀ (100 %) signale une exposition directionnelle immédiate, avant même que le risque de gamma n’intervienne.": (
         "Automatic delta neutralization is off. A slope mismatch right at S₀ (100%) signals immediate directional exposure even before gamma risk kicks in."
@@ -1216,6 +1226,8 @@ _EXACT: dict[str, str] = {
     "Bilan des 4 Grecs et profil vega": "4-Greek balance & vega profile",
     "Bilan des 4 Grecs et profil valeur": "4-Greek balance & value profile",
     "Bilan des 4 Grecs en S₀ (% du nominal, signe du desk)": "4-Greek balance at S₀ (% of notional, desk sign)",
+    "Bilan des 4 Grecs en S₀ (% du nominal, signe de l’investisseur)": "4-Greek balance at S₀ (% of notional, investor sign)",
+    "Note détenue": "Held note",
     "Profil Gamma selon le spot (orientation réplication)": "Gamma profile vs. spot (replication sign)",
     "Profil Delta selon le spot (orientation réplication)": "Delta profile vs. spot (replication sign)",
     "Profil Vega selon le spot (orientation réplication)": "Vega profile vs. spot (replication sign)",
@@ -1244,6 +1256,9 @@ _EXACT: dict[str, str] = {
     "· Couv.": "· Hedge",
     "En haut : impacts P&L étalons en S₀ (% du nominal, signe du desk, Note + Couverture = Résiduel net). En bas : profil spot en orientation réplication (losanges noirs aux strikes du book).": (
         "Top: standardized P&L shocks at S₀ (% of notional, desk sign, Note + Hedge = Net residual). Bottom: spot profile in replication orientation (black diamonds at book strikes)."
+    ),
+    "En haut : impacts P&L étalons en S₀ (% du nominal, signe de l’investisseur, Note + Couverture = Résiduel net). En bas : profil spot en orientation réplication (losanges noirs aux strikes du book).": (
+        "Top: standardized P&L shocks at S₀ (% of notional, investor sign, Note + Hedge = Net residual). Bottom: spot profile in replication orientation (black diamonds at book strikes)."
     ),
     "Architecture du book et survie du bouclier": "Book architecture & shield survival",
     "⚙️ Paramètres d’affichage de l’architecture": "⚙️ Architecture display settings",
@@ -1298,6 +1313,61 @@ _EXACT: dict[str, str] = {
     ),
     "Les 4 barres du haut mettent Delta (+5 % S), Gamma (±10 % S), Vega (+5 pts σ) et Theta (1 mois) sur la même échelle en % du nominal (Note + Couverture = Net). Le sous-jacent annule la barre Delta en S₀, révélant le gamma résiduel et le portage mensuel (Theta).": (
         "The 4 top bars put Delta (+5% S), Gamma (±10% S), Vega (+5 pts σ), and Theta (1 month) on the same % of notional scale (Note + Hedge = Net). The underlying zeroes the Delta bar at S₀, exposing residual gamma and monthly carry (Theta)."
+    ),
+    "Les 4 barres du haut mettent Delta (+5 % S), Gamma (±10 % S), Vega (+5 pts σ) et Theta (1 mois) sur la même échelle en % du nominal (Note + Couverture = Net). Le sous-jacent annule la barre Delta en S₀ (à paramètres figés), révélant le gamma résiduel et le portage mensuel (Theta).": (
+        "The 4 top bars put Delta (+5% S), Gamma (±10% S), Vega (+5 pts σ), and Theta (1 month) on the same % of notional scale (Note + Hedge = Net). The underlying zeroes the fixed-parameter Delta bar at S₀, exposing residual gamma and monthly carry (Theta)."
+    ),
+    # --- Theory boxes LaTeX formulas (U-05, translated via st.latex wrapper) ---
+    (
+        r"V_0^{\text{RC}} = \underbrace{N e^{-rT}}_{\text{zéro-coupon}}"
+        r" + \underbrace{c N \sum_{j} \Delta t_j\, e^{-r t_j}}_{\text{coupons}}"
+        r" - \underbrace{\frac{N}{S_0}\,\mathrm{Put}^{\mathrm{DI}}(K = S_0, B)}"
+        r"_{\text{put vendu}}"
+    ): (
+        r"V_0^{\text{RC}} = \underbrace{N e^{-rT}}_{\text{zero-coupon}}"
+        r" + \underbrace{c N \sum_{j} \Delta t_j\, e^{-r t_j}}_{\text{coupons}}"
+        r" - \underbrace{\frac{N}{S_0}\,\mathrm{Put}^{\mathrm{DI}}(K = S_0, B)}"
+        r"_{\text{short put}}"
+    ),
+    (
+        r"\hat V_M = \frac{1}{M}\sum_{i=1}^{M} D\,\Pi\big(S^{(i)}\big),"
+        r"\qquad \text{erreur type} = \frac{\hat\sigma}{\sqrt{M}}"
+    ): (
+        r"\hat V_M = \frac{1}{M}\sum_{i=1}^{M} D\,\Pi\big(S^{(i)}\big),"
+        r"\qquad \text{std. error} = \frac{\hat\sigma}{\sqrt{M}}"
+    ),
+    (
+        r"\nabla_\theta V = \Big(\frac{\partial V}{\partial \theta_1}, \dots,"
+        r"\frac{\partial V}{\partial \theta_n}\Big),"
+        r"\qquad \text{coût}(\nabla_\theta V) \approx 3 \text{ à } 4"
+        r"\times \text{coût}(V)"
+    ): (
+        r"\nabla_\theta V = \Big(\frac{\partial V}{\partial \theta_1}, \dots,"
+        r"\frac{\partial V}{\partial \theta_n}\Big),"
+        r"\qquad \text{cost}(\nabla_\theta V) \approx 3 \text{ to } 4"
+        r"\times \text{cost}(V)"
+    ),
+    (
+        r"\min_{q}\,\frac{\|W(t - A^\top q)\|_2^2}{\|W t\|_2^2}"
+        r" + \lambda \sum_j \tilde q_j^2"
+        r" + w_{\text{coût}}\left(\frac{\sum_j h_j |q_j|}"
+        r"{\Delta\sigma_{\text{réf}}\,\|t\|_1}\right)^2,"
+        r"\qquad u = \Delta_{\text{note}} - \sum_j q_j \Delta_j"
+    ): (
+        r"\min_{q}\,\frac{\|W(t - A^\top q)\|_2^2}{\|W t\|_2^2}"
+        r" + \lambda \sum_j \tilde q_j^2"
+        r" + w_{\text{cost}}\left(\frac{\sum_j h_j |q_j|}"
+        r"{\Delta\sigma_{\text{ref}}\,\|t\|_1}\right)^2,"
+        r"\qquad u = \Delta_{\text{note}} - \sum_j q_j \Delta_j"
+    ),
+    (
+        r"\text{P\&L}_{\text{vendeur}} \approx \frac{1}{2}\sum_{k}"
+        r"\Gamma_{t_k} S_{t_k}^2 \big(\sigma^2 - \hat\sigma^2\big)\Delta t"
+        r" - \sum_{k} \text{coûts}_k"
+    ): (
+        r"\text{P\&L}_{\text{seller}} \approx \frac{1}{2}\sum_{k}"
+        r"\Gamma_{t_k} S_{t_k}^2 \big(\sigma^2 - \hat\sigma^2\big)\Delta t"
+        r" - \sum_{k} \text{costs}_k"
     ),
     "Les 4 barres du haut mettent Delta (+5 % S), Gamma (±10 % S), Vega (+5 pts σ) et Theta (1 mois) sur la même échelle en % du nominal. La neutralisation automatique du delta est coupée, laissant une exposition directionnelle immédiate en S₀.": (
         "The 4 top bars put Delta (+5% S), Gamma (±10% S), Vega (+5 pts σ), and Theta (1 month) on the same % of notional scale. Automatic delta neutralization is off, leaving immediate directional exposure at S₀."
@@ -1408,6 +1478,13 @@ _EXACT: dict[str, str] = {
         "Desk delta and vega of each leg (signed quantity × unit value) in the measurement model. Unit price "
         "at mid, in % of notional."
     ),
+    "Delta et vega de chaque jambe pour le desk (quantité signée × valeur unitaire). Prix unitaire au mid en % du nominal. Sous GBM, prix, delta et vega utilisent la même vol implicite cotée.": (
+        "Desk delta and vega per leg (signed quantity × unit value). Unit mid price in % of notional. "
+        "Under GBM, price, delta, and vega use the same quoted implied vol."
+    ),
+    "Seules les cotations négociables (demi-fourchette < prix mid) sont proposées.": (
+        "Only tradeable quotes (half-spread < mid price) are listed."
+    ),
     "Aucune jambe : ajoutez un call, un put ou une stratégie.": "No legs yet: add a call, put, or strategy.",
     "Sous-jacent neutralise le delta": "Underlying neutralizes delta",
     "Le sous-jacent prend le delta de la note laissé par les options.": (
@@ -1496,6 +1573,9 @@ _EXACT: dict[str, str] = {
     "Point clé pour le structureur : ajustez la participation ou le plafond dans le panneau gauche pour caler la marge émetteur visée pour le spread de financement retenu.": (
         "Key takeaway for the structurer: adjust participation or cap in the left panel to calibrate the target issuer margin for the chosen funding spread."
     ),
+    "Point clé pour le structureur : ajustez la participation dans le panneau gauche pour caler la marge émetteur visée pour le spread de financement retenu.": (
+        "Key takeaway for the structurer: adjust participation in the left panel to calibrate the target issuer margin for the chosen funding spread."
+    ),
     "Le modèle actif est calibré sur les cotations d’options vanilles du marché. Sélectionnez au moins deux modèles pour comparer leurs dynamiques et mesurer le risque de modèle.": (
         "The active model is calibrated to market vanilla option quotes. Select at least two models to compare their dynamics and measure model risk."
     ),
@@ -1572,6 +1652,11 @@ _EXACT: dict[str, str] = {
         "Values rebased at S₀ (% of notional) and delta (% / pt), in replication orientation. "
         "Dotted lines mark the hedge book's option strikes."
     ),
+    "Valeurs rebasées en S₀ (% du nominal) et delta (% / pt) en orientation réplication (passif positif de la note face au book de couverture). Les pointillés marquent les strikes des options du book.": (
+        "Rebased values at S₀ (% of notional) and delta (% / pt) in replication orientation "
+        "(positive note liability against the hedge book). Dotted lines mark option strikes in the book."
+    ),
+    "Passif de la note (cible)": "Note liability (target)",
     "Séries": "Series",
     "Courbes": "Curves",
     "Coût": "Cost",
@@ -1797,6 +1882,17 @@ _EXACT: dict[str, str] = {
     "Rallye (+20 % / −5 pts)": "Rally (+20% / -5 pts)",
     "Vol +8 pts": "Vol +8 pts",
     "Neutre (0 / 0)": "Neutral (0 / 0)",
+    "Krach": "Crash",
+    "Rallye": "Rally",
+    "Vol +8": "Vol +8",
+    "Neutre": "Neutral",
+    "Note (MTM t)": "Note (MTM t)",
+    "% nominal (MTM t)": "% notional (MTM t)",
+    "% nominal (PV t = 0)": "% notional (PV t = 0)",
+    "% du nominal (MTM t / P&L PV t = 0)": "% of notional (MTM t / P&L PV t = 0)",
+    "Débouclage au rappel estimé par régression sur les trajectoires (approximation, NGARCH-Q n’a pas de fonction caractéristique).": (
+        "Unwind at call estimated by path regression (approximation, as NGARCH-Q has no characteristic function)."
+    ),
     "Stress combiné 3D · Spot × Volatilité": "3D combined stress · Spot × Volatility",
     "⚙️ Paramètres d’affichage du stress": "⚙️ Stress display settings",
     "Vue du stress": "Stress view",
@@ -1888,6 +1984,10 @@ _EXACT: dict[str, str] = {
     "Synthèse des 2 books": "2-book summary",
     "La couverture ne modifie pas la queue": "Static hedge leaves the tail unchanged",
     "Profil de vega (résiduel = note − book)": "Vega profile (residual = note - book)",
+    "Profil de vega (résiduel = note + book)": "Vega profile (residual = note + book)",
+    "Résiduel = note + book (les jambes gardent leur signe réel pour le desk).": (
+        "Residual = note + book (legs keep their actual desk sign)."
+    ),
     "La couverture ne retire aucun vega": "Hedge removes no vega",
     "Vega par bucket et choc de plafond": "Bucketed vega & cap shock",
     "Grille journalière du noyau (aucun prix ici).": "Daily kernel grid (no pricing here).",
@@ -1897,6 +1997,12 @@ _EXACT: dict[str, str] = {
     ),
     "Sur un billet à capital protégé plafonné, l’investisseur détient une exposition haussière plafonnée. Le desk est donc vendeur de cette optionnalité et achète des vanilles pour reproduire la hausse encadrée.": (
         "On a capped capital-protected note, the investor holds capped upside participation. The desk is short this optionality and buys vanillas to replicate the capped upside."
+    ),
+    "Sur un billet à capital protégé plafonné, l’investisseur détient un call spread (achat du call de départ et vente du call plafond). Le desk porte le miroir exact de ce spread : il achète et vend des vanilles pour répliquer ces deux jambes. Selon la pente du smile et la proximité du plafond, le call plafond peut dominer le vega et rendre la note courte en vega (donc le desk net long en vega).": (
+        "On a capped capital-protected note, the investor holds a call spread (long starting call and short cap call). "
+        "The desk carries the exact mirror of this spread: it buys and sells vanillas to replicate both legs. "
+        "Depending on smile slope and proximity to the cap, the cap call can dominate vega and make the note net "
+        "short vega (and the desk net long vega)."
     ),
     "Sur un billet à capital protégé sans plafond, l’investisseur détient une exposition haussière illimitée (call financé par le zéro-coupon). Le desk est donc vendeur de cette optionnalité et achète des vanilles pour reproduire la hausse.": (
         "On an uncapped capital-protected note, the investor holds unlimited upside participation (call funded by the zero-coupon bond). The desk is short this optionality and buys vanillas to replicate the upside."
@@ -1960,6 +2066,12 @@ _EXACT: dict[str, str] = {
     ),
     "Valeurs en signe de l’investisseur, à paramètres calibrés figés (les cartes KPI en tête incluent la ré-calibration sticky-strike).": (
         "Values in investor sign at fixed calibrated parameters (headline KPI cards include sticky-strike recalibration)."
+    ),
+    "Valeurs en signe du desk, à paramètres calibrés figés.": (
+        "Values in desk sign at fixed calibrated parameters."
+    ),
+    "Valeurs en signe de l’investisseur, à paramètres calibrés figés.": (
+        "Values in investor sign at fixed calibrated parameters."
     ),
     "Trajectoires (%, log)": "Paths (%, log)",
     "Voir le tableau de risque détaillé": "Show detailed risk table",
@@ -2124,8 +2236,9 @@ _EXACT: dict[str, str] = {
         "gaussien conditionnellement au passé, par la méthode du rapport de "
         "vraisemblance. On dérive alors la densité $p_\\theta$ de ce pas, et non "
         "le payoff, ce qui donne un estimateur sans biais. Pour une digitale, "
-        "l’espérance conditionnelle vaut même $\\Phi(d)$ en forme fermée, et "
-        "c’est elle que la scène de l’onglet Mesurer dérive."
+        "l’espérance conditionnelle vaut même $\\Phi(d)$ en forme fermée, ce qui "
+        "illustre pourquoi le conditionnement sur le dernier pas élimine le "
+        "bruit de discontinuité."
     ): (
         "A discontinuous payoff, such as a digital option or an autocall trigger, has zero "
         "derivative almost everywhere. The naive pathwise derivative is therefore zero even "
@@ -2134,8 +2247,8 @@ _EXACT: dict[str, str] = {
         "differentiation up to $T-\\Delta t$, then handles the final step—conditionally Gaussian "
         "given the past—via the likelihood-ratio method, differentiating the transition density "
         "$p_\\theta$ rather than the payoff to obtain an unbiased estimator. For a digital call, "
-        "the conditional expectation is $\\Phi(d)$ in closed form, which is what the Measure "
-        "tab's digital scene differentiates."
+        "the conditional expectation is $\\Phi(d)$ in closed form, illustrating why conditioning "
+        "on the final step eliminates discontinuity noise."
     ),
     (
         "Un vega unique suppose que toute la surface de volatilité bouge d’un "
@@ -2435,11 +2548,20 @@ _EXACT: dict[str, str] = {
     "Un zéro-coupon garantit le plancher de capital à l’échéance, et le budget restant achète une option haussière plafonnée qui délivre la participation.": (
         "A zero-coupon bond guarantees the principal floor at maturity, and the remaining budget buys a capped upside call delivering participation."
     ),
+    "Un zéro-coupon garantit le plancher de capital à l’échéance, et le budget restant achète un call haussier sans plafond qui délivre la participation.": (
+        "A zero-coupon bond guarantees the principal floor at maturity, and the remaining budget buys an uncapped upside call delivering participation."
+    ),
     "Un zéro-coupon assure le nominal en l’absence de crise, tandis que l’investisseur vend un put down-and-in sur la barrière KI pour financer un coupon fixe élevé.": (
         "A zero-coupon bond secures par outside a crash, while the investor sells a down-and-in put at the KI barrier to fund a high fixed coupon."
     ),
+    "Un zéro-coupon assure le nominal en l’absence de crise, tandis que l’investisseur vend un put à barrière européenne sur la barrière KI pour financer un coupon fixe élevé.": (
+        "A zero-coupon bond secures par outside a crash, while the investor sells a European barrier put at the KI barrier to fund a high fixed coupon."
+    ),
     "La note combine une obligation, des coupons conditionnels avec rappel anticipé (autocall) et un put down-and-in vendu par l’investisseur sous la barrière KI.": (
         "The note combines a bond, conditional coupons with early autocall, and a down-and-in put sold by the investor below the KI barrier."
+    ),
+    "La note combine une obligation, des coupons conditionnels avec rappel anticipé (autocall) et un put à barrière européenne vendu par l’investisseur sous la barrière KI à l’échéance.": (
+        "The note combines a bond, conditional coupons with early autocall, and a European barrier put sold by the investor below the KI barrier at maturity."
     ),
     "Double lecture émetteur et investisseur": "Dual issuer & investor lens",
     "L’investisseur regarde sa durée de vie espérée, son rendement et sa probabilité de perte en capital. L’émetteur compare le prix d’émission (100 %) à la valeur estimée pour calibrer sa marge.": (
@@ -2455,6 +2577,15 @@ _EXACT: dict[str, str] = {
     "Lire la surface V(S, τ)": "Reading the V(S, τ) surface",
     "Loin de l’échéance, la valeur repose sur le plancher actualisé du zéro-coupon. Quand le temps restant τ tend vers zéro, la surface épouse le coude de départ puis le plafond de participation.": (
         "Far from maturity, value rests on the discounted zero-coupon floor. As remaining time τ shrinks to zero, the surface converges to the strike kink and participation cap."
+    ),
+    "Loin de l’échéance, la valeur repose sur le plancher actualisé du zéro-coupon. Quand le temps restant τ tend vers zéro, la surface épouse le coude de départ en S₀ puis suit la pente de participation.": (
+        "Far from maturity, value rests on the discounted zero-coupon floor. As remaining time τ shrinks to zero, the surface converges to the strike kink at S₀ and follows the participation slope."
+    ),
+    "L’obligation assure le pair sans crise, tandis que le put à barrière européenne vendu (en rouge) retire de la valeur à la note et finance directement les coupons fixes (en bleu).": (
+        "The bond secures par outside a crash, while the short European barrier put (red) subtracts value from the note and directly funds the fixed coupons (blue)."
+    ),
+    "Séparer le put à barrière européenne vendu (rouge) de l’avance liée au rappel anticipé (bleu) clarifie les signes : le rappel est positif car le capital est rendu plus tôt, tandis que les coupons futurs perdus sont déjà retranchés dans la brique Coupons.": (
+        "Separating the short European barrier put (red) from the early-call capital advance (blue) clarifies the signs: early call is positive because principal is returned sooner, while foregone future coupons are already deducted in the Coupons brick."
     ),
     "Plus le temps restant τ se réduit, plus la transition autour de la barrière KI se transforme en falaise verticale. C’est cette zone qui concentre le delta et le gamma extrêmes du desk.": (
         "As remaining time τ shrinks, the transition around the KI barrier steepens into a vertical cliff. That zone concentrates the desk's extreme delta and gamma."
@@ -2585,6 +2716,9 @@ _EXACT: dict[str, str] = {
     "Sous la barrière KI en suivi continu, le billet devient linéaire et tous les modèles s’accordent sur sa valeur actualisée. Très au-dessus du rappel anticipé, la sortie au pair devient presque certaine et l’écart retombe aussi à zéro.": (
         "Below the KI barrier under continuous monitoring, the note becomes linear and all models agree on its discounted value. Far above the autocall trigger, par redemption becomes nearly certain and the spread also drops to zero."
     ),
+    "Même sous la barrière KI en suivi continu, la note ne devient pas linéaire : le put ATM activé à 100 % et les chances de rebond vers les coupons ou le rappel maintiennent un écart entre modèles. Le relief ne s’efface vraiment que très bas (rebond improbable) ou très au-dessus du rappel anticipé (sortie au pair quasi certaine).": (
+        "Even below the KI barrier under continuous monitoring, the note does not become linear: the knocked-in ATM put at 100% and rebound odds toward coupons or autocall sustain model differences. The relief only truly fades very deep below KI (rebound unlikely) or far above the autocall trigger (par redemption nearly certain)."
+    ),
     "Vallée sous S₀, crête près du plafond": "Valley below S₀, ridge near the cap",
     "Un billet plafonné combine un call acheté à S₀ et un call vendu au plafond. Comme le skew négatif abaisse la volatilité implicite des strikes hauts, le call acheté vaut moins sous S₀ (vallée bleue) tandis que le plafond vendu coûte moins cher près du cap (crête rouge).": (
         "A capped note combines a long call at S₀ and a short call at the cap. Because negative skew lowers implied volatility at high strikes, the long call is worth less below S₀ (blue valley) while the short cap costs less near the cap (red ridge)."
@@ -2601,6 +2735,9 @@ _EXACT: dict[str, str] = {
     ),
     "Très sous S₀, la note converge vers le plancher du zéro-coupon, identique sous tous les modèles. Très au-dessus de S₀, le call devient linéaire en S et tous les modèles convergent par propriété de martingale.": (
         "Far below S₀, the note converges to the zero-coupon floor, identical across all models. Far above S₀, the call becomes linear in S and all models converge by the martingale property."
+    ),
+    "Très sous S₀ ou près de l’échéance, la note rejoint le plancher du zéro-coupon, identique sous tous les modèles. Au-dessus de S₀, l’écart de modèle reste sensible tant que le temps restant τ est long (notamment avec un décrément AR qui ramène le forward vers S₀) et ne s’efface vraiment que très loin dans la monnaie ou près de l’échéance.": (
+        "Far below S₀ or close to maturity, the note converges to the zero-coupon floor, identical across all models. Above S₀, model risk stays material as long as remaining time τ is long (especially with an AR decrement pulling the forward toward S₀) and only truly fades deep in the money or near maturity."
     ),
     "Point clé pour le desk : un faible écart au point noir (S₀, T) peut tromper. Si une crête se dresse près d’une barrière ou d’un plafond, les valorisations mark-to-market et les coûts de couverture divergeront dès que le marché s’en approchera.": (
         "Key takeaway for the desk: a small gap at the black dot (S₀, T) can mislead. If a ridge rises near a barrier or a cap, mark-to-market valuations and hedging costs will diverge as spot approaches it."
@@ -2700,6 +2837,12 @@ _EXACT: dict[str, str] = {
     ),
     "Dans les paramètres d’affichage, la vue Choc sur le term sheet montre comment déplacer le plafond ou la participation déplace la concentration du vega le long des strikes.": (
         "In display settings, the Term-sheet shock view shows how shifting the cap or participation moves vega concentration along strikes."
+    ),
+    "Dans les paramètres d’affichage, la vue Choc sur le term sheet montre comment déplacer le plafond déplace la concentration du vega le long des strikes.": (
+        "In display settings, the Term-sheet shock view shows how shifting the cap moves vega concentration along strikes."
+    ),
+    "Dans les paramètres d’affichage, la vue Choc sur le term sheet montre comment ajouter un plafond à 140 % déplace la concentration du vega le long des strikes.": (
+        "In display settings, the Term-sheet shock view shows how adding a 140% cap moves vega concentration along strikes."
     ),
     "Dans les paramètres d’affichage, la vue Choc sur le term sheet montre comment déplacer la barrière KI de 10 points déplace la concentration du vega le long des strikes.": (
         "In display settings, the Term-sheet shock view shows how moving the KI barrier by 10 points shifts vega concentration along strikes."
@@ -3235,8 +3378,8 @@ _EXACT: dict[str, str] = {
     "Sous GBM, le graphique affiche des barres par intervalle de maturité (avec erreurs types)\u202f: le modèle voit la structure par terme mais ignore le skew. Sous NGARCH-Q, seul un vega parallèle global est mesuré.": (
         "Under GBM, the chart shows bars by maturity interval (with standard errors): the model sees term structure but ignores skew. Under NGARCH-Q, only one parallel global vega is measured."
     ),
-    "Déplacement contrôlé d’une clause du produit (barrière KI décalée de 10 points, ou plafond et participation) pour observer la redistribution du vega par strike.": (
-        "Controlled shift of one product clause (KI barrier shifted by 10 points, or cap and participation) to inspect how vega redistributes across strikes."
+    "Déplacement contrôlé d’une clause du produit (barrière KI décalée de 10 points, ou déplacement et ajout de plafond) pour observer la redistribution du vega par strike.": (
+        "Controlled shift of one product clause (KI barrier shifted by 10 points, or cap shift and cap addition) to inspect how vega redistributes across strikes."
     ),
     "Activée dans les paramètres d’affichage, cette vue compare les barres grises (avant) et violettes (après) sur la même échelle pour montrer comment le risque de vol suit les seuils du contrat.": (
         "Enabled in display settings, this view compares gray (before) and purple (after) bars on the same scale to show how vol risk tracks contract thresholds."
@@ -3760,11 +3903,56 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     (
         re.compile(
             rf"^({_NUM}) pt par rapport au coupon saisi\. Taux annuel sous ([^ ]+) qui "
-            rf"donne une valeur estimée de ({_NUM}) \(marge visée de ({_PCT}), "
-            r"réglée dans le panneau latéral\)\.$"
+            rf"donne une valeur estimée de ({_NUM}(?:{_SP}%)?) \(marge visée de ({_PCT}), "
+            rf"réglée dans le panneau latéral\)\.(?: Dépasse le plafond de saisie \(({_PCT})\)\.)?$"
         ),
-        (r"\1 pt vs. entered coupon. Annual rate under \2 giving an estimated value of \3 "
-        r"(target margin \4, set in the sidebar)."),
+        lambda m: (
+            f"{m.group(1)} pt vs. entered coupon. Annual rate under {m.group(2)} giving an "
+            f"estimated value of {m.group(3)} (target margin {m.group(4)}, set in the sidebar)."
+            + (f" Exceeds the {m.group(5)} input cap." if m.group(5) else "")
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Le coupon équitable \(({_PCT})\) dépasse le plafond de saisie \(({_PCT})\)\. "
+            r"La marge visée ne peut pas être atteinte dans cette borne\.$"
+        ),
+        r"The fair coupon (\1) exceeds the input cap (\2). The target margin cannot be reached within this bound.",
+    ),
+    (
+        re.compile(rf"^Appliquer le plafond \(({_PCT})\)$"),
+        r"Apply cap (\1)",
+    ),
+    (
+        re.compile(
+            rf"^Plafonne le coupon saisi à ({_PCT}), en dessous du coupon équitable calculé\.$"
+        ),
+        r"Caps the entered coupon at \1, below the solved fair coupon.",
+    ),
+    (
+        re.compile(
+            rf"^Ajustement négatif appliqué au coût de réplication pour obtenir la valeur estimée "
+            rf"\(actualisation au taux sans risque \+ ({_NUM}){_SP1}pb\), en points de{_SP1}% du nominal\. "
+            rf"Cet écart réduit la valeur estimée et augmente d{_AP}autant la marge de l{_AP}émetteur\.$"
+        ),
+        (
+            r"Negative adjustment applied to replication cost to obtain the estimated value "
+            r"(discounting at risk-free + \1 bp), in percentage points of notional. "
+            r"This gap lowers estimated value and increases issuer margin by the same amount."
+        ),
+    ),
+    (
+        re.compile(
+            rf" sous GBM à la vol ATM \(valeur estimée, spread de ({_NUM}){_SP1}pb\)\. Sa valeur "
+        ),
+        r" under GBM at ATM vol (estimated value, \1 bp spread). Its value ",
+    ),
+    (
+        re.compile(
+            rf" des trajectoires perdent du capital{_SP}:{_SP1}le plancher garanti est limité à "
+            rf"({_PCT}) du nominal \(perte maximale de ({_PCT}) à l{_AP}échéance\)\."
+        ),
+        r" of paths lose principal: the guaranteed floor is limited to \1 of notional (maximum loss of \2 at maturity).",
     ),
     (
         re.compile(
@@ -4046,13 +4234,18 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     (
         re.compile(
             rf"^Aperçu ([^,]+), ({_NUM}) trajectoires, mêmes tirages pour tous les points "
-            rf"\(erreur type au plus ({_NUM}) pt\)\. Note vivante, (jamais touchée, )?"
+            rf"\(erreur type au plus ({_NUM}) pt\)\. Note vivante, "
+            rf"(jamais touchée, |barrière activée dès S ≤ KI, )?"
             rf"niveaux fixés en{_SP1}% du S₀ d{_AP}origine\.$"
         ),
         lambda m: (
             f"{m.group(1)} preview, {m.group(2)} paths, common random numbers across all points "
             f"(max std error {m.group(3)} pt). "
-            + ("Alive untouched note" if m.group(4) else "Alive note")
+            + (
+                "Alive note, barrier triggered as soon as S ≤ KI"
+                if m.group(4) and "activée" in m.group(4)
+                else ("Alive untouched note" if m.group(4) else "Alive note")
+            )
             + ", levels fixed in % of original S₀."
         ),
     ),
@@ -4561,8 +4754,8 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
         lambda m: (
             f"Spot × Δσ surface animated over {m.group(1)} time steps "
             f"({m.group(2)} antithetic paths, {m.group(3)}, {m.group(4)} steps/yr grid, "
-            f"{m.group(5)} engine). Values in "
-            f"{_EXACT.get(m.group(6).strip(), m.group(6).strip())}."
+            f"{m.group(5)} engine). "
+            f"{_EXACT.get('Valeurs en ' + m.group(6).strip() + '.', 'Values in ' + _EXACT.get(m.group(6).strip(), m.group(6).strip()) + '.')}"
         ),
     ),
     (
@@ -4660,7 +4853,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     ),
     (
         re.compile(
-            rf"^Rang (\d+){_SP}:{_SP1}le modèle ne voit que (une seule direction|\d+ directions) de la surface\. (.+)$"
+            rf"^Rang (\d+){_SP}:{_SP1}le modèle ne voit qu(?:e |{_AP})(une seule direction|\d+ directions) de la surface\. (.+)$"
         ),
         lambda m: (
             f"Rank {m.group(1)}: the model sees only "
@@ -4876,6 +5069,63 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     ),
     (
         re.compile(
+            rf"^Unités de sous-jacent achetées \(positif\) ou vendues\. "
+            rf"Une unité vaut ({_PCT}) du nominal\."
+            rf"(?: Sous ([^,]+), le sous-jacent neutralise le delta à paramètres figés "
+            rf"\(∂V/∂S\), distinct du delta total recalibré affiché dans Mesurer tant "
+            rf"que le vega par bucket reste ouvert\.)?$"
+        ),
+        lambda m: (
+            f"Underlying units bought (positive) or sold. One unit is worth {m.group(1)} of notional."
+            + (
+                f" Under {m.group(2)}, the underlying neutralizes fixed-parameter delta (∂V/∂S), "
+                "which differs from the recalibrated total delta shown in Measure while bucket vega remains open."
+                if m.group(2)
+                else ""
+            )
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Régime de delta sous ([^:]+?){_SP}:{_SP1}l{_AP}onglet Mesurer affiche le delta "
+            rf"total recalibré \(({_NUM}){_SP}%/pt\), tandis que Couvrir neutralise le delta à "
+            rf"paramètres figés \(({_NUM}){_SP}%/pt\)\. Les deux se rejoignent une fois les "
+            r"buckets de vega couverts\.$"
+        ),
+        (
+            r"Delta regime under \1: the Measure tab shows recalibrated total delta (\2%/pt), "
+            r"while Hedge neutralizes fixed-parameter delta (\3%/pt). Both converge once bucket vega is hedged."
+        ),
+    ),
+    (
+        re.compile(
+            rf"^En S₀, delta résiduel = ({_NUM}){_SP}%/pt "
+            rf"\(couverture ({_NUM}(?:{_SP}%/pt)?) contre passif ({_NUM}(?:{_SP}%/pt)?)\)\.$"
+        ),
+        r"At S₀, residual delta = \1%/pt (hedge \2 vs. liability \3).",
+    ),
+    (
+        re.compile(
+            rf"^Delta à paramètres figés \(({_NUM}){_SP}%/pt\), contre "
+            rf"({_NUM}){_SP}%/pt en delta total recalibré dans Mesurer\.$"
+        ),
+        r"Fixed-parameter delta (\1%/pt), vs. \2%/pt recalibrated total delta in Measure.",
+    ),
+    (
+        re.compile(
+            rf"^Cotation K = ({_PCT}) non négociable \(bid ≤ 0\), ajustée sur K = ({_PCT})\.$"
+        ),
+        r"Quote K = \1 is not tradeable (bid ≤ 0), adjusted to K = \2.",
+    ),
+    (
+        re.compile(
+            rf"^La couverture augmente le résiduel de vega par bucket de ({_PCT}) à t = 0\. "
+            r"Le Backtester montre le risque de la note sur toute sa vie\.$"
+        ),
+        r"The hedge increases bucket vega residual by \1 at t = 0. The Backtester shows note risk over its full life.",
+    ),
+    (
+        re.compile(
             r"^1 [−-] ‖buckets après‖ / ‖buckets de la note‖, buckets de vega du modèle ([^.]+)\.$"
         ),
         r"1 - ‖residual buckets‖ / ‖note buckets‖, bucketed vega under \1.",
@@ -4970,16 +5220,24 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
         r"Higher cost weight, fewer options: \1 → \2",
     ),
     (
-        re.compile(r"^Plafond de (\d+) options atteint, (.+)$"),
-        r"Cap of \1 options reached, \2",
+        re.compile(r"^Plafond de (\d+) options(?: atteint)?, (.+)$"),
+        lambda m: (
+            f"Cap of {m.group(1)} options"
+            + (" reached" if "atteint" in m.group(0) else "")
+            + f", {REPLICATION_FR_TO_EN.translate(m.group(2))}"
+        ),
     ),
     (
         re.compile(rf"^Même nombre d{_AP}options, (.+)$"),
-        r"Same number of options, \1",
+        lambda m: f"Same number of options, {REPLICATION_FR_TO_EN.translate(m.group(1))}",
     ),
     (
-        re.compile(rf"^poids ({_NUM}){_SP}:{_SP1}(\d+) options$"),
-        r"weight \1: \2 options",
+        re.compile(rf"^poids ({_NUM}){_SP}:{_SP1}(\d+) (options?)( \(hors frontière\))?$"),
+        lambda m: (
+            f"weight {m.group(1)}: {m.group(2)} "
+            f"{'option' if m.group(3) == 'option' else 'options'}"
+            + (" (off-frontier)" if m.group(4) else "")
+        ),
     ),
     (
         re.compile(rf"^Erreur moyenne divisée par ({_NUM}) de 1 à (\d+)$"),
@@ -5122,6 +5380,16 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     ),
     (
         re.compile(
+            rf"^t = ({_NUM} {_YEAR_U}) · spot ({_NUM}) · MTM ({_PCT}) \({_PNL} PV t = 0\)$"
+        ),
+        lambda m: f"t = {_tr_years(m.group(1))} · spot {m.group(2)} · MTM {m.group(3)} (P&L PV t = 0)",
+    ),
+    (
+        re.compile(rf"^Saut ({_PCT}) / vol ({_NUM}){_SP1}pts$"),
+        r"Jump \1 / vol \2 pts",
+    ),
+    (
+        re.compile(
             rf"^Aucune des ({_NUM}) trajectoires cherchées ne donne le scénario {_QUOT_L}(.+?){_QUOT_R} sur cette note\.$"
         ),
         lambda m: (
@@ -5198,10 +5466,15 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     # --- M3: Page 5 Backtester dynamic strings ---
     (
         re.compile(
-            rf"^Statique tenu{_SP}:{_SP1}({_PCT}), statique débouclé au rappel{_SP}:{_SP1}({_PCT}), "
+            rf"^Statique tenu{_SP}:{_SP1}({_PCT})"
+            rf"(?:, statique débouclé au rappel{_SP}:{_SP1}({_PCT}))?, "
             rf"non couvert{_SP}:{_SP1}({_PCT})\.$"
         ),
-        r"Static held: \1, static unwound at call: \2, unhedged: \3.",
+        lambda m: (
+            f"Static held: {m.group(1)}"
+            + (f", static unwound at call: {m.group(2)}" if m.group(2) else "")
+            + f", unhedged: {m.group(3)}."
+        ),
     ),
     (
         re.compile(
@@ -5211,17 +5484,40 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     ),
     (
         re.compile(
-            rf"^Baisse de l{_AP}écart type du statique tenu \(({_PCT})\) face au non couvert \(({_PCT})\), "
-            rf"contre ({_PCT}) en statique débouclé au rappel\.$"
+            rf"^(Baisse|Hausse) de l{_AP}écart type du statique tenu \(({_PCT})\) "
+            rf"face au non couvert \(({_PCT})\)"
+            rf"(?:, contre ({_PCT}) en statique débouclé au rappel)?\.$"
         ),
-        r"Std dev reduction of static held (\1) vs. unhedged (\2), compared to \3 for static unwound at call.",
+        lambda m: (
+            f"Std dev {'reduction' if m.group(1) == 'Baisse' else 'increase'} of static held "
+            f"({m.group(2)}) vs. unhedged ({m.group(3)})"
+            + (f", compared to {m.group(4)} for static unwound at call" if m.group(4) else "")
+            + "."
+        ),
     ),
     (
         re.compile(
-            rf"^Hausse de l{_AP}écart type du statique tenu \(({_PCT})\) face au non couvert \(({_PCT})\), "
-            rf"contre ({_PCT}) en statique débouclé au rappel\.$"
+            rf"Couverture statique contre-productive{_SP}:{_SP1}l{_AP}écart type du {_PNL} passe "
+            rf"de ({_PCT}) \(non couvert\) à ({_PCT})"
+            rf"(?: et la VaR 99{_SP}% de ({_PCT}) à ({_PCT}))?\."
         ),
-        r"Std dev increase of static held (\1) vs. unhedged (\2), compared to \3 for static unwound at call.",
+        lambda m: (
+            f"Counterproductive static hedge: P&L std dev rises from {m.group(1)} (unhedged) to {m.group(2)}"
+            + (f" and 99% VaR from {m.group(3)} to {m.group(4)}" if m.group(3) else "")
+            + "."
+        ),
+    ),
+    (
+        re.compile(
+            rf"Décalage d{_AP}échéance{_SP}:{_SP1}des options courtes \(dès ({_NUM} {_YEAR_U})\) "
+            rf"expirent bien avant la note \(({_NUM} {_YEAR_U})\) alors que le sous-jacent statique "
+            rf"reste ouvert jusqu{_AP}à la fin, créant une exposition directionnelle nue\."
+        ),
+        lambda m: (
+            f"Maturity mismatch: short-dated options (as short as {_tr_years(m.group(1))}) "
+            f"expire well before the note ({_tr_years(m.group(2))}) while the static underlying "
+            "remains open to maturity, creating naked directional exposure."
+        ),
     ),
     (
         re.compile(rf"^({_NUM}) trajectoires(?: sous ([^,]+))?, par issue$"),
@@ -6373,7 +6669,8 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     ),
     (
         re.compile(
-            rf"^Au term sheet actuel \(([^=]+) = ({_PCT}), ([^=]+) = ({_PCT})\), ([^ ]+) vaut ({_PCT}) "
+            rf"^Au term sheet actuel \(([^=]+) = ({_PCT}), ([^=]+) = ({_PCT})\), "
+            rf"(?:le |la )?(.+?) vaut ({_PCT}) "
             rf"— de ({_PCT}) à ({_PCT}) jusqu{_AP}à ({_PCT}) à ({_PCT})\.$"
         ),
         r"At the current term sheet (\1 = \2, \3 = \4), \5 is \6 — ranging from \7 at \8 up to \9 at \10.",
@@ -6508,20 +6805,26 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     ),
     (
         re.compile(
-            rf"^Vega total du desk{_SP}:{_SP1}({_PCT}) du nominal par point de vol\. "
-            r"Au marché actuel, le desk est (long|court) vega sur cette note\.(.*)$"
+            rf"^Vega total (du desk|de l{_AP}investisseur){_SP}:{_SP1}({_PCT}) du nominal par point de vol\. "
+            rf"Au marché actuel, (?:le desk|l{_AP}investisseur) est (long|court) vega sur cette note\.(.*)$"
         ),
         lambda m: (
-            f"Total desk vega: {m.group(1)} of notional per vol point. At current market levels, "
-            f"the desk is {'long' if m.group(2) == 'long' else 'short'} vega on this note.{m.group(3)}"
+            f"Total {'desk' if m.group(1) == 'du desk' else 'investor'} vega: {m.group(2)} "
+            "of notional per vol point. At current market levels, "
+            f"{'the desk' if m.group(1) == 'du desk' else 'the investor'} is "
+            f"{'long' if m.group(3) == 'long' else 'short'} vega on this note.{m.group(4)}"
         ),
     ),
     (
         re.compile(
-            rf"^Vega total du desk sous deux erreurs types{_SP}:{_SP1}"
-            r"le calcul ne dit pas si le desk est long ou court vega\.(.*)$"
+            rf"^Vega total (du desk|de l{_AP}investisseur) sous deux erreurs types{_SP}:{_SP1}"
+            rf"le calcul ne dit pas si (?:le desk|l{_AP}investisseur) est long ou court vega\.(.*)$"
         ),
-        r"Total desk vega is below two std errors: the estimate cannot determine whether the desk is long or short vega.\1",
+        lambda m: (
+            f"Total {'desk' if m.group(1) == 'du desk' else 'investor'} vega is below "
+            "two std errors: the estimate cannot determine whether "
+            f"{'the desk' if m.group(1) == 'du desk' else 'the investor'} is long or short vega.{m.group(2)}"
+        ),
     ),
     (
         re.compile(
@@ -6894,6 +7197,35 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     ),
     (
         re.compile(
+            rf"^Passe sous ({_PCT})( à une date d{_AP}observation)?, "
+            rf"puis finit au-dessus du seuil de rappel \(({_PCT})\)\.$"
+        ),
+        lambda m: (
+            f"Drops below {m.group(1)}"
+            + (" on an observation date" if m.group(2) else "")
+            + f", then finishes above the autocall trigger ({m.group(3)})."
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Le remboursement au seuil de rappel à l{_AP}échéance \(({_PCT})\) "
+            r"rend le nominal et neutralise le put activé\.(.*)$"
+        ),
+        r"Redemption at the maturity autocall trigger (\1) returns par and neutralizes the knocked-in put.\2",
+    ),
+    (
+        re.compile(
+            rf"^Passe sous ({_PCT})( à une date d{_AP}observation)? "
+            rf"et finit sous le seuil de rappel \(({_PCT})\)\.$"
+        ),
+        lambda m: (
+            f"Drops below {m.group(1)}"
+            + (" on an observation date" if m.group(2) else "")
+            + f" and finishes below the autocall trigger ({m.group(3)})."
+        ),
+    ),
+    (
+        re.compile(
             rf"^Passe sous ({_PCT}) à une date d{_AP}observation, puis finit au-dessus du fixing\.$"
         ),
         r"Dips below \1 on an observation date, then finishes above fixing.",
@@ -6982,6 +7314,16 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     (
         re.compile(rf"^Le nominal et ({_PCT}) de la hausse, jusqu{_AP}au plafond\.$"),
         r"Par plus \1 of the upside, up to the cap.",
+    ),
+    (
+        re.compile(rf"^({_PCT}) du nominal et ({_PCT}) de la hausse\.$"),
+        r"\1 of notional plus \2 of the upside.",
+    ),
+    (
+        re.compile(
+            rf"^({_PCT}) du nominal et ({_PCT}) de la hausse, jusqu{_AP}au plafond\.$"
+        ),
+        r"\1 of notional plus \2 of the upside, up to the cap.",
     ),
     (
         re.compile(rf"Aucune des ({_NUM}) notes simulées ne finit ainsi\."),
@@ -7161,6 +7503,14 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     (
         re.compile(r"(?<=\s)ans(?=<|$|\s|[.,;:)])"),
         "yrs",
+    ),
+    (
+        re.compile(r"(?<=%)[\s\u00a0\u202f]+par an(?=<|$|\s|[.,;:)])"),
+        " p.a.",
+    ),
+    (
+        re.compile(r"\bpar an(?=<|$|\s|[.,;:)])"),
+        "per year",
     ),
 )
 
@@ -8111,6 +8461,7 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     ("Moins de 100 % en capital, plus de 100 % avec les coupons.", "Less than 100% principal, over 100% including coupons."),
     ("La baisse dépasse ce que les coupons rapportent.", "The drop exceeds what coupons pay."),
     ("Finit sous le fixing.", "Finishes below fixing."),
+    ("Finit au-dessus du fixing.", "Finishes above fixing."),
     ("Finit entre le fixing et le plafond.", "Finishes between fixing and cap."),
     ("Un call vendu au plafond finance la participation.", "A short call at the cap funds participation."),
     # --- Pricer variance_why & validation caption ---
@@ -8354,6 +8705,20 @@ _PHRASES: tuple[tuple[str, str], ...] = (
         " The static vega hedge remains riskier in the tail than the bare note (",
     ),
     ("), faute de delta rebalancé.", "), lacking dynamic delta rebalancing."),
+    ("% nominal (MTM t)", "% notional (MTM t)"),
+    ("% nominal (PV t = 0)", "% notional (PV t = 0)"),
+    (
+        "L’appariement local à t = 0 (buckets de vega et delta figés) laisse un décalage d’échéance et de convexité sans rebalancement.",
+        "Local matching at t = 0 (fixed-parameter bucket vega and delta) leaves a maturity and convexity mismatch without rebalancing.",
+    ),
+    (
+        "Testez le mode « Variance minimale » ou le rebalancement en delta ci-dessous pour comparer.",
+        'Try "Minimum variance" mode or delta rebalancing below to compare.',
+    ),
+    (
+        "Comparez avec le rebalancement en delta ci-dessous.",
+        "Compare with delta rebalancing below.",
+    ),
     (
         " La couverture statique allège aussi la queue de la note seule (",
         " The static hedge also lightens the bare note's tail (",
@@ -8583,7 +8948,6 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     ("Rappel : nominal remboursé", "Autocall: par repaid"),
     ("Coupon payé : ", "Coupon paid: "),
     ("Rendement ", "Return "),
-    ("% par an", "% p.a."),
     ("Saut =", "Jump ="),
     ("Rappel =", "Autocall ="),
     ("Marge =", "Margin ="),
@@ -8678,10 +9042,14 @@ _PHRASES: tuple[tuple[str, str], ...] = (
      "On a capped capital-protected note, skew flips the sign between the S₀ fixing (long call, valley) and the cap (short call, ridge), before flattening at the extremes."),
     ("Sans barrière ni plafond, l’écart reste concentré près du fixing S₀ où la convexité du call culmine, puis s’efface quand la note devient linéaire.",
      "With no barrier or cap, the spread stays concentrated near the S₀ fixing where call convexity peaks, then fades as the note becomes linear."),
+    ("Sans barrière ni plafond, le skew négatif valorise davantage le call à S₀ dès que le spot dépasse le fixing (strike dans la monnaie), et la divergence ne s’éteint que très bas sous S₀ ou près de l’échéance.",
+     "With no barrier or cap, negative skew raises the value of the call at S₀ as spot rises above the fixing (in-the-money strike), and the divergence only fades deep below S₀ or close to maturity."),
     ("L’écart forme un relief autour de la barrière KI (crête juste au bord, vallée plus haut) puis s’efface sous celle-ci en suivi continu, où le billet devient linéaire et obéit à la même valeur actualisée sous tous les modèles.",
      "The spread forms a relief around the KI barrier (ridge right at the edge, valley higher up) then vanishes below it under continuous monitoring, where the note becomes linear and shares the same discounted value across all models."),
     ("Les crêtes longent les barrières KI et coupon (où un rebond ou un régime calme change l’issue), puis la surface s’aplatit sous la KI et au-dessus du rappel anticipé.",
      "Ridges run along the KI and coupon barriers (where a rebound or calm regime flips the outcome), then the surface flattens below KI and above the autocall trigger."),
+    ("Les crêtes longent les barrières KI et coupon (où un rebond ou un régime calme change l’issue). Sous la KI, la note conserve un put ATM vendu, les coupons et le rappel, et le relief ne s’aplatit vraiment qu’au-dessus du rappel anticipé ou près de l’échéance.",
+     "Ridges run along the KI and coupon barriers (where a rebound or calm regime flips the outcome). Below KI, the note still carries a short ATM put, coupons, and autocall, so the surface only truly flattens above the autocall trigger or close to maturity."),
     # --- Targeted 3D scenario-Greek insights & comparative readings ---
     ("Sans plafond, le delta du desk descend de façon monotone de 0 vers ",
      "Without a cap, desk delta falls monotonically from 0 toward "),
@@ -8911,7 +9279,6 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     (" et ", " and "),
     (" ou ", " or "),
     ("entre ", "between "),
-    ("par an", "per year"),
 )
 
 

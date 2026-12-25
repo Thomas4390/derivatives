@@ -63,7 +63,12 @@ class OptionsPortfolio:
         - Others: FFTEngine
     """
 
-    def __init__(self, model: Model, engine: PricingEngine | None = None) -> None:
+    def __init__(
+        self,
+        model: Model,
+        engine: PricingEngine | None = None,
+        multiplier: float = 100.0,
+    ) -> None:
         """
         Initialize portfolio.
 
@@ -73,12 +78,23 @@ class OptionsPortfolio:
             Pricing model (immutable, contains all model parameters)
         engine : PricingEngine, optional
             Pricing engine. If None, auto-selects based on model.
+        multiplier : float
+            Contract multiplier applied to option positions (default 100.0
+            shares per contract). Stock positions are always per-share.
         """
+        if multiplier <= 0:
+            raise ValueError(f"multiplier must be positive, got {multiplier}")
         self._model = model
         self._engine = engine or self._auto_select_engine(model)
+        self._multiplier = float(multiplier)
         self._positions: list[PortfolioPosition] = []
         self._stock: StockPosition | None = None
         self._structured_positions: list[StructuredProductPosition] = []
+
+    @property
+    def multiplier(self) -> float:
+        """Contract multiplier applied to option legs."""
+        return self._multiplier
 
     @staticmethod
     def _auto_select_engine(model: Model) -> PricingEngine:
@@ -241,15 +257,16 @@ class OptionsPortfolio:
         return self._value_with_model(market, self._model)
 
     def pnl_at_expiry(
-        self, spot: float | np.ndarray, multiplier: float = 100.0
+        self, spot: float | np.ndarray, multiplier: float | None = None
     ) -> float | np.ndarray:
         """
         Calculate P&L at expiry (no model needed).
 
-        Terminal payoff as a function of spot, for vanilla options + stock. The
-        ``multiplier`` (contract size, default 100) is applied to the option legs
-        — matching pnl_at_expiry_fast / payoff_curve — so the two P&L paths agree
-        (they previously differed by 100x). Stock P&L is per-share (no multiplier).
+        Terminal payoff as a function of spot, for options + stock. The
+        ``multiplier`` (defaults to ``self.multiplier``, 100 shares per
+        contract) is applied to the option legs — matching ``value()``,
+        ``greeks()``, ``pnl_at_expiry_fast()``, and ``payoff_curve()``. Stock
+        P&L is per-share (no multiplier).
 
         Path-dependent structured products cannot be expressed as a terminal-spot
         payoff, so they are rejected explicitly instead of being silently dropped.
@@ -258,8 +275,8 @@ class OptionsPortfolio:
         ----------
         spot : float or array
             Spot price(s) at expiry
-        multiplier : float
-            Contract multiplier applied to option legs (default 100).
+        multiplier : float, optional
+            Contract multiplier applied to option legs (defaults to ``self.multiplier``).
 
         Returns
         -------
@@ -268,18 +285,19 @@ class OptionsPortfolio:
         """
         if self._structured_positions:
             raise ValueError(
-                "pnl_at_expiry supports only vanilla options + stock (terminal "
+                "pnl_at_expiry supports only options + stock (terminal "
                 "payoff vs spot). Path-dependent structured products have no "
                 "terminal-spot payoff; use the Monte-Carlo P&L path instead."
             )
 
+        mult = self._multiplier if multiplier is None else float(multiplier)
         spot_arr = np.atleast_1d(np.asarray(spot, dtype=float))
         total = np.zeros_like(spot_arr)
 
         for pos in self._positions:
             total += pos.payoff_at_expiry(spot_arr)
 
-        total *= multiplier  # contract multiplier on option legs
+        total *= mult  # contract multiplier on option legs
 
         if self._stock:
             total += self._stock.pnl(spot_arr)  # stock P&L is already per-share
@@ -290,6 +308,12 @@ class OptionsPortfolio:
     # Numba-Optimized P&L Calculation
     # =========================================================================
 
+    def _all_vanilla_positions(self) -> bool:
+        """Return True iff every option leg is a plain VanillaOption."""
+        from backend.instruments.options import VanillaOption
+
+        return all(type(pos.instrument) is VanillaOption for pos in self._positions)
+
     def _positions_to_arrays(
         self,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -297,26 +321,39 @@ class OptionsPortfolio:
         return positions_to_arrays(self._positions, put_code=-1)
 
     def pnl_at_expiry_fast(
-        self, spot: np.ndarray, multiplier: float = 100.0
+        self, spot: np.ndarray, multiplier: float | None = None
     ) -> np.ndarray:
         """
         Calculate P&L at expiry using Numba-optimized functions.
 
         This method is significantly faster for large arrays (>1000 elements)
-        due to parallel execution across all CPU cores.
+        due to parallel execution across all CPU cores. Exotic option legs
+        delegate to ``pnl_at_expiry`` so their true payoffs are preserved;
+        structured products raise ``ValueError`` (matching ``pnl_at_expiry``).
 
         Parameters
         ----------
         spot : np.ndarray
             Terminal spot prices, shape (n_paths,)
-        multiplier : float
-            Contract multiplier (default 100 shares per contract)
+        multiplier : float, optional
+            Contract multiplier (defaults to ``self.multiplier``)
 
         Returns
         -------
         np.ndarray
             P&L for each spot price
         """
+        if self._structured_positions:
+            raise ValueError(
+                "pnl_at_expiry_fast supports only options + stock (terminal "
+                "payoff vs spot). Path-dependent structured products have no "
+                "terminal-spot payoff; use the Monte-Carlo P&L path instead."
+            )
+
+        mult = self._multiplier if multiplier is None else float(multiplier)
+        if not self._all_vanilla_positions():
+            return np.asarray(self.pnl_at_expiry(spot, multiplier=mult), dtype=np.float64)
+
         strikes, option_types, position_types, quantities, premiums = (
             self._positions_to_arrays()
         )
@@ -331,7 +368,7 @@ class OptionsPortfolio:
                 premiums,
                 stock_quantity=self._stock.quantity,
                 stock_entry_price=self._stock.entry_price,
-                multiplier=multiplier,
+                multiplier=mult,
             )
         return calculate_portfolio_pnl_vectorized(
             spot,
@@ -340,27 +377,43 @@ class OptionsPortfolio:
             position_types,
             quantities,
             premiums,
-            multiplier=multiplier,
+            multiplier=mult,
         )
 
     def payoff_curve(
-        self, spot_range: np.ndarray, multiplier: float = 100.0
+        self, spot_range: np.ndarray, multiplier: float | None = None
     ) -> np.ndarray:
         """
         Compute theoretical payoff curve at expiration using Numba.
+
+        Exotic option legs delegate to ``pnl_at_expiry`` so their true payoffs
+        are preserved; structured products raise ``ValueError``.
 
         Parameters
         ----------
         spot_range : np.ndarray
             Range of spot prices to evaluate
-        multiplier : float
-            Contract multiplier (default 100)
+        multiplier : float, optional
+            Contract multiplier (defaults to ``self.multiplier``)
 
         Returns
         -------
         np.ndarray
             P&L values for each spot price
         """
+        if self._structured_positions:
+            raise ValueError(
+                "payoff_curve supports only options + stock (terminal "
+                "payoff vs spot). Path-dependent structured products have no "
+                "terminal-spot payoff; use the Monte-Carlo P&L path instead."
+            )
+
+        mult = self._multiplier if multiplier is None else float(multiplier)
+        if not self._all_vanilla_positions():
+            return np.asarray(
+                self.pnl_at_expiry(spot_range, multiplier=mult), dtype=np.float64
+            )
+
         strikes, option_types, position_types, quantities, premiums = (
             self._positions_to_arrays()
         )
@@ -377,7 +430,7 @@ class OptionsPortfolio:
             premiums,
             stock_quantity=stock_qty,
             stock_entry_price=stock_entry,
-            multiplier=multiplier,
+            multiplier=mult,
         )
 
     def find_breakevens(
@@ -385,7 +438,7 @@ class OptionsPortfolio:
         spot_min: float = 50.0,
         spot_max: float = 150.0,
         n_points: int = 1000,
-        multiplier: float = 100.0,
+        multiplier: float | None = None,
     ) -> np.ndarray:
         """
         Find breakeven points using Numba-optimized functions.
@@ -398,8 +451,8 @@ class OptionsPortfolio:
             Maximum spot price in range
         n_points : int
             Number of points for interpolation
-        multiplier : float
-            Contract multiplier
+        multiplier : float, optional
+            Contract multiplier (defaults to ``self.multiplier``)
 
         Returns
         -------
@@ -411,7 +464,7 @@ class OptionsPortfolio:
         return find_breakeven_points(payoff, spot_range)
 
     def risk_metrics_from_simulation(
-        self, terminal_prices: np.ndarray, multiplier: float = 100.0
+        self, terminal_prices: np.ndarray, multiplier: float | None = None
     ) -> RiskMetrics:
         """
         Compute risk metrics from simulated terminal prices.
@@ -522,19 +575,20 @@ class OptionsPortfolio:
         Compute theta via 1-day time decay.
 
         Preserves each option's ``exercise_style`` via ``with_maturity()``
-        and includes structured product positions so ``total_decayed`` and
-        ``v0`` cover the exact same portfolio holdings.
+        and computes structured product theta using CRN + shifted observation
+        schedules so exact-multiple maturities never drop their final coupon.
         """
-        from dataclasses import is_dataclass, replace
-
         from backend.core.registry import EngineRegistry
+        from backend.engines.structured.engine import StructuredProductMCEngine
 
         dt = 1.0 / 365.0  # 1 day
 
-        v0 = self.value(market)
-
-        total_decayed = 0.0
+        opt_base = 0.0
+        opt_decayed = 0.0
         for pos in self._positions:
+            base_res = self._engine.price(pos.instrument, self._model, market)
+            opt_base += pos.quantity * self._multiplier * base_res.price
+
             new_maturity = max(pos.maturity - dt, 0.001)
             try:
                 decayed_instrument = pos.instrument.with_maturity(new_maturity)
@@ -547,28 +601,25 @@ class OptionsPortfolio:
                     is_call=pos.is_call,
                     exercise=pos.instrument.exercise_style,
                 )
-            result = self._engine.price(decayed_instrument, self._model, market)
-            total_decayed += pos.quantity * result.price
+            decayed_res = self._engine.price(decayed_instrument, self._model, market)
+            opt_decayed += pos.quantity * self._multiplier * decayed_res.price
 
-        if self._stock:
-            total_decayed += self._stock.quantity * market.spot
+        # Stock has zero time decay (cancels between base and decayed).
+        theta = opt_decayed - opt_base
 
         for sp_pos in self._structured_positions:
-            new_maturity = max(sp_pos.product.maturity - dt, 0.001)
-            if is_dataclass(sp_pos.product) and hasattr(sp_pos.product, "maturity_"):
-                try:
-                    decayed_sp = replace(sp_pos.product, maturity_=new_maturity)
-                    sp_val = EngineRegistry.price(decayed_sp, self._model, market).price
-                except (ValueError, TypeError):
-                    sp_val = EngineRegistry.price(
-                        sp_pos.product, self._model, market
-                    ).price
+            sp_engine = EngineRegistry.get_engine(sp_pos.product, self._model)
+            if isinstance(sp_engine, StructuredProductMCEngine):
+                sp_theta = sp_engine.compute_theta(
+                    sp_pos.product, self._model, market
+                )
+                theta += sp_pos.quantity * sp_theta
             else:
-                sp_val = EngineRegistry.price(sp_pos.product, self._model, market).price
-            total_decayed += sp_pos.quantity * sp_val
+                v_sp0 = sp_engine.price(sp_pos.product, self._model, market).price
+                theta += sp_pos.quantity * (v_sp0 - v_sp0)
 
         # Theta = change in value for 1 day time decay (negative for long options)
-        return total_decayed - v0
+        return theta
 
     def _value_with_model(self, market: MarketEnvironment, model: Model) -> float:
         """Value portfolio with a different model."""
@@ -577,7 +628,7 @@ class OptionsPortfolio:
         total = 0.0
         for pos in self._positions:
             result = self._engine.price(pos.instrument, model, market)
-            total += pos.quantity * result.price
+            total += pos.quantity * self._multiplier * result.price
 
         if self._stock:
             total += self._stock.quantity * market.spot

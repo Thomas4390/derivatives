@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import streamlit as st
 
+from backend.utils.logging import get_logger
+
 if TYPE_CHECKING:
     from .pricing_adapter import BreakevenResult
 from config.constants import (
@@ -23,6 +25,8 @@ from config.constants import (
 from config.exotic_config import EXOTIC_LEG_KEYS
 
 from .risk_analyzer import check_unlimited_risk
+
+logger = get_logger(__name__)
 
 
 @lru_cache(maxsize=128)
@@ -130,6 +134,7 @@ def prepare_portfolio_arrays(portfolio_data: dict) -> tuple:
                     "rebate": pos.get("rebate", 0.0),
                     "payout": pos.get("payout", 1.0),
                     "extra1": pos.get("extra1", 0.0),
+                    "choice_time_pct": pos.get("choice_time_pct"),
                     "power_n": pos.get("power_n", 2.0),
                     "gap_trigger": pos.get("gap_trigger", 0.0),
                     "cap": pos.get("cap", 0.0),
@@ -260,7 +265,31 @@ def calculate_all_surfaces(
                 name: np.zeros(len(spot_range_arr)) for name in GREEK_NAMES
             }
 
-    # Find breakeven and risk analysis
+    # Find breakeven and risk analysis. For exotic portfolios, evaluate
+    # extremes on a boundary-augmented spot grid (injecting H - eps / H + eps
+    # around barrier and jump points) so discontinuous payoffs like Up-and-Out
+    # Call do not lose their supremum to coarse grid spacing.
+    metric_spot_range = spot_range_arr
+    metric_expiry_pnl = expiry_pnl
+    if has_exotic_legs:
+        metric_spot_range = augment_spot_range_for_exotics(
+            spot_range_arr, portfolio_data.get("options", [])
+        )
+        if len(metric_spot_range) != len(spot_range_arr):
+            metric_expiry_pnl = _calculate_expiry_pnl(
+                metric_spot_range,
+                strikes,
+                option_types,
+                position_types,
+                quantities,
+                premiums,
+                stock_quantity,
+                stock_entry_price,
+                _calculate_pnl_at_expiry_func,
+                exotic_metadata=exotic_metadata,
+                portfolio_data=portfolio_data,
+            )
+
     breakeven_result = _find_breakeven(
         portfolio_data,
         strikes,
@@ -273,8 +302,8 @@ def calculate_all_surfaces(
         _find_breakeven_func,
         _calculate_pnl_at_expiry_func,
         exotic_metadata=exotic_metadata,
-        expiry_pnl=expiry_pnl,
-        spot_range_arr=spot_range_arr,
+        expiry_pnl=metric_expiry_pnl,
+        spot_range_arr=metric_spot_range,
     )
 
     # Determine unlimited risk
@@ -283,58 +312,11 @@ def calculate_all_surfaces(
     else:
         unlimited_profit, unlimited_loss = check_unlimited_risk(portfolio_data)
 
-    # Override for exotic portfolios — per-type logic
+    # Override for exotic portfolios — per-type asymptotic upside logic
     if has_exotic_legs:
-        for j, m in enumerate(exotic_metadata):
-            if m["instrument_class"] == "vanilla":
-                continue
-            is_long = position_types[j] == 1
-            typ = m["instrument_class"]
-            # Lookback and Asian: only calls are unbounded
-            if typ in ("lookback_fixed", "lookback_floating", "asian"):
-                is_call = portfolio_data["options"][j]["option_type"] == "call"
-                if is_call:
-                    if is_long:
-                        unlimited_profit = True
-                    else:
-                        unlimited_loss = True
-            elif typ == "barrier":
-                is_call = portfolio_data["options"][j]["option_type"] == "call"
-                if is_long:
-                    if is_call:
-                        unlimited_profit = True
-                else:
-                    if is_call:
-                        unlimited_loss = True
-            elif typ == "chooser":
-                # Chooser = max(call, put) → long has unlimited upside, short has unlimited downside
-                if is_long:
-                    unlimited_profit = True
-                else:
-                    unlimited_loss = True
-            elif typ == "power":
-                # Power options: convex payoff → unlimited for long calls
-                is_call = portfolio_data["options"][j]["option_type"] == "call"
-                if is_long and is_call:
-                    unlimited_profit = True
-                elif not is_long and is_call:
-                    unlimited_loss = True
-            elif typ == "gap":
-                # Gap call: unlimited upside for long, unlimited downside for short
-                is_call = portfolio_data["options"][j]["option_type"] == "call"
-                if is_long and is_call:
-                    unlimited_profit = True
-                elif not is_long and is_call:
-                    unlimited_loss = True
-            elif typ == "asset_or_nothing":
-                # Asset-or-nothing call pays spot → unbounded; put pays spot<strike → bounded
-                is_call = portfolio_data["options"][j]["option_type"] == "call"
-                if is_call:
-                    if is_long:
-                        unlimited_profit = True
-                    else:
-                        unlimited_loss = True
-            # Digital: bounded payout, no change needed
+        unlimited_profit, unlimited_loss = _check_exotic_unlimited_risk(
+            portfolio_data, exotic_metadata, position_types, unlimited_profit, unlimited_loss
+        )
 
     # Build result
     result = _build_result(
@@ -470,6 +452,15 @@ def _calculate_for_params(
             ref_spot = (
                 meta.get("ref_spot", 0.0) if inst_cls == "lookback_floating" else 0.0
             )
+            extra1_val = meta.get("extra1", 0.0)
+            if inst_cls == "chooser":
+                choice_pct = meta.get("choice_time_pct")
+                if choice_pct is not None:
+                    extra1_val = min(
+                        max(float(choice_pct) * time_to_expiry, 1e-9), time_to_expiry
+                    )
+                elif extra1_val <= 0.0 or extra1_val > time_to_expiry:
+                    extra1_val = 0.5 * time_to_expiry
             surface = exotic_greeks_surface(
                 opt_type,
                 spot_range,
@@ -486,7 +477,7 @@ def _calculate_for_params(
                 meta.get("is_up", True),
                 meta.get("rebate", 0.0),
                 meta.get("payout", 1.0),
-                meta.get("extra1", 0.0),
+                extra1_val,
             )
             # surface is (n, 6) — map to 14-element layout
             leg_greeks = np.zeros((n, 14))
@@ -532,8 +523,13 @@ def _calculate_for_params(
                 dividend_yield,
             )
 
-        # Guard against NaN from exotic discontinuities
-        leg_greeks = np.where(np.isnan(leg_greeks), 0.0, leg_greeks)
+        # Log unexpected non-finite values instead of silently coercing NaN -> 0.0
+        if not np.all(np.isfinite(leg_greeks)):
+            logger.warning(
+                "Non-finite Greek values encountered for leg %d (%s)",
+                j,
+                meta["instrument_class"] if meta else "vanilla",
+            )
 
         # P&L: per-leg vectorized
         option_values = leg_greeks[:, 0]
@@ -721,19 +717,13 @@ def _breakeven_from_pnl_curve(
     expiry_pnl: np.ndarray,
     spot_range: np.ndarray,
 ) -> "BreakevenResult":
-    """Compute breakeven points from a PnL curve via sign-change interpolation."""
-    from .pricing_adapter import BreakevenResult
+    """Compute breakeven points from a PnL curve via sign-change interpolation
+    and exact grid-node zero detection."""
+    from .pricing_adapter import BreakevenResult, find_zero_crossings
 
-    # Find sign changes (breakeven crossings). NaN cells (infeasible regions of
-    # a scenario-conditional payoff) make the product NaN, so ``< 0`` is False
-    # and no spurious crossing is reported across an infeasible gap.
-    breakeven_points = []
-    for i in range(len(expiry_pnl) - 1):
-        if expiry_pnl[i] * expiry_pnl[i + 1] < 0:
-            # Linear interpolation for the zero crossing
-            frac = abs(expiry_pnl[i]) / (abs(expiry_pnl[i]) + abs(expiry_pnl[i + 1]))
-            bp = spot_range[i] + frac * (spot_range[i + 1] - spot_range[i])
-            breakeven_points.append(float(bp))
+    # Find sign changes and exact grid-node zeros. NaN cells (infeasible regions
+    # of a scenario-conditional payoff) block crossings across the gap.
+    breakeven_points = find_zero_crossings(spot_range, expiry_pnl)
 
     # Max profit / loss over the FEASIBLE (non-NaN) cells; a scenario-conditional
     # curve is NaN where the scenario cannot occur. argmax/argmin are not
@@ -878,6 +868,119 @@ def _get_loss_display(
     return breakeven_result.max_loss
 
 
+def augment_spot_range_for_exotics(
+    spot_range: np.ndarray, options: list[dict]
+) -> np.ndarray:
+    """Return ``spot_range`` augmented with ``b - eps`` and ``b + eps`` around
+    every exotic jump/barrier boundary strictly inside the grid.
+
+    Ensures discontinuous payoffs (e.g. Up-and-Out Call knocked out at H=110)
+    evaluate arbitrarily close to the supremum at ``H - eps`` instead of
+    losing value to coarse grid spacing.
+    """
+    from .exotic_pricing_adapter import payoff_jump_points
+
+    spots = np.asarray(spot_range, dtype=np.float64)
+    if len(spots) < 2 or not options:
+        return spots
+    lo, hi = float(spots[0]), float(spots[-1])
+    extras: list[float] = []
+    for opt in options:
+        inst = opt.get("instrument_class", "vanilla")
+        if inst == "vanilla":
+            continue
+        boundaries = list(payoff_jump_points(opt))
+        if inst == "partial_barrier":
+            bar = opt.get("adv_barrier")
+            if bar is not None:
+                boundaries.append(float(bar))
+        for b in boundaries:
+            if lo < b < hi:
+                eps = 1e-8 * max(abs(b), 1.0)
+                extras.extend((b - eps, b + eps))
+    if not extras:
+        return spots
+    return np.unique(np.concatenate([spots, np.asarray(extras, dtype=np.float64)]))
+
+
+def _check_exotic_unlimited_risk(
+    portfolio_data: dict,
+    exotic_metadata: list[dict],
+    position_types: np.ndarray,
+    unlimited_profit: bool,
+    unlimited_loss: bool,
+) -> tuple[bool, bool]:
+    """Refine (unlimited_profit, unlimited_loss) for portfolios with exotic legs.
+
+    Classifies each exotic leg by its asymptotic payoff as S -> +inf:
+    - Bounded upside (Up-and-Out barriers, Double-Barrier KO, Digital,
+      Supershare, Capped Power, cash/put-gated Binary Barrier, Puts): bounded.
+    - Unbounded upside (Calls on Down-and-Out/Knock-In barriers, Lookback,
+      Asian, Arithmetic Asian, Power, Powered, Gap, Asset-or-Nothing, Chooser,
+      Log Option, Log Contract): long -> unlimited_profit, short -> unlimited_loss.
+    """
+    from .exotic_pricing_adapter import _BINARY_PARSE
+
+    for j, m in enumerate(exotic_metadata):
+        typ = m["instrument_class"]
+        if typ == "vanilla":
+            continue
+        is_long = position_types[j] == 1
+        opt = portfolio_data["options"][j]
+        is_call = opt["option_type"] == "call"
+
+        unbounded_upside = False
+        if typ in (
+            "lookback_fixed",
+            "lookback_floating",
+            "asian",
+            "arithmetic_asian",
+            "power",
+            "powered",
+            "gap",
+            "asset_or_nothing",
+        ):
+            unbounded_upside = is_call
+        elif typ in ("chooser", "log_option", "log_contract"):
+            unbounded_upside = True
+        elif typ == "barrier":
+            is_up = bool(m.get("is_up", True))
+            is_ki = bool(m.get("is_knock_in", False))
+            # Up-and-Out knocks out as S -> +inf (bounded); all other calls are unbounded
+            unbounded_upside = is_call and not (is_up and not is_ki)
+        elif typ == "discrete_barrier":
+            params = m.get("params") or {}
+            is_up = bool(params.get("is_up", opt.get("adv_is_up", True)))
+            is_ki = bool(params.get("is_knock_in", opt.get("adv_in", False)))
+            unbounded_upside = is_call and not (is_up and not is_ki)
+        elif typ == "double_barrier":
+            params = m.get("params") or {}
+            is_ki = bool(params.get("is_knock_in", opt.get("adv_in", False)))
+            # Double knock-out is capped inside (L, U); knock-in call is unbounded
+            unbounded_upside = is_call and is_ki
+        elif typ == "partial_barrier":
+            params = m.get("params") or {}
+            btype = params.get("barrier_type", opt.get("partial_type", "out_B1"))
+            unbounded_upside = is_call and btype not in ("out_B1", "up_out_B2")
+        elif typ == "binary_barrier":
+            params = m.get("params") or {}
+            btype = int(params.get("binary_type", opt.get("binary_type", 13)))
+            is_down, is_in, is_asset, gate = _BINARY_PARSE.get(
+                btype, (True, True, False, "call")
+            )
+            # Asset types that are not put-gated and not up-and-out grow linearly with S
+            unbounded_upside = is_asset and gate != "put" and (is_in or is_down)
+        # digital, supershare, capped_power: strictly bounded
+
+        if unbounded_upside:
+            if is_long:
+                unlimited_profit = True
+            else:
+                unlimited_loss = True
+
+    return unlimited_profit, unlimited_loss
+
+
 def get_spot_range(spot_price: float) -> np.ndarray:
     """
     Get the spot price range for calculations.
@@ -908,25 +1011,19 @@ def calculate_strike_surfaces(
     _calculate_pnl_at_expiry_func,
     _find_breakeven_func=None,
     dividend_yield: float = 0.0,
+    include_breakevens: bool = True,
 ) -> tuple[dict, dict, dict]:
     """
     Calculate P&L and Greeks data for varying strike prices (single-leg only).
 
-    Args:
-        spot_price: Current spot price
-        spot_range: Tuple of spot prices
-        option_type: 'call' or 'put'
-        position_type: 'long' or 'short'
-        quantity: Number of contracts
-        base_strike: Base strike price for reference
-        risk_free_rate: Risk-free interest rate
-        _calculate_all_greeks_func: Function to calculate Greeks
-        _calculate_pnl_at_expiry_func: Function to calculate P&L at expiry
-        _find_breakeven_func: Function to find breakeven points
-
-    Returns:
-        Tuple of (pnl_data, greeks_data, breakeven_data) dictionaries keyed by strike
+    ``include_breakevens`` is intentionally non-underscored so Streamlit hashes
+    it in the cache key: callers that omit breakevens (e.g. Tab 2) can never
+    poison the cache entry used by Tab 1.
     """
+    if include_breakevens and _find_breakeven_func is None:
+        from .pricing_adapter import find_breakeven_points as _default_be_fn
+
+        _find_breakeven_func = _default_be_fn
     spot_range_arr = np.array(spot_range)
     pnl_data = {}
     greeks_data = {}
@@ -1010,7 +1107,7 @@ def calculate_strike_surfaces(
         expiry_data[key] = expiry_pnl
 
         # Calculate breakeven for this strike
-        if _find_breakeven_func:
+        if include_breakevens and _find_breakeven_func:
             theoretical_min = 0.01
             theoretical_max = spot_price * 3.0
             breakeven_result = _find_breakeven_func(
@@ -1072,6 +1169,8 @@ def calculate_individual_leg_greeks(
     Returns:
         Dictionary with Greeks data for each leg, keyed by leg index
     """
+    from .exotic_pricing_adapter import haug_factory_params
+
     portfolio_data = json.loads(portfolio_json)
     spot_range_arr = np.array(spot_range)
     time_to_expiry = dte / 365.0
@@ -1088,6 +1187,7 @@ def calculate_individual_leg_greeks(
             quantity = pos["quantity"] * CONTRACT_MULTIPLIER
             inst_class = pos.get("instrument_class", "vanilla")
             is_exotic = inst_class != "vanilla"
+            factory_params = haug_factory_params(pos) if is_exotic else None
 
             greeks_by_name = {
                 name: np.zeros(len(spot_range_arr)) for name in GREEK_NAMES
@@ -1110,6 +1210,8 @@ def calculate_individual_leg_greeks(
                         payout=pos.get("payout", 1.0),
                         extra1=pos.get("extra1", 0.0),
                         dividend_yield=dividend_yield,
+                        cap=pos.get("cap", 0.0),
+                        params=factory_params,
                     )
                 else:
                     greeks = _calculate_all_greeks_func(
@@ -1182,6 +1284,8 @@ def calculate_all_individual_leg_greeks(
     Returns:
         Dictionary keyed by "DTE_IV" with leg Greeks for each combination
     """
+    from .exotic_pricing_adapter import haug_factory_params
+
     portfolio_data = json.loads(portfolio_json)
     spot_range_arr = np.array(spot_range)
 
@@ -1205,6 +1309,9 @@ def calculate_all_individual_leg_greeks(
                 meta["is_knock_in"] = pos.get("is_knock_in", False)
                 meta["rebate"] = pos.get("rebate", 0.0)
                 meta["payout"] = pos.get("payout", 1.0)
+                meta["extra1"] = pos.get("extra1", 0.0)
+                meta["cap"] = pos.get("cap", 0.0)
+                meta["params"] = haug_factory_params(pos)
             leg_metadata[f"leg_{leg_idx}"] = meta
 
     if portfolio_data.get("stock"):
@@ -1296,6 +1403,8 @@ def calculate_all_individual_leg_greeks(
                                 payout=meta.get("payout", 1.0),
                                 extra1=meta.get("extra1", 0.0),
                                 dividend_yield=dividend_yield,
+                                cap=meta.get("cap", 0.0),
+                                params=meta.get("params"),
                             )
                         else:
                             greeks = _calculate_all_greeks_func(
@@ -1314,7 +1423,14 @@ def calculate_all_individual_leg_greeks(
                                 * meta["quantity_mult"]
                                 * meta["position_sign"]
                             )
-                            greeks_by_name[name][i] = val if not np.isnan(val) else 0.0
+                            if not np.isfinite(val):
+                                logger.warning(
+                                    "Non-finite %s for %s at spot=%.4f",
+                                    name,
+                                    leg_key,
+                                    spot,
+                                )
+                            greeks_by_name[name][i] = val
 
                     leg_data = {
                         "greeks": greeks_by_name,

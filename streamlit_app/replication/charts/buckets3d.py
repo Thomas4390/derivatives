@@ -36,13 +36,21 @@ _PER_POINT = 0.01  # per 1.00 of vol -> per point of vol
 _Z_TITLE = "Vega (%/pt)"
 
 
-def bucket_example(bucket: np.ndarray, market: SyntheticMarket, actor: str) -> str:
+def bucket_example(
+    bucket: np.ndarray,
+    market: SyntheticMarket,
+    actor: str,
+    *,
+    notional: float = 100.0,
+) -> str:
     """The cell of largest |vega| read in one sentence, from ``actor``'s side.
 
     ``bucket`` is per 1.00 of vol and already in the actor's sign, shape
-    ``(n_T, n_K)``. The sentence quotes the cell per point of vol.
+    ``(n_T, n_K)``. The sentence quotes the cell per point of vol in % of
+    ``notional``.
     """
-    z = _PER_POINT * np.asarray(bucket, dtype=np.float64)
+    factor = _PER_POINT * (100.0 / float(notional))
+    z = factor * np.asarray(bucket, dtype=np.float64)
     z = z.reshape(np.asarray(market.maturities).size, -1)
     if not np.any(z):
         return "Tous les buckets valent zéro : la note ne dépend d’aucune cotation."
@@ -63,16 +71,19 @@ def bucket_surface_figure(
     market: SyntheticMarket,
     title: str,
     subtitle: str,
+    *,
+    notional: float = 100.0,
 ) -> go.Figure:
     """One 3D relief per ``(panel title, buckets)``, buckets per 1.00 of vol.
 
     The z range and the diverging scale (neutral at 0) are shared by every
     panel. Strikes in % of the spot, maturities in years.
     """
+    factor = _PER_POINT * (100.0 / float(notional))
     levels = 100.0 * np.asarray(market.strikes, dtype=np.float64) / market.spot
     mats = np.asarray(market.maturities, dtype=np.float64)
     zs = [
-        _PER_POINT * np.asarray(z, dtype=np.float64).reshape(mats.size, -1)
+        factor * np.asarray(z, dtype=np.float64).reshape(mats.size, -1)
         for _, z in panels
     ]
     bound = max(float(np.max(np.abs(z))) for z in zs) or 1.0

@@ -45,7 +45,7 @@ def stat_strip_html(stats: Sequence[Stat]) -> str:
     for s in stats:
         title = f' title="{html.escape(s.help)}"' if s.help else ""
         items.append(
-            f'<div class="rep-stat rep-stat-{s.tone}"{title}>'
+            f'<div class="rep-stat rep-stat-{s.tone}" role="listitem"{title}>'
             f'<span class="rep-stat-label">{html.escape(s.label)}</span>'
             f'<span class="rep-stat-value">{html.escape(s.value)}</span></div>'
         )

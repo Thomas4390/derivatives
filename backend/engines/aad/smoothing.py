@@ -73,7 +73,8 @@ def lrm_vega(
     """Likelihood Ratio Method for Vega.
 
     Score function for sigma under GBM lognormal density with dividend q:
-        d(ln f)/d(sigma) = ((ln(S_T/S0) - mu*T)^2 / (sigma^3 * T)) - 1/sigma
+        d(ln f)/d(sigma) = ((ln(S_T/S0) - mu*T)^2 / (sigma^3 * T))
+                           - (ln(S_T/S0) - mu*T) / sigma - 1/sigma
     where mu = r - q - sigma^2/2.
     """
     log_return = jnp.log(S_T / S0)

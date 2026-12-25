@@ -17,6 +17,7 @@ Created: 2026
 from __future__ import annotations
 
 import html
+import inspect
 
 import streamlit as st
 
@@ -36,6 +37,7 @@ __all__ = [
     "COLORS",
     "CUSTOM_CSS",
     "METRIC_LABEL_MAX_CHARS",
+    "PLOTLY_PAUSE_GUARD_HTML",
     "REPLICATION_CSS",
     "engine_label",
     "footer_html",
@@ -81,7 +83,8 @@ REPLICATION_CSS = f"""
     [data-testid="stMainBlockContainer"] {{
         padding: 3.25rem 2.25rem 3rem 2.25rem!important;
     }}
-    section[data-testid="stSidebar"][aria-expanded="true"] {{
+    section[data-testid="stSidebar"][aria-expanded="true"],
+    section[data-testid="stSidebar"][data-collapsed="false"] {{
         min-width: 368px!important;
         width: 368px!important;
     }}
@@ -121,8 +124,20 @@ REPLICATION_CSS = f"""
         padding-right: 0.25rem!important;
     }}
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] > div {{
-        padding-left: 0.5rem!important;
-        padding-right: 0.25rem!important;
+        padding-left: 0.42rem!important;
+        padding-right: 0.2rem!important;
+        font-size: 0.84rem!important;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] svg {{
+        width: 1rem!important;
+        height: 1rem!important;
+    }}
+    /* Give the Observation selectbox enough room alongside the compact Maturity input. */
+    .st-key-rep_structure_cfg_sheet [data-testid="stHorizontalBlock"]:first-of-type > [data-testid="stColumn"]:first-child {{
+        flex: 0.8 1 0!important;
+    }}
+    .st-key-rep_structure_cfg_sheet [data-testid="stHorizontalBlock"]:first-of-type > [data-testid="stColumn"]:last-child {{
+        flex: 1.35 1 0!important;
     }}
     [data-testid="stElementContainer"]:has(> .stMarkdown style:only-child) {{
         display: none;
@@ -134,6 +149,7 @@ REPLICATION_CSS = f"""
         grid-template-columns: repeat(5, minmax(0, 1fr));
         gap: 0.45rem;
         margin: 0.1rem 0 0.6rem 0;
+        min-height: 2.95rem;
     }}
     .rep-step {{
         min-width: 0;
@@ -328,6 +344,10 @@ REPLICATION_CSS = f"""
     }}
     .st-key-replication_viewpoint [role="radiogroup"] > div {{
         position: relative;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        height: 100%;
         margin: 0;
         padding: 0.44rem 0.72rem;
         border: 1px solid {COLORS["border"]};
@@ -835,6 +855,8 @@ REPLICATION_CSS = f"""
         font-size: 0.72rem;
         font-weight: 600;
         font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        flex-shrink: 0;
         color: {COLORS["primary_dark"]};
         background: {_INFO_BG};
         border: 1px solid {_INFO_BORDER};
@@ -1082,13 +1104,12 @@ REPLICATION_CSS = f"""
         line-height: 1.2;
     }}
     .rep-bt-v {{
-        font-size: 0.76rem;
+        font-size: 0.74rem;
         font-weight: 600;
         color: {COLORS["text_primary"]};
         line-height: 1.25;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        white-space: normal;
+        overflow-wrap: anywhere;
     }}
     .rep-bt-v-mono {{
         font-family: 'JetBrains Mono', monospace;
@@ -1125,14 +1146,18 @@ REPLICATION_CSS = f"""
         color: {COLORS["primary_dark"]}!important;
         border: 1px solid {_INFO_BORDER}!important;
         border-radius: 8px!important;
-        font-size: 0.74rem!important;
+        font-size: 0.7rem!important;
         font-weight: 600!important;
         height: 2.2rem!important;
         min-height: 2.2rem!important;
-        padding: 0.32rem 0.35rem!important;
+        padding: 0.25rem 0.3rem!important;
         white-space: nowrap!important;
         box-shadow: 0 1px 2px rgba(13, 148, 136, 0.08)!important;
         transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease!important;
+    }}
+    section[data-testid="stSidebar"] [class*="st-key-backtest_preset_"] button p {{
+        font-size: 0.7rem!important;
+        white-space: nowrap!important;
     }}
     section[data-testid="stSidebar"] [class*="st-key-backtest_preset_"] button:hover:not(:disabled) {{
         background: {COLORS["primary"]}!important;
@@ -1403,10 +1428,48 @@ REPLICATION_CSS = f"""
 """
 
 
+_PLOTLY_PAUSE_GUARD_JS = r"""
+(function () {
+  if (window.__repPlotlyPauseGuard) return;
+  window.__repPlotlyPauseGuard = true;
+  window.addEventListener("unhandledrejection", function (ev) {
+    if (ev && ev.reason === undefined) {
+      ev.preventDefault();
+    }
+  });
+})();
+""".strip()
+
+PLOTLY_PAUSE_GUARD_HTML = (
+    "<style>"
+    '[data-testid="stElementContainer"]:has(.rep-plotly-pause-guard)'
+    "{display:none!important;}"
+    "</style>"
+    '<span class="rep-plotly-pause-guard" aria-hidden="true"></span>'
+    f"<script>{_PLOTLY_PAUSE_GUARD_JS}</script>"
+)
+
+_HTML_ALLOWS_JS: bool | None = None
+
+
+def _html_allows_js() -> bool:
+    global _HTML_ALLOWS_JS
+    if _HTML_ALLOWS_JS is None:
+        try:
+            _HTML_ALLOWS_JS = (
+                "unsafe_allow_javascript" in inspect.signature(st.html).parameters
+            )
+        except (TypeError, ValueError):
+            _HTML_ALLOWS_JS = False
+    return _HTML_ALLOWS_JS
+
+
 def inject_styles() -> None:
     """Inject the shared CSS of the three apps, then the replication additions."""
     _inject_base()
     st.markdown(REPLICATION_CSS, unsafe_allow_html=True)
+    if _html_allows_js():
+        st.html(PLOTLY_PAUSE_GUARD_HTML, unsafe_allow_javascript=True)
 
 
 def engine_label(engine: str) -> str:

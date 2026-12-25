@@ -168,7 +168,15 @@ def binary_barrier_price(
     float
         Option price. Returns 0 for the degenerate ``T <= 0`` / ``sigma <= 0``.
     """
-    if T <= 0.0 or sigma <= 0.0 or S <= 0.0 or H <= 0.0 or X <= 0.0:
+    if (
+        T <= 0.0
+        or sigma <= 0.0
+        or S <= 0.0
+        or H <= 0.0
+        or X <= 0.0
+        or binary_type < 1
+        or binary_type > 28
+    ):
         return 0.0
 
     b = r - q
@@ -182,6 +190,43 @@ def binary_barrier_price(
     vst = sigma * math.sqrt(T)
     vsq = sigma * sigma
     mu = (b - 0.5 * vsq) / vsq
+    df_b = math.exp((b - r) * T)
+    df = math.exp(-r * T)
+
+    # Already-breached barrier guard: odd types are Down barriers (breached when
+    # S <= H), even types are Up barriers (breached when S >= H).
+    is_down = (binary_type & 1) == 1
+    if (is_down and S <= H) or ((not is_down) and S >= H):
+        if binary_type <= 2:
+            # Down/Up-In cash at-hit: pays cash immediately.
+            return cash
+        if binary_type <= 4:
+            # Down/Up-In asset at-hit: delivers 1 unit of asset immediately (S).
+            return S
+        if binary_type <= 6:
+            # Down/Up-In cash at-expiration: unconditional discounted cash.
+            return cash * df
+        if binary_type <= 8:
+            # Down/Up-In asset at-expiration: unconditional discounted asset.
+            return S * df_b
+        if binary_type <= 12:
+            # Down/Up-Out cash/asset: already knocked out.
+            return 0.0
+        if binary_type >= 21:
+            # Down/Up-Out strike-gated calls/puts: already knocked out.
+            return 0.0
+        # Types 13..20: Down/Up-In strike-gated calls/puts become unconditional
+        # cash-or-nothing or asset-or-nothing digitals.
+        x1_hit = math.log(S / X) / vst + (mu + 1.0) * vst
+        if (
+            binary_type == BB_DOWN_IN_CASH_CALL
+            or binary_type == BB_UP_IN_CASH_CALL
+            or binary_type == BB_DOWN_IN_CASH_PUT
+            or binary_type == BB_UP_IN_CASH_PUT
+        ):
+            return cash * df * norm_cdf(phi * x1_hit - phi * vst)
+        return S * df_b * norm_cdf(phi * x1_hit)
+
     lam = math.sqrt(mu * mu + 2.0 * r / vsq)
 
     x1 = math.log(S / X) / vst + (mu + 1.0) * vst
@@ -190,8 +235,6 @@ def binary_barrier_price(
     y2 = math.log(H / S) / vst + (mu + 1.0) * vst
     z = math.log(H / S) / vst + lam * vst
 
-    df_b = math.exp((b - r) * T)
-    df = math.exp(-r * T)
     hs_2mu1 = math.pow(H / S, 2.0 * (mu + 1.0))
     hs_2mu = math.pow(H / S, 2.0 * mu)
 
@@ -228,7 +271,7 @@ def binary_barrier_price(
         elif binary_type == 13:
             value = b3
         elif binary_type == 14:
-            value = b3
+            value = b1
         elif binary_type == 15:
             value = a3
         elif binary_type == 16:
@@ -240,7 +283,7 @@ def binary_barrier_price(
         elif binary_type == 19:
             value = a2 - a3 + a4
         elif binary_type == 20:
-            value = a1 - a2 + a3
+            value = a1 - a2 + a4
         elif binary_type == 21:
             value = b1 - b3
         elif binary_type == 22:

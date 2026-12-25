@@ -31,12 +31,14 @@ there is no network surface and no untrusted multi-tenant exposure.
 
 from __future__ import annotations
 
+import ast
 import builtins as _builtins
+import ctypes
+import hashlib
 import math
+import threading
 from dataclasses import dataclass, field
 from typing import Any
-
-import hashlib
 
 import numpy as np
 
@@ -95,12 +97,11 @@ _SAFE_BUILTINS = {
     "all",
     "any",
     "bool",
+    "complex",
     "dict",
     "enumerate",
     "float",
     "frozenset",
-    "getattr",
-    "hasattr",
     "int",
     "isinstance",
     "issubclass",
@@ -119,26 +120,25 @@ _SAFE_BUILTINS = {
     "sorted",
     "str",
     "sum",
+    "super",
     "tuple",
-    "type",
     "zip",
+    "ValueError",
+    "TypeError",
+    "RuntimeError",
     "__build_class__",
     "__name__",
 }
 
-_BLOCKED_MODULES = {
-    "os",
-    "sys",
-    "subprocess",
-    "shutil",
-    "socket",
-    "http",
-    "importlib",
-    "ctypes",
-    "signal",
-    "multiprocessing",
-    "threading",
-}
+# Strict whitelist of allowed import roots / modules for custom models.
+_ALLOWED_IMPORT_ROOTS = frozenset({"math", "numpy", "scipy"})
+_ALLOWED_BACKEND_PREFIXES = (
+    "backend.core.interfaces",
+    "backend.core.result_types",
+)
+
+# Execution timeout (seconds) for compiling/executing user custom-model code.
+DEFAULT_EXEC_TIMEOUT: float = 1.0
 
 _REQUIRED_SPEC_KEYS = {
     "name",
@@ -151,23 +151,120 @@ _REQUIRED_SPEC_KEYS = {
 }
 
 
+def _is_allowed_module(name: str) -> bool:
+    """Return True iff ``name`` is explicitly whitelisted for custom models."""
+    root = name.split(".", 1)[0]
+    if root in _ALLOWED_IMPORT_ROOTS:
+        return True
+    if name in ("backend", "backend.core"):
+        return True
+    return any(
+        name == prefix or name.startswith(prefix + ".")
+        for prefix in _ALLOWED_BACKEND_PREFIXES
+    )
+
+
+def _safe_getattr(obj: Any, name: str, *default: Any) -> Any:
+    """Restricted ``getattr`` rejecting private/dunder attribute lookups."""
+    if not isinstance(name, str) or name.startswith("_"):
+        raise AttributeError(
+            f"Access to private/dunder attribute '{name}' is not allowed in custom models"
+        )
+    return _builtins.getattr(obj, name, *default)
+
+
+def _safe_hasattr(obj: Any, name: str) -> bool:
+    """Restricted ``hasattr`` rejecting private/dunder attribute probes."""
+    if not isinstance(name, str) or name.startswith("_"):
+        return False
+    return _builtins.hasattr(obj, name)
+
+
+def _validate_ast(tree: ast.AST) -> str | None:
+    """Static AST security check banning dunder escapes and non-whitelisted imports."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if not _is_allowed_module(alias.name):
+                    return f"Module '{alias.name}' is not allowed in custom models"
+        elif isinstance(node, ast.ImportFrom):
+            if node.level and node.level > 0:
+                return "Relative imports are not allowed in custom models"
+            mod = node.module or ""
+            if not _is_allowed_module(mod):
+                return f"Module '{mod}' is not allowed in custom models"
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("__"):
+                is_super_init = (
+                    node.attr == "__init__"
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id == "super"
+                )
+                if not is_super_init:
+                    return (
+                        f"Access to dunder attribute '{node.attr}' is not allowed "
+                        "in custom models"
+                    )
+        elif isinstance(node, ast.Name):
+            if node.id.startswith("__") and node.id != "__name__":
+                return (
+                    f"Access to dunder name '{node.id}' is not allowed in custom models"
+                )
+    return None
+
+
+def _exec_with_timeout(
+    code_obj: Any, namespace: dict[str, Any], timeout: float = DEFAULT_EXEC_TIMEOUT
+) -> None:
+    """Run ``exec(code_obj, namespace)`` on a bounded-time worker thread.
+
+    Works safely inside both the main thread and Streamlit worker threads
+    (where ``signal.SIGALRM`` is unavailable). If execution exceeds
+    ``timeout`` seconds, raises ``TimeoutError`` asynchronously inside the
+    worker thread and surfaces ``TimeoutError`` to the caller.
+    """
+    err_box: list[BaseException] = []
+
+    def _runner() -> None:
+        try:
+            exec(code_obj, namespace)  # noqa: S102
+        except BaseException as exc:  # noqa: BLE001
+            err_box.append(exc)
+
+    worker = threading.Thread(target=_runner, daemon=True)
+    worker.start()
+    worker.join(timeout=timeout)
+    if worker.is_alive():
+        tid = worker.ident
+        if tid is not None:
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                ctypes.c_ulong(tid), ctypes.py_object(TimeoutError)
+            )
+            worker.join(timeout=0.25)
+        raise TimeoutError(
+            f"Custom model execution exceeded the {timeout:.1f}s timeout"
+        )
+    if err_box:
+        raise err_box[0]
+
+
 def _restricted_namespace() -> dict[str, Any]:
     """Build the restricted global namespace for ``exec``."""
-    # Whitelist ONLY the curated names. The previous
-    # ``not k.startswith("_") or k in _SAFE_BUILTINS`` admitted every public
-    # builtin (open/eval/exec/compile included) because the first clause is
-    # already True for any non-dunder name — the whitelist was dead code and
-    # the import blocklist was trivially bypassable.
     restricted_builtins = {
-        k: getattr(_builtins, k) for k in _SAFE_BUILTINS if hasattr(_builtins, k)
+        k: _builtins.getattr(_builtins, k)
+        for k in _SAFE_BUILTINS
+        if _builtins.hasattr(_builtins, k)
     }
     restricted_builtins["__build_class__"] = _builtins.__build_class__
     restricted_builtins["__name__"] = "__custom_model__"
+    restricted_builtins["getattr"] = _safe_getattr
+    restricted_builtins["hasattr"] = _safe_hasattr
 
     original_import = _builtins.__import__
 
     def _safe_import(name, *args, **kwargs):  # noqa: ANN001, ANN202
-        if name.split(".")[0] in _BLOCKED_MODULES:
+        if not _is_allowed_module(name):
             raise ImportError(f"Module '{name}' is not allowed in custom models")
         return original_import(name, *args, **kwargs)
 
@@ -219,14 +316,22 @@ def _spec_bounds_error(spec: dict[str, Any]) -> str | None:
     return None
 
 
-def compile_and_validate(source_code: str) -> ValidationResult:
+def compile_and_validate(
+    source_code: str, *, exec_timeout: float = DEFAULT_EXEC_TIMEOUT
+) -> ValidationResult:
     """Compile user code and run the validation suite (see module docstring)."""
     tests: list[TestResult] = []
 
-    # 1. Compile in the restricted namespace.
+    # 1. Parse, AST-validate, and execute in the restricted namespace with timeout.
     namespace = _restricted_namespace()
     try:
-        exec(compile(source_code, "<custom_model>", "exec"), namespace)
+        tree = ast.parse(source_code, filename="<custom_model>", mode="exec")
+        ast_err = _validate_ast(tree)
+        if ast_err is not None:
+            tests.append(TestResult("Compilation", False, f"Sandbox error: {ast_err}"))
+            return ValidationResult(tests=tests)
+        code_obj = compile(tree, "<custom_model>", "exec")
+        _exec_with_timeout(code_obj, namespace, timeout=exec_timeout)
         tests.append(TestResult("Compilation", True, "Code compiled successfully"))
     except SyntaxError as exc:
         tests.append(
@@ -235,7 +340,7 @@ def compile_and_validate(source_code: str) -> ValidationResult:
             )
         )
         return ValidationResult(tests=tests)
-    except Exception as exc:  # noqa: BLE001 — surface any sandbox/import error
+    except Exception as exc:  # noqa: BLE001 — surface any sandbox/import/timeout error
         tests.append(TestResult("Compilation", False, f"Compilation error: {exc}"))
         return ValidationResult(tests=tests)
 
@@ -283,6 +388,7 @@ def compile_and_validate(source_code: str) -> ValidationResult:
             )
         )
         return ValidationResult(tests=tests)
+    seen_names: set[str] = set()
     for i, spec in enumerate(specs):
         if not isinstance(spec, dict):
             tests.append(
@@ -299,6 +405,26 @@ def compile_and_validate(source_code: str) -> ValidationResult:
                 )
             )
             return ValidationResult(tests=tests)
+        pname = spec.get("name")
+        if not isinstance(pname, str) or not pname.strip():
+            tests.append(
+                TestResult(
+                    "PARAMETER_SPECS",
+                    False,
+                    f"Entry {i} must have a non-empty string 'name'.",
+                )
+            )
+            return ValidationResult(tests=tests)
+        if pname in seen_names:
+            tests.append(
+                TestResult(
+                    "PARAMETER_SPECS",
+                    False,
+                    f"Duplicate parameter name '{pname}' in PARAMETER_SPECS.",
+                )
+            )
+            return ValidationResult(tests=tests)
+        seen_names.add(pname)
         bounds_error = _spec_bounds_error(spec)
         if bounds_error is not None:
             tests.append(
@@ -373,11 +499,37 @@ def compile_and_validate(source_code: str) -> ValidationResult:
     # 7. Characteristic-function test (FFT route).
     if PricingCapability.FFT in instance.supported_engines:
         try:
-            cf_0 = instance.characteristic_function(0.0, 100.0, 1.0, 0.05, 0.0)
+            s0_t, tau_t, r_t, q_t = 100.0, 1.0, 0.05, 0.0
+            cf_0 = complex(instance.characteristic_function(0.0, s0_t, tau_t, r_t, q_t))
             assert abs(cf_0 - 1.0) < 0.01, f"CF(0) should be ~1.0, got {cf_0}"
             for u in (0.5, 1.0, 2.0, 5.0):
-                cf_u = instance.characteristic_function(u, 100.0, 1.0, 0.05, 0.0)
+                cf_u = complex(instance.characteristic_function(u, s0_t, tau_t, r_t, q_t))
+                assert np.isfinite(cf_u.real) and np.isfinite(cf_u.imag), (
+                    f"CF({u}) is non-finite: {cf_u}"
+                )
                 assert abs(cf_u) <= 1.01, f"|CF({u})| = {abs(cf_u):.4f} > 1"
+                # Hermitian symmetry: phi(-u) = conj(phi(u)) for real-valued log-prices.
+                cf_neg = complex(
+                    instance.characteristic_function(-u, s0_t, tau_t, r_t, q_t)
+                )
+                assert abs(cf_neg - np.conj(cf_u)) < 1e-3, (
+                    f"Hermitian symmetry violated at u={u}: "
+                    f"CF(-u)={cf_neg} != conj(CF(u))={np.conj(cf_u)}"
+                )
+            # Risk-neutral martingale condition: phi(-i) = E^Q[S_T] = S_0 * exp((r - q) * T).
+            # Rejects trivial / constant CFs such as CF(u) = 1.
+            expected_fwd = s0_t * math.exp((r_t - q_t) * tau_t)
+            cf_mart = complex(
+                instance.characteristic_function(-1j, s0_t, tau_t, r_t, q_t)
+            )
+            assert np.isfinite(cf_mart.real) and np.isfinite(cf_mart.imag), (
+                f"CF(-i) is non-finite: {cf_mart}"
+            )
+            rel_mart = abs(cf_mart - expected_fwd) / expected_fwd
+            assert rel_mart < 0.05, (
+                f"Martingale check failed: CF(-i)={cf_mart:.4f} vs "
+                f"S0*exp((r-q)T)={expected_fwd:.4f} (rel err {rel_mart:.2%})"
+            )
             tests.append(
                 TestResult("CF Test", True, "Characteristic function passed all checks")
             )

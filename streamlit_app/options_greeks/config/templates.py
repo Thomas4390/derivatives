@@ -98,9 +98,9 @@ def position_item_html(
             <span class="position-type {pos_class}">{type_label}</span>
         </div>
         <div class="position-meta">
-            Premium: <span class="position-value">${premium:,.2f}</span> per contract
+            <span>Premium:</span> <span class="position-value">${premium:,.2f}</span> <span>per share</span>
             &nbsp;·&nbsp;
-            {amount_label}: <span class="position-value">${total_amount:,.2f}</span>
+            <span>{amount_label}:</span> <span class="position-value">${total_amount:,.2f}</span>
         </div>
     </div>
     """
@@ -131,9 +131,9 @@ def exotic_position_item_html(
         <div class="position-meta">
             <span class="exotic-type-label">{exotic_type_name}</span>
             &nbsp;·&nbsp;
-            Premium: <span class="position-value">${premium:,.2f}</span> per contract
+            <span>Premium:</span> <span class="position-value">${premium:,.2f}</span> <span>per share</span>
             &nbsp;·&nbsp;
-            {amount_label}: <span class="position-value">${total_amount:,.2f}</span>
+            <span>{amount_label}:</span> <span class="position-value">${total_amount:,.2f}</span>
         </div>
     </div>
     """

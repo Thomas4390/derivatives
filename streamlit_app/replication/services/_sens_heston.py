@@ -95,6 +95,8 @@ from backend.utils.logging import get_logger
 from streamlit_app.replication.services._calibration import synthetic_market_digest
 from streamlit_app.replication.services._jacobian_data import load_jacobian
 from streamlit_app.replication.services._sens_common import (
+    barrier_vol_for_bgk,
+    bgk_adjust_spec,
     bind_numbers,
     block_se,
     n_steps_for,
@@ -198,7 +200,7 @@ def compute_calibration_jacobian(market: SyntheticMarket) -> CalibrationJacobian
         jnp.asarray(is_call),
     )
 
-    def theta_star(ivs_, s, r, q):  # noqa: ANN001, ANN202
+    def theta_star(ivs_, s, r, q):
         return full_pipeline(
             ivs_,
             strikes_j,
@@ -509,7 +511,11 @@ def note_partials(
         z2_in = np.ascontiguousarray(
             np.asarray(normals[1], dtype=np.float64)[..., :n_steps]
         )
-        n_eff = int(z1_in.shape[0] * z1_in.shape[1]) if z1_in.ndim == 3 else int(z1_in.shape[0])
+        n_eff = (
+            int(z1_in.shape[0] * z1_in.shape[1])
+            if z1_in.ndim == 3
+            else int(z1_in.shape[0])
+        )
         dual = heston_sens_dual(
             spec,
             np.asarray(theta, dtype=np.float64),
@@ -638,7 +644,20 @@ def heston_greeks(
     jac = calibration_jacobian(market)
     T = float(ts.maturity)
     n_steps = n_steps_for(T)
-    spec = note_spec_from_product(ts.build_note(), n_steps, market.rate)
+    sigma_bgk = barrier_vol_for_bgk(
+        market,
+        float(ts.ki_barrier),
+        T,
+        fallback_sigma=math.sqrt(
+            0.5 * (float(jac.theta_star[0]) + float(jac.theta_star[2]))
+        ),
+    )
+    spec = bgk_adjust_spec(
+        note_spec_from_product(ts.build_note(), n_steps, market.rate),
+        T,
+        n_steps,
+        sigma_bgk,
+    )
     s, r, q = market.spot, market.rate, market.dividend_yield
     h_s = SENS_SPOT_BUMP_REL * s
     dual = heston_sens_dual(
@@ -770,7 +789,9 @@ def _vanilla_bucket_vega(
             True,
             False,
         )
-        out = np.asarray(np.asarray(d_price, dtype=np.float64) @ jac.d_ivs, dtype=np.float64)
+        out = np.asarray(
+            np.asarray(d_price, dtype=np.float64) @ jac.d_ivs, dtype=np.float64
+        )
         out.setflags(write=False)
         return out
     groups: dict[float, list[int]] = {}
@@ -781,7 +802,7 @@ def _vanilla_bucket_vega(
     order = np.concatenate([np.asarray(ix, dtype=np.int64) for ix in groups.values()])
     inverse = np.argsort(order)
 
-    def prices(theta):  # noqa: ANN001, ANN202
+    def prices(theta):
         parts = []
         for t, ix in groups.items():
             k = np.asarray([strikes[i] for i in ix])

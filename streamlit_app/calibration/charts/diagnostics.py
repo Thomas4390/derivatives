@@ -140,11 +140,15 @@ def render_correlation_matrix(
 
 
 def render_qq_plot(residuals: np.ndarray) -> go.Figure:
-    z = standardised_residuals(np.asarray(residuals, dtype=np.float64))
+    v = np.asarray(residuals, dtype=np.float64)
+    # Filter non-finite residuals BEFORE standardising (matching render_qq_overlay)
+    # so a single NaN never poisons the entire QQ trace.
+    v = v[np.isfinite(v)]
+    if v.size < 2:
+        return empty_state_figure("Not enough residuals for a QQ-plot.")
+    z = standardised_residuals(v)
     z_sorted = np.sort(z)
     n = z_sorted.size
-    if n < 2:
-        return empty_state_figure("Not enough residuals for a QQ-plot.")
     quantiles = np.array([(i + 0.5) / n for i in range(n)])
     theoretical = stats.norm.ppf(quantiles)
 

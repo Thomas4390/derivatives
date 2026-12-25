@@ -276,9 +276,17 @@ def iv_grid_from_simulator(
     # feeds both payoff grids -> identical terminals -> put-call parity holds
     # exactly (and the MC cost is half that of two price_surface passes).
     calls, puts = sim.price_surface_call_put(
-        spot, strikes, maturities, rate, n_paths=n_paths, seed=mc_seed
+        spot,
+        strikes,
+        maturities,
+        rate,
+        n_paths=n_paths,
+        seed=mc_seed,
+        q=dividend_yield,
     )  # each (n_T, n_K)
-    use_call = k_mesh >= spot * np.exp(rate * t_mesh)  # call OTM iff K >= forward
+    use_call = k_mesh >= spot * np.exp(
+        (rate - dividend_yield) * t_mesh
+    )  # call OTM iff K >= forward
     price_grid = np.where(use_call, calls, puts)
     flat_ivs = model_prices_to_ivs(
         model_prices=price_grid.ravel(),

@@ -78,10 +78,10 @@ DEFAULT_SHOCKS: dict[str, float] = {
 }
 # (key_suffix, button_label, spot_jump_pct, vol_shock_pts)
 STRESS_PRESETS: tuple[tuple[str, str, int, int], ...] = (
-    ("crash", "Krach (−20 / +10)", -20, 10),
-    ("rally", "Rallye (+20 / −5)", 20, -5),
-    ("vol", "Vol +8 pts", 0, 8),
-    ("neutral", "Neutre (0 / 0)", 0, 0),
+    ("crash", "Krach", -20, 10),
+    ("rally", "Rallye", 20, -5),
+    ("vol", "Vol +8", 0, 8),
+    ("neutral", "Neutre", 0, 0),
 )
 _RHO_TOL = 1e-6
 # The skew shock maps onto the GBM and Heston parameters only (backend).
@@ -159,30 +159,33 @@ def _shock_controls(model: str) -> dict[str, float]:
     maps onto GBM and Heston only, so under the four other models its slider is
     disabled and the shock left out."""
     skew_ok = model in SKEW_MODELS
+    spot_key = _KEY + "shock_spot"
+    vol_key = _KEY + "shock_vol"
+    skew_key = _KEY + "shock_skew"
+    st.session_state.setdefault(spot_key, int(DEFAULT_SHOCKS["spot_jump"]))
+    st.session_state.setdefault(vol_key, int(DEFAULT_SHOCKS["vol_parallel"]))
+    st.session_state.setdefault(skew_key, int(DEFAULT_SHOCKS["skew_steepen"]))
     jump = st.slider(
         "Saut du spot (%)",
         -STRESS_SPOT_RANGE_PCT,
         STRESS_SPOT_RANGE_PCT,
-        int(DEFAULT_SHOCKS["spot_jump"]),
         step=5,
-        key=_KEY + "shock_spot",
+        key=spot_key,
         help="Saut instantané du sous-jacent, en\u202f% du spot.",
     )
     vol = st.slider(
         "Choc de vol (pts)",
         -STRESS_VOL_RANGE_PTS,
         STRESS_VOL_RANGE_PTS,
-        int(DEFAULT_SHOCKS["vol_parallel"]),
-        key=_KEY + "shock_vol",
+        key=vol_key,
         help="Choc parallèle de la volatilité implicite, en points.",
     )
     skew = st.slider(
         "Pente du skew (pts)",
         -STRESS_SKEW_RANGE_PTS,
         STRESS_SKEW_RANGE_PTS,
-        int(DEFAULT_SHOCKS["skew_steepen"]),
         step=5,
-        key=_KEY + "shock_skew",
+        key=skew_key,
         disabled=not skew_ok,
         help="Points de vol par unité de ln(K/S₀). Négatif = skew plus pentu."
         if skew_ok
@@ -205,7 +208,11 @@ def stress_controls_card(model: str) -> dict[str, float]:
     )
     badge = f"{spot_cur:+d}{NNBSP}% / {vol_cur:+d} pts"
     active_slug = next(
-        (slug for slug, _, s_val, v_val in STRESS_PRESETS if s_val == spot_cur and v_val == vol_cur),
+        (
+            slug
+            for slug, _, s_val, v_val in STRESS_PRESETS
+            if s_val == spot_cur and v_val == vol_cur
+        ),
         None,
     )
     if active_slug is not None:
@@ -235,6 +242,7 @@ def stress_controls_card(model: str) -> dict[str, float]:
                         label,
                         key=_KEY + f"preset_{slug}",
                         width="stretch",
+                        help=f"Saut {s_val:+d}{NNBSP}% / vol {v_val:+d} pts",
                         on_click=_apply_stress_preset,
                         args=(s_val, v_val),
                     )
@@ -307,7 +315,9 @@ def book_summary_card(
             "</div>"
             '<div class="rep-bt-tile">'
             '<span class="rep-bt-k">Portefeuille</span>'
-            f'<span class="rep-bt-v rep-bt-v-mono">{html.escape(port_txt)}</span>'
+            f'<span class="rep-bt-v rep-bt-v-mono" title="{html.escape(port_txt)}" '
+            'style="white-space:normal;overflow:visible;text-overflow:clip;font-size:0.74rem;line-height:1.25">'
+            f"{html.escape(port_txt)}</span>"
             "</div>"
             '<div class="rep-bt-tile">'
             '<span class="rep-bt-k">Coût initial</span>'
@@ -336,22 +346,25 @@ def isolated_stress_data(
         raw = _stress(hedge_key, ts, hp, model, tuple(sorted(shocks.items())))
     order = {name: i for i, name in enumerate(DEFAULT_SHOCKS)}
     raw = raw.sort_values("shock", key=lambda s: s.map(order)).reset_index(drop=True)
-    fig = stress_figure(raw, shocks, model)
-    example = stress_example(raw, shocks)
-    table = stress_frame(raw, shocks)
+    scale = 100.0 / float(ts.notional) if float(ts.notional) > 0.0 else 1.0
+    fig = stress_figure(raw, shocks, model, notional=ts.notional)
+    example = stress_example(raw, shocks, notional=ts.notional)
+    table = stress_frame(raw, shocks, notional=ts.notional)
     caption = (
         f"Chocs isolés à t = 0 sous {model}, en{NNBSP}% du nominal. "
         f"Net = −Δ note + Δ couverture{NNBSP}: positif, le desk gagne. "
         + _rho_note(ts, ts_key, model, shocks.get("skew_steepen"))
     )
-    net = raw.net.to_numpy(dtype=float)
+    net = scale * raw.net.to_numpy(dtype=float)
     idx = int(np.argmax(np.abs(net))) if net.size else 0
     dom = SHOCK_LABELS[str(raw.shock.iloc[idx])] if len(raw) else "Choc isolé"
-    note_pnl = float(-raw.note_value_change.iloc[idx]) if len(raw) else 0.0
-    hedge_pnl = float(raw.hedge_value_change.iloc[idx]) if len(raw) else 0.0
+    note_pnl = scale * float(-raw.note_value_change.iloc[idx]) if len(raw) else 0.0
+    hedge_pnl = scale * float(raw.hedge_value_change.iloc[idx]) if len(raw) else 0.0
     net_pnl = float(net[idx]) if net.size else 0.0
     cushion = abs(note_pnl) - abs(net_pnl)
-    note_tone = "gain" if note_pnl > 0.05 else ("loss" if note_pnl < -0.05 else "neutral")
+    note_tone = (
+        "gain" if note_pnl > 0.05 else ("loss" if note_pnl < -0.05 else "neutral")
+    )
     net_tone = "gain" if net_pnl > 0.05 else ("loss" if net_pnl < -0.05 else "neutral")
     cush_tone = "gain" if cushion > 0.05 else ("loss" if cushion < -0.05 else "neutral")
     iso_stats = [

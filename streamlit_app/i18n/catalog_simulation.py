@@ -30,6 +30,9 @@ from streamlit_app.i18n.core import Translator
 _EXACT: dict[str, str] = {
     # ── App header, page chrome & footer ────────────────────────────────
     "Monte Carlo Simulation Explorer": "Explorateur de simulation Monte-Carlo",
+    "Option Strategy Analysis with 7+ Stochastic Models": (
+        "Analyse de stratégies d'options avec 7+ modèles stochastiques"
+    ),
     "Option Strategy & Structured Product Analysis with 7+ Stochastic Models": (
         "Analyse de stratégies d'options & produits structurés avec 7+ modèles stochastiques"
     ),
@@ -59,7 +62,7 @@ _EXACT: dict[str, str] = {
     "📊 Market Parameters": "📊 Paramètres de marché",
     "⚙️ Model Parameters": "⚙️ Paramètres du modèle",
     "🎲 Simulation Settings": "🎲 Paramètres de simulation",
-    "Strategy Builder": "Strategy Builder",
+    "Strategy Builder": "Constructeur de stratégie",
     "Option Parameters": "Paramètres de l'option",
     "Run Simulation": "Lancer la simulation",
     "Re-run Simulation": "Relancer la simulation",
@@ -283,8 +286,11 @@ _EXACT: dict[str, str] = {
     "Strategy": "Stratégie",
     "Select a strategy...": "Choisir une stratégie...",
     "Select a strategy to begin": "Sélectionnez une stratégie pour commencer",
+    "Choose from vanilla options,": "Choisissez parmi des options vanilles,",
+    "spreads, exotics, and more": "spreads, exotiques et plus encore",
     "Choose from options, spreads,": "Choisissez parmi des options, spreads,",
     "structured products, and more": "produits structurés, et plus encore",
+    "Merton (analytic series)": "Merton (série analytique)",
     "Build your custom strategy": "Construisez votre stratégie personnalisée",
     "Add options or stock positions": "Ajoutez des options ou une position action",
     "── Custom ──": "── Personnalisée ──",
@@ -871,14 +877,15 @@ _EXACT: dict[str, str] = {
     "SP Fair Value (PV)": "Juste valeur PS (VA)",
     "▶  Play": "▶  Lire",
     "⏸  Pause": "⏸  Pause",
+    "❚❚  Pause": "❚❚  Pause",
     # ── Path Explorer & Simulation Charts ───────────────────────────────
-    "Seed": "Seed",
+    "Seed": "Graine",
     "Fixed seed — same random draws across parameter changes": (
-        "Seed fixe — mêmes tirages aléatoires lors des changements de paramètres"
+        "Graine fixe — mêmes tirages aléatoires lors des changements de paramètres"
     ),
-    "Seeds to overlay": "Seeds à superposer",
+    "Seeds to overlay": "Graines à superposer",
     "Overlay this many independent seeds (identical parameters) to see how much the random seed alone moves the path.": (
-        "Superpose autant de seeds indépendantes (paramètres identiques) pour visualiser "
+        "Superpose autant de graines indépendantes (paramètres identiques) pour visualiser "
         "l'impact de la seule graine aléatoire sur la trajectoire."
     ),
     "Price ($)": "Prix ($)",
@@ -900,7 +907,7 @@ _EXACT: dict[str, str] = {
     "Geo. Average": "Moy. géométrique",
     "Running Max": "Max courant",
     "Running Min": "Min courant",
-    "other seeds": "autres seeds",
+    "other seeds": "autres graines",
     "Post-autocall": "Post-autocall",
     "Barrier Breach": "Franchissement barrière",
     # Hovertemplate fragments (trimmed between HTML tags & Plotly tokens)
@@ -1174,6 +1181,7 @@ def _tr_methods(method_str: str) -> str:
     """Translate dot-separated pricing method names."""
     mapping = {
         "Analytical": "Analytique",
+        "FFT": "FFT",
         "Fft": "FFT",
         "Monte Carlo": "Monte-Carlo",
     }
@@ -1226,11 +1234,12 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], .
         re.compile(r"^Computing model-consistent Greeks under (.+?)(…|\.\.\.)$"),
         lambda m: f"Calcul des Greeks cohérents sous {_tr_inner(m.group(1))}…",
     ),
-    # Sidebar pricing engine caption
+    # Sidebar pricing engine caption (supports compound " · " methods)
     (
         re.compile(r"^Premiums priced under (.+?) · (.+)$"),
         lambda m: (
-            f"Primes pricées sous {_tr_inner(m.group(1))} · {_tr_inner(m.group(2))}"
+            f"Primes pricées sous {_tr_inner(m.group(1))} · "
+            + " · ".join(_tr_inner(p) for p in m.group(2).split(" · "))
         ),
     ),
     # VaR floor explanatory caption
@@ -1341,12 +1350,12 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], .
         ),
     ),
     (
-        re.compile(r"^⚠️ α\+β = (.+?) ≥ 1 — non-stationary$"),
-        r"⚠️ α+β = \1 ≥ 1 — non stationnaire",
+        re.compile(r"^⚠️ (.+?) = (.+?) ≥ 1 — non-stationary$"),
+        r"⚠️ \1 = \2 ≥ 1 — non stationnaire",
     ),
     (
-        re.compile(r"^Persistence α\+β = (.+?) · Long-run vol ≈ (.+)$"),
-        r"Persistance α+β = \1 · Vol long terme ≈ \2",
+        re.compile(r"^Persistence (.+?) = (.+?) · Long-run vol ≈ (.+)$"),
+        r"Persistance \1 = \2 · Vol long terme ≈ \3",
     ),
     # Sidebar condition warning: "⚠️ {c['name']}: {c['description']}"
     (

@@ -141,8 +141,16 @@ def _surface_styles(
         else viz.fill_color(viz.INK, 0.10)
     )
     mesh_w = 2 if flat_hedged else 1
-    dx = abs(float(spot_shocks[1] - spot_shocks[0])) if len(spot_shocks) > 1 else 10.0
-    dy = abs(float(vol_shocks[1] - vol_shocks[0])) if len(vol_shocks) > 1 else 5.0
+    dx = (
+        abs(float(np.min(np.diff(spot_shocks))))
+        if len(spot_shocks) > 1
+        else 5.0
+    )
+    dy = (
+        abs(float(np.min(np.diff(vol_shocks))))
+        if len(vol_shocks) > 1
+        else 2.0
+    )
     base = viz.surface_style(hover)
     contours = {
         **base.get("contours", {}),

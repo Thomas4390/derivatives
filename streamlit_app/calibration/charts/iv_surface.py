@@ -1188,7 +1188,7 @@ def render_iv_surface_animation(
         # so the snapshot slider has breathing room under the 3D scene.
         height=840,
         title=f"Surface fit progression  ·  {solver_name}  ·  {len(frames)} frames",
-        margin=(0, 0, 120, 110),
+        margin=(0, 0, 120, 155),
     )
     # Lock the Z-axis to the *converged* frame so the animation's final
     # state reads exactly the same axis ticks as render_iv_surface_overlay_3d
@@ -1221,14 +1221,13 @@ def render_iv_surface_animation(
             dict(
                 type="buttons",
                 direction="left",
-                # Buttons sit just under the plot; the slider rides further
-                # below so neither overlaps when the chart shrinks on a
-                # narrower viewport.
+                # Buttons sit just under the plot, using pixel padding from y=0
+                # so fullscreen height changes never clip them off the bottom.
                 x=0.0,
-                y=-0.08,
+                y=0.0,
                 xanchor="left",
                 yanchor="top",
-                pad=dict(t=4, r=10),
+                pad=dict(t=12, r=10),
                 showactive=False,
                 # Solid teal background with white font: high-contrast on
                 # the plotly_white canvas, instantly recognisable as a
@@ -1283,10 +1282,11 @@ def render_iv_surface_animation(
                 # Play/Pause cluster on the left no longer pulls it
                 # visually off-axis.
                 x=0.5,
-                y=-0.16,
+                y=0.0,
                 len=0.78,
                 xanchor="center",
                 yanchor="top",
+                pad=dict(t=52),
                 currentvalue=dict(
                     prefix="snapshot: ",
                     font=dict(family=FONT_FAMILY, color=COLORS["text"], size=12),
@@ -1701,7 +1701,7 @@ def render_surface_fit_anatomy_animated(
             f"Surface fit progression + parameter roles  ·  {head_id}  ·  "
             f"{max_len} frames"
         ),
-        margin=(0, 0, 96, 70),
+        margin=(0, 0, 96, 150),
         hover_title="<b>snapshot %{x}</b>",
     )
     z_range = _z_range(
@@ -1748,10 +1748,10 @@ def render_surface_fit_anatomy_animated(
                 type="buttons",
                 direction="left",
                 x=0.0,
-                y=-0.03,
+                y=0.0,
                 xanchor="left",
                 yanchor="top",
-                pad=dict(t=4, r=10),
+                pad=dict(t=12, r=10),
                 showactive=False,
                 bgcolor=COLORS["primary"],
                 bordercolor=COLORS["primary_dim"],
@@ -1792,10 +1792,11 @@ def render_surface_fit_anatomy_animated(
             dict(
                 active=len(slider_steps) - 1,
                 x=0.5,
-                y=-0.06,
+                y=0.0,
                 len=0.78,
                 xanchor="center",
                 yanchor="top",
+                pad=dict(t=52),
                 currentvalue=dict(
                     prefix="snapshot: ",
                     font=dict(family=FONT_FAMILY, color=COLORS["text"], size=12),

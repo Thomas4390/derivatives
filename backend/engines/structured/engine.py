@@ -26,14 +26,8 @@ from backend.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-from backend.utils.constants.monte_carlo import (
-    DEFAULT_MC_PATHS,
-    DEFAULT_MC_STEPS_PER_YEAR,
-    DEFAULT_RATE_BUMP,
-    DEFAULT_SPOT_BUMP,
-    DEFAULT_VOL_BUMP,
-)
-from backend.utils.constants.time import CALENDAR_DAYS_PER_YEAR
+from typing import TYPE_CHECKING
+
 from backend.core.interfaces import Model, Priceable, PricingEngine
 from backend.core.market import MarketEnvironment
 from backend.core.result_types import (
@@ -50,11 +44,45 @@ from backend.core.structured_product import (
     StructuredProduct,
 )
 from backend.rust_accel import check_rng
-
-from typing import TYPE_CHECKING
+from backend.utils.constants.monte_carlo import (
+    DEFAULT_MC_PATHS,
+    DEFAULT_MC_STEPS_PER_YEAR,
+    DEFAULT_RATE_BUMP,
+    DEFAULT_SPOT_BUMP,
+    DEFAULT_VOL_BUMP,
+)
+from backend.utils.constants.time import CALENDAR_DAYS_PER_YEAR
 
 if TYPE_CHECKING:
     from backend.simulation.base import SimulationResult
+
+
+def shift_schedule_for_theta(
+    product: StructuredProduct,
+    dt: float,
+) -> tuple[ObservationSchedule, np.ndarray] | None:
+    """Shift a structured product's observation schedule forward by ``dt``.
+
+    Instead of regenerating ``ObservationSchedule.from_frequency(T - dt, freq)``
+    (which drops the final observation/coupon whenever ``T`` is an exact
+    multiple of the observation period, or raises ``ValueError`` when ``T``
+    equals a single period), subtract ``dt`` from every remaining observation
+    time ``t_i > dt`` while keeping each observation's original contractual
+    accrual period ``obs_dt`` intact.
+
+    Returns ``None`` if no observation dates remain after ``dt``.
+    """
+    orig_times = np.asarray(product.observation_schedule.times, dtype=np.float64)
+    prev_times = np.concatenate([[0.0], orig_times[:-1]])
+    orig_obs_dt = orig_times - prev_times
+
+    keep = orig_times > dt + 1e-12
+    if not np.any(keep):
+        return None
+
+    shifted_times = tuple(round(float(t_i - dt), 10) for t_i in orig_times[keep])
+    shifted_obs_dt = orig_obs_dt[keep]
+    return ObservationSchedule(times=shifted_times, frequency="custom"), shifted_obs_dt
 
 
 @dataclass
@@ -153,6 +181,9 @@ class StructuredProductMCEngine(PricingEngine):
         market: MarketEnvironment,
         s0_reference: float = -1.0,
         z_matrix: np.ndarray | None = None,
+        schedule_override: ObservationSchedule | None = None,
+        obs_dt_override: np.ndarray | None = None,
+        n_steps_override: int | None = None,
     ) -> StructuredProductResult:
         """
         Price a structured product.
@@ -170,27 +201,46 @@ class StructuredProductMCEngine(PricingEngine):
             Shape (n_half_paths, n_steps).  When provided, paths are built
             via vectorised numpy (bypassing the Numba kernel) so that
             bump-and-reprice Greeks use Common Random Numbers.
+        schedule_override : ObservationSchedule, optional
+            Explicit observation schedule overriding ``product.observation_schedule``
+            (used by theta bumps to shift remaining dates without dropping the
+            final coupon on exact-multiple maturities).
+        obs_dt_override : np.ndarray, optional
+            Explicit contractual period lengths matching ``schedule_override``.
 
         Returns
         -------
         StructuredProductResult
         """
         # Simulate full paths
-        sim_result = self._simulate(product, model, market, z_matrix=z_matrix)
+        sim_result = self._simulate(
+            product,
+            model,
+            market,
+            z_matrix=z_matrix,
+            n_steps_override=n_steps_override,
+        )
         paths = sim_result.price_paths
         time_grid = sim_result.time_grid
 
         # Map observation dates to time grid indices
-        schedule = product.observation_schedule
+        schedule = (
+            schedule_override
+            if schedule_override is not None
+            else product.observation_schedule
+        )
         obs_indices = self._map_obs_to_grid(schedule, time_grid)
 
         # Compute discount factors at observation dates
         obs_times = time_grid[obs_indices]
         discount_factors = self._get_discount_factors(market, obs_times)
 
-        # Period lengths
-        prev_times = np.concatenate([[0.0], obs_times[:-1]])
-        obs_dt = obs_times - prev_times
+        # Period lengths (preserve contractual accrual lengths when overridden)
+        if obs_dt_override is not None:
+            obs_dt = np.asarray(obs_dt_override, dtype=np.float64)
+        else:
+            prev_times = np.concatenate([[0.0], obs_times[:-1]])
+            obs_dt = obs_times - prev_times
 
         # Terminal discount factor
         df_terminal = self._get_discount_factor(market, product.maturity)
@@ -429,6 +479,35 @@ class StructuredProductMCEngine(PricingEngine):
         )
         return 0.0
 
+    def compute_theta(
+        self,
+        product: StructuredProduct,
+        model: Model,
+        market: MarketEnvironment,
+    ) -> float:
+        """Compute CRN 1-day calendar theta for a structured product."""
+        seed = self.seed if self.seed is not None else 42
+        use_gbm_z = PricingCapability.ANALYTICAL in model.supported_engines
+        z: np.ndarray | None = None
+        if use_gbm_z:
+            n_steps = max(1, int(product.maturity * self.n_steps_per_year))
+            half = self.n_paths // 2 if self.antithetic else self.n_paths
+            rng = np.random.default_rng(seed)
+            z = rng.standard_normal((half, n_steps))
+        prev_seed = self.seed
+        if not use_gbm_z and self.seed is None:
+            self.seed = seed
+        try:
+            s0_ref = market.spot
+            v0 = self.price_structured(
+                product, model, market, s0_reference=s0_ref, z_matrix=z
+            ).price
+            return self._compute_theta(
+                product, model, market, v0, s0_ref=s0_ref, z_matrix=z
+            )
+        finally:
+            self.seed = prev_seed
+
     def _compute_theta(
         self,
         product: StructuredProduct,
@@ -440,27 +519,47 @@ class StructuredProductMCEngine(PricingEngine):
     ) -> float:
         """
         Compute theta via bump-and-reprice with maturity reduced by 1 day.
+
+        Shifts remaining observation times by ``-dt`` (preserving contractual
+        coupon period lengths) instead of regenerating the schedule from
+        frequency, so exact-multiple maturities never drop their final coupon
+        and 1-period schedules (e.g. 1-year annual) compute accurate theta.
         """
-        from dataclasses import replace
+        from dataclasses import is_dataclass, replace
 
         dt = 1.0 / CALENDAR_DAYS_PER_YEAR
         new_mat = product.maturity - dt
         if new_mat < 2 * dt:
             return 0.0
 
-        try:
-            new_product = replace(product, maturity_=new_mat)
-            # Truncate Z to match the shorter maturity
-            z_theta = None
-            if z_matrix is not None:
-                new_steps = int(new_mat * self.n_steps_per_year)
-                z_theta = z_matrix[:, :new_steps]
-            v_shifted = self.price_structured(
-                new_product, model, market, s0_reference=s0_ref, z_matrix=z_theta
-            ).price
-            return v_shifted - v0
-        except (ValueError, TypeError):
+        shifted = shift_schedule_for_theta(product, dt)
+        if shifted is None:
             return 0.0
+        shifted_schedule, shifted_obs_dt = shifted
+
+        if not (is_dataclass(product) and hasattr(product, "maturity_")):
+            return 0.0
+
+        new_product = replace(product, maturity_=new_mat)
+        # Keep the same step count as the base simulation so CRN draws stay
+        # 100% aligned (rescaling dt = new_mat / n_steps rather than dropping
+        # the final Brownian step, which would inject O(1/sqrt(n_steps)) noise).
+        base_steps = (
+            z_matrix.shape[1]
+            if z_matrix is not None
+            else max(1, int(product.maturity * self.n_steps_per_year))
+        )
+        v_shifted = self.price_structured(
+            new_product,
+            model,
+            market,
+            s0_reference=s0_ref,
+            z_matrix=z_matrix,
+            schedule_override=shifted_schedule,
+            obs_dt_override=shifted_obs_dt,
+            n_steps_override=base_steps,
+        ).price
+        return v_shifted - v0
 
     # =========================================================================
     # Scenario Analysis
@@ -532,11 +631,16 @@ class StructuredProductMCEngine(PricingEngine):
         model: Model,
         market: MarketEnvironment,
         z_matrix: np.ndarray | None = None,
+        n_steps_override: int | None = None,
     ) -> SimulationResult:
         """Simulate full paths using the model's simulator or pre-generated Z."""
         if z_matrix is not None:
             return self._simulate_from_z(product, model, market, z_matrix)
-        n_steps = max(1, int(product.maturity * self.n_steps_per_year))
+        n_steps = (
+            max(1, int(n_steps_override))
+            if n_steps_override is not None
+            else max(1, int(product.maturity * self.n_steps_per_year))
+        )
         try:
             simulator = model.create_simulator(antithetic=self.antithetic, rng=self.rng)
         except TypeError:
@@ -585,7 +689,7 @@ class StructuredProductMCEngine(PricingEngine):
             )
         from backend.simulation.base import SimulationResult
 
-        n_steps = max(1, int(product.maturity * self.n_steps_per_year))
+        n_steps = z_matrix.shape[1]
         dt = product.maturity / n_steps
         mu = market.rate - market.dividend_yield
         sigma = self._extract_sigma(model)
@@ -596,7 +700,7 @@ class StructuredProductMCEngine(PricingEngine):
         diffusion = sigma * sqrt_dt
 
         half = z_matrix.shape[0]
-        z = z_matrix[:, :n_steps]  # safety truncation
+        z = z_matrix
 
         if self.antithetic:
             n_paths = half * 2

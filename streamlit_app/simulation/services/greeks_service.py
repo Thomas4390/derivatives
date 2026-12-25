@@ -10,6 +10,7 @@ Author: Thomas Vaudescal
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 
 import numpy as np
@@ -55,15 +56,14 @@ def _haug_greeks_surface(
     sigma: float,
     is_call: bool,
     meta: dict,
+    dividend_yield: float = 0.0,
 ) -> np.ndarray:
     """Per-spot registry Greeks for a Haug family that has no integer Numba kernel.
 
     Returns an ``(n, 6)`` array ``[price, delta, gamma, vega, theta, rho]`` built
     by differentiating the ``exotic_advanced`` instrument through the backend
-    ``GreeksCalculator`` (via the options_greeks adapter). Band-only parameters
-    (double-barrier corridor, supershare band) are *not* threaded into the Greeks
-    instrument — the adapter builds them with default bands, the same limitation
-    the options_greeks Greeks surface carries.
+    ``GreeksCalculator`` (via the options_greeks adapter). Threads ``dividend_yield``
+    and family-specific ``params`` cleanly.
     """
     from streamlit_app.simulation.utils.exotic_loader import get_exotic_all_greeks_fn
 
@@ -93,7 +93,10 @@ def _haug_greeks_surface(
             is_up=is_up,
             is_knock_in=is_ki,
             extra1=extra1,
+            dividend_yield=dividend_yield,
             cap=cap,
+            params=p or None,
+            include_higher_order=False,
         )
         out[i] = np.where(np.isnan(g[:6]), 0.0, g[:6])
     return out
@@ -122,12 +125,14 @@ def _compute_greeks_at_dte(
     time_to_expiry: float,
     current_spot: float = 0.0,
     sigmas: np.ndarray | None = None,
+    q: float = 0.0,
 ) -> dict[str, np.ndarray]:
     """Compute aggregated Greeks across spot_range for a single time_to_expiry.
 
     ``sigmas`` (optional) supplies a per-leg volatility so each leg is greeked at
     its own implied vol (the practitioner-BS convention); when omitted the shared
-    scalar ``sigma`` is used for every leg (flat-vol BS).
+    scalar ``sigma`` is used for every leg (flat-vol BS). Continuous dividend
+    yield ``q`` is threaded into vanilla BS, basic exotic and Haug exotic kernels.
     """
     n = len(spot_range)
     strikes = position_arrays.get("strikes", np.array([]))
@@ -150,7 +155,15 @@ def _compute_greeks_at_dte(
             inst_cls = meta["instrument_class"]
             is_call = option_types[j] == 1.0
             leg_greeks = _haug_greeks_surface(
-                inst_cls, spot_range, strikes[j], t, rate, leg_sigma, is_call, meta
+                inst_cls,
+                spot_range,
+                strikes[j],
+                t,
+                rate,
+                leg_sigma,
+                is_call,
+                meta,
+                dividend_yield=q,
             )
         elif is_exotic:
             inst_cls = meta["instrument_class"]
@@ -176,7 +189,7 @@ def _compute_greeks_at_dte(
                 strikes[j],
                 t,
                 rate,
-                0.0,
+                q,
                 leg_sigma,
                 is_call,
                 H,
@@ -198,6 +211,7 @@ def _compute_greeks_at_dte(
                 rate,
                 leg_sigma,
                 opt_int,
+                dividend_yield=q,
             )
             leg_greeks = np.where(np.isnan(full[:, :6]), 0.0, full[:, :6])
 
@@ -227,6 +241,7 @@ def compute_strategy_greeks(
     time_to_expiry: float,
     n_points: int = 200,
     spot_range_pct: float = 0.30,
+    q: float = 0.0,
 ) -> dict:
     """Compute Greeks across spot range at a single DTE."""
     spot_range = np.linspace(
@@ -241,6 +256,7 @@ def compute_strategy_greeks(
         sigma,
         time_to_expiry,
         current_spot=spot,
+        q=q,
     )
     current_idx = np.argmin(np.abs(spot_range - spot))
     return {
@@ -279,6 +295,7 @@ def compute_strategy_greeks_surface(
     spot_range_pct: float = 0.30,
     n_dte_steps: int = 25,
     n_steps: int = 252,
+    q: float = 0.0,
 ) -> dict:
     """
     Compute Greeks across spot_range x DTE_range.
@@ -311,6 +328,7 @@ def compute_strategy_greeks_surface(
             sigma,
             t,
             current_spot=spot,
+            q=q,
         )
         greeks_by_dte[dte] = {name: total[name] for name in DISPLAY_GREEKS}
         price_by_dte[dte] = total["price"]
@@ -391,6 +409,7 @@ def compute_strategy_greeks_surface_practitioner(
             t,
             current_spot=spot,
             sigmas=sigmas,
+            q=q,
         )
         greeks_by_dte[dte] = {name: total[name] for name in DISPLAY_GREEKS}
         price_by_dte[dte] = total["price"]
@@ -408,6 +427,24 @@ def compute_strategy_greeks_surface_practitioner(
 # ─────────────────────────────────────────────────────────────────────
 
 
+def _second_derivative_uniform(y: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Direct 3-point centered second derivative on a uniform spot grid.
+
+    Avoids the 4x truncation-error blowup of applying ``np.gradient`` twice
+    (which spans ``2*dx`` instead of ``dx``).
+    """
+    n = len(y)
+    if n < 4:
+        return np.gradient(np.gradient(y, x), x)
+    dx = float(x[1] - x[0])
+    dx2 = dx * dx
+    out = np.empty(n, dtype=float)
+    out[1:-1] = (y[2:] - 2.0 * y[1:-1] + y[:-2]) / dx2
+    out[0] = (2.0 * y[0] - 5.0 * y[1] + 4.0 * y[2] - y[3]) / dx2
+    out[-1] = (2.0 * y[-1] - 5.0 * y[-2] + 4.0 * y[-3] - y[-4]) / dx2
+    return out
+
+
 def compute_strategy_greeks_surface_model(
     position_arrays: dict,
     model_key: str,
@@ -422,18 +459,18 @@ def compute_strategy_greeks_surface_model(
     n_steps: int = 252,
     progress_callback: Callable[[float, str], None] | None = None,
 ) -> dict | None:
-    """Greeks surface under the SELECTED model (vanilla strategies only).
+    """Greeks surface under the SELECTED model.
 
-    Greeks are finite differences of the model-consistent strategy value
-    ``strategy_value_curve`` (FFT-by-homogeneity for affine models, risk-neutral
-    MC for the GARCH family): delta/gamma from the spot curve, vega/theta/rho from
-    vol/maturity/rate bumps. Scales match the Black-Scholes surface (vega per 1%
-    vol, theta per calendar day, rho per 1% rate) so the two are interchangeable.
-
-    Returns ``None`` (caller falls back to the BS surface) when the strategy holds
-    exotic legs or the model exposes no value-curve route.
+    * Pure-vanilla **GBM** uses exact analytical Black-Scholes Greeks directly
+      (eliminating FFT interpolation/differentiation error).
+    * **Heston / Merton / Bates / custom-FFT** differentiate the $C^2$ cubic-spline
+      FFT value curve with direct 3-point centered Gamma.
+    * **GARCH / NGARCH / GJR** reuse a single shared innovation matrix across
+      ``(N-1, N, N+1)`` daily steps and divide by the actual discrete step span
+      so Theta preserves exact CRN without step-count noise or scaling bias.
     """
-    from services.consistent_pricing import strategy_value_curve
+    from config.constants import GREEKS_MC_PATHS, MC_PRICING_SEED
+    from services.consistent_pricing import _GARCH_KEYS, strategy_value_curve
 
     spot_range = np.linspace(
         spot * (1 - spot_range_pct), spot * (1 + spot_range_pct), n_spot_points
@@ -443,17 +480,59 @@ def compute_strategy_greeks_surface_model(
     dt = time_to_expiry / n_steps
     dte_values = _build_dte_range(max_dte_days, n_dte_steps)
 
+    strikes = np.asarray(position_arrays.get("strikes", []), dtype=float)
+    if strikes.size == 0:
+        return None
+    exotic_meta = position_arrays.get("exotic_metadata", [])
+    has_exotic = any(
+        (exotic_meta[j] or {}).get("instrument_class", "vanilla") != "vanilla"
+        for j in range(min(strikes.size, len(exotic_meta)))
+    )
+
+    mk = model_key.lower()
+
+    # Pure-vanilla GBM: model-consistent Greeks ARE exact analytical BS Greeks.
+    if mk == "gbm" and not has_exotic:
+        sigma_gbm = float(model_params.get("sigma", 0.20))
+        greeks_by_dte: dict = {}
+        price_by_dte: dict = {}
+        n_total = len(dte_values)
+        for n_done, dte in enumerate(dte_values, start=1):
+            t = dte * dt
+            total = _compute_greeks_at_dte(
+                position_arrays,
+                spot_range,
+                rate,
+                sigma_gbm,
+                t,
+                current_spot=spot,
+                q=q,
+            )
+            greeks_by_dte[dte] = {name: total[name] for name in DISPLAY_GREEKS}
+            price_by_dte[dte] = total["price"]
+            if progress_callback:
+                progress_callback(
+                    n_done / n_total, f"Model Greeks: {n_done}/{n_total} DTE"
+                )
+        return {
+            "spot_range": spot_range,
+            "dte_values": dte_values,
+            "greeks_by_dte": greeks_by_dte,
+            "price_by_dte": price_by_dte,
+        }
+
     d_vol, d_rate = 0.005, 1e-4
     d_t = 1.0 / 365.0  # one calendar day (theta reporting scale, see THETA_SCALE)
 
-    greeks_by_dte: dict = {}
-    price_by_dte: dict = {}
+    greeks_by_dte = {}
+    price_by_dte = {}
     n_done, n_total = 0, len(dte_values)
+    is_garch = mk in _GARCH_KEYS
 
     for dte in dte_values:
         t = dte * dt
 
-        def value(vol_bump=0.0, rate_bump=0.0, mat=t, base_t=t):
+        def value(vol_bump=0.0, rate_bump=0.0, mat=t, base_t=t, garch_noise=None):
             # ``step_ref_maturity=base_t`` keeps any exotic-leg MC step count fixed
             # across the theta maturity bumps (mat = t +- 1 day) so the bumped
             # curves stay common-random-number aligned (no step-count jump noise).
@@ -468,23 +547,70 @@ def compute_strategy_greeks_surface_model(
                 vol_bump=vol_bump,
                 rate_bump=rate_bump,
                 step_ref_maturity=base_t,
+                garch_noise=garch_noise,
             )
 
-        base = value()
-        if base is None:
-            return None  # exotic legs / unsupported model -> BS fallback
+        if is_garch:
+            # Discrete daily GARCH: share one (half_paths, n_base + 1) innovation
+            # matrix across N-1, N, and N+1 steps and divide by the exact daily
+            # step span so CRN stays 100% aligned and Theta has zero scaling bias.
+            n_base = max(round(t * 252.0), 1)
+            n_up = n_base + 1
+            t_base = n_base / 252.0
+            t_up_g = n_up / 252.0
+            half_paths = (
+                GREEKS_MC_PATHS // 2
+                if GREEKS_MC_PATHS % 2 == 0
+                else GREEKS_MC_PATHS
+            )
+            z_max = np.random.default_rng(MC_PRICING_SEED).standard_normal(
+                (half_paths, n_up)
+            )
+            z_base = np.ascontiguousarray(z_max[:, :n_base])
 
-        v_up, v_dn = value(vol_bump=d_vol), value(vol_bump=-d_vol)
-        r_up, r_dn = value(rate_bump=d_rate), value(rate_bump=-d_rate)
-        t_up, t_dn = value(mat=t + d_t), value(mat=max(t - d_t, 1e-6))
-        if any(c is None for c in (v_up, v_dn, r_up, r_dn, t_up, t_dn)):
-            return None
+            base = value(mat=t_base, garch_noise=z_base)
+            if base is None:
+                return None
+
+            v_up = value(vol_bump=d_vol, mat=t_base, garch_noise=z_base)
+            v_dn = value(vol_bump=-d_vol, mat=t_base, garch_noise=z_base)
+            r_up = value(rate_bump=d_rate, mat=t_base, garch_noise=z_base)
+            r_dn = value(rate_bump=-d_rate, mat=t_base, garch_noise=z_base)
+            val_up = value(mat=t_up_g, garch_noise=z_max)
+
+            if n_base >= 2:
+                n_dn = n_base - 1
+                t_dn_g = n_dn / 252.0
+                z_dn = np.ascontiguousarray(z_max[:, :n_dn])
+                val_dn = value(mat=t_dn_g, garch_noise=z_dn)
+                theta_span = t_up_g - t_dn_g
+            else:
+                val_dn = base
+                theta_span = t_up_g - t_base
+
+            if any(c is None for c in (v_up, v_dn, r_up, r_dn, val_up, val_dn)):
+                return None
+
+            theta = -(val_up - val_dn) / theta_span / 365.0
+        else:
+            base = value()
+            if base is None:
+                return None  # exotic legs / unsupported model -> BS fallback
+
+            v_up, v_dn = value(vol_bump=d_vol), value(vol_bump=-d_vol)
+            r_up, r_dn = value(rate_bump=d_rate), value(rate_bump=-d_rate)
+            t_up_mat = t + d_t
+            t_dn_mat = max(t - d_t, 1e-6)
+            t_up_val, t_dn_val = value(mat=t_up_mat), value(mat=t_dn_mat)
+            if any(c is None for c in (v_up, v_dn, r_up, r_dn, t_up_val, t_dn_val)):
+                return None
+
+            theta = -(t_up_val - t_dn_val) / (t_up_mat - t_dn_mat) / 365.0
 
         delta = np.gradient(base, spot_range)
-        gamma = np.gradient(delta, spot_range)
+        gamma = _second_derivative_uniform(base, spot_range)
         vega = (v_up - v_dn) / (2.0 * d_vol) / 100.0  # per 1% vol
         rho = (r_up - r_dn) / (2.0 * d_rate) / 100.0  # per 1% rate
-        theta = -(t_up - t_dn) / (2.0 * d_t) / 365.0  # per calendar day
 
         greeks_by_dte[dte] = {
             "delta": delta,
@@ -526,14 +652,17 @@ def compute_sp_greeks(
     Returns dict with keys: spot_range, dte_values, greeks_by_dte
     (same format as compute_strategy_greeks_surface).
     """
-    from backend.engines.structured import StructuredProductMCEngine
-    from backend.engines.structured.greeks_grid import crn_greeks_grid
     from services.pricing_service import _create_model
     from services.simulation_service import get_initial_volatility
     from services.structured_product_service import _build_product
 
+    from backend.core.market import MarketEnvironment
+    from backend.engines.structured import StructuredProductMCEngine
+    from backend.engines.structured.greeks_grid import crn_greeks_grid
+
     spot = sim_params.get("spot_price", sim_params.get("spot", 100.0))
     rate = sim_params.get("risk_free_rate", 0.05)
+    q = float(sim_params.get("dividend_yield", 0.0))
     sigma = get_initial_volatility(model_key, sim_params)
 
     product_type = sp_config["product_type"]
@@ -546,7 +675,16 @@ def compute_sp_greeks(
 
         model = GBMModel(sigma=sigma)
 
-    n_steps_per_year = int(sim_params.get("n_steps", 252))
+    # Distinguish total simulation steps (``n_steps`` across maturity) from
+    # annualised ``n_steps_per_year`` so T != 1 keeps max_dte == n_steps.
+    if "n_steps_per_year" in sim_params:
+        n_steps_per_year = max(1, int(sim_params["n_steps_per_year"]))
+        max_dte_days = max(1, round(product.maturity * n_steps_per_year))
+    else:
+        total_steps = max(1, int(sim_params.get("n_steps", 252)))
+        max_dte_days = total_steps
+        n_steps_per_year = max(1, round(total_steps / max(float(product.maturity), 1e-6)))
+
     engine = StructuredProductMCEngine(
         n_paths=n_paths,
         n_steps_per_year=n_steps_per_year,
@@ -554,10 +692,6 @@ def compute_sp_greeks(
     )
 
     spot_range = np.linspace(spot * 0.70, spot * 1.30, n_points)
-
-    # DTE axis indexes the simulation grid: 1 step = 1 "day", so the product's
-    # full life spans ``maturity * n_steps_per_year`` days (the "Time Steps" unit).
-    max_dte_days = max(1, int(round(product.maturity * n_steps_per_year)))
 
     # Minimum DTE must cover at least one observation period (expressed in steps)
     _freq_days = {
@@ -575,16 +709,42 @@ def compute_sp_greeks(
     if not dte_values:
         dte_values = [max_dte_days]
 
-    # One CRN simulation per bump and DTE, rescaled to every spot: the same
-    # values as ``engine.greeks`` per (DTE, spot) cell, from 6 simulations per
-    # DTE instead of 8 per spot (backend.engines.structured.greeks_grid).
+    crn_sig = inspect.signature(crn_greeks_grid).parameters
+    crn_supports_q = "dividend_yield" in crn_sig
+    is_gbm_model = model_key.lower() == "gbm"
+
     greeks_by_dte = {}
     for k, dte in enumerate(dte_values):
-        t_years = dte / n_steps_per_year
+        t_years = dte * (float(product.maturity) / max_dte_days)
         adjusted_params = {**product_params, "maturity": t_years}
         adjusted_product = _build_product(product_type, adjusted_params)
-        grid = crn_greeks_grid(engine, adjusted_product, model, rate, spot_range)
-        greeks_by_dte[dte] = {name: grid[name] for name in DISPLAY_GREEKS}
+
+        if is_gbm_model and crn_supports_q:
+            grid = crn_greeks_grid(
+                engine,
+                adjusted_product,
+                model,
+                rate,
+                spot_range,
+                dividend_yield=q,
+            )
+            greeks_by_dte[dte] = {name: grid[name] for name in DISPLAY_GREEKS}
+        elif is_gbm_model and q == 0.0:
+            grid = crn_greeks_grid(engine, adjusted_product, model, rate, spot_range)
+            greeks_by_dte[dte] = {name: grid[name] for name in DISPLAY_GREEKS}
+        else:
+            # Non-GBM models or non-zero dividend yield when crn_greeks_grid
+            # lacks dividend_yield support: evaluate exact model-aware engine.greeks.
+            arrays = {name: np.zeros(len(spot_range), dtype=float) for name in DISPLAY_GREEKS}
+            for i, s in enumerate(spot_range):
+                res = engine.greeks(
+                    adjusted_product,
+                    model,
+                    MarketEnvironment(spot=float(s), rate=rate, dividend_yield=q),
+                )
+                for name in DISPLAY_GREEKS:
+                    arrays[name][i] = float(getattr(res, name))
+            greeks_by_dte[dte] = arrays
         if progress_callback:
             progress_callback(
                 (k + 1) / len(dte_values),

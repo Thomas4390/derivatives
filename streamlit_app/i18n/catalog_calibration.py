@@ -55,7 +55,7 @@ EXACT: dict[str, str] = {
     # ── Main tabs ──────────────────────────────────────────────────────────
     "🌐 Setup & Data": "🌐 Configuration & Données",
     "▶️ Live Calibration": "▶️ Calibration live",
-    "🗺️ Loss Landscape": "🗺️ Loss Landscape",
+    "🗺️ Loss Landscape": "🗺️ Paysage de perte",
     "🔬 Diagnostics": "🔬 Diagnostics",
     "⚖️ Compare & Restarts": "⚖️ Comparaison & Restarts",
     "🧪 Custom Model": "🧪 Modèle custom",
@@ -1673,6 +1673,7 @@ de ce graphique pour l'intuition, pas pour juger à tort l'optimizer.
     "Model": "Modèle",
     "Best solver": "Meilleur solver",
     "RMSE IV (bps)": "RMSE IV (bps)",
+    "AICc": "AICc",
     "LR p-value": "p-value LR",
     "Objective": "Objectif",
     "Status": "Statut",
@@ -2992,6 +2993,15 @@ PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ..
     (
         re.compile(r"^Parameter cheat sheet · (.+)$"),
         r"Aide-mémoire des paramètres · \1",
+    ),
+    # Header badge dynamic count (models · solvers · runs)
+    (
+        re.compile(r"^(\d+) models? · (\d+) solvers? · (\d+) runs?$"),
+        lambda m: (
+            f"{m.group(1)} modèle{_plural_s(m.group(1))} · "
+            f"{m.group(2)} solver{_plural_s(m.group(2))} · "
+            f"{m.group(3)} run{_plural_s(m.group(3))}"
+        ),
     ),
     # Live progress dynamic strings
     (

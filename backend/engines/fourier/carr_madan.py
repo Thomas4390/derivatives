@@ -186,6 +186,10 @@ class CarrMadanFFTEngine:
         # finite cf_values this is a no-op, leaving valid prices bit-identical.
         with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
             integrand = np.exp(-r * t) * cf_values / denominator
+        # Reject total CF divergence or complete underflow at the v=0 anchor
+        # rather than masking a broken characteristic function as price = 0.0.
+        if not np.isfinite(integrand[0]) or integrand[0] == 0.0:
+            return np.full_like(integrand, np.nan)
         integrand = np.nan_to_num(integrand, nan=0.0, posinf=0.0, neginf=0.0)
 
         return integrand
@@ -242,8 +246,64 @@ class CarrMadanFFTEngine:
 
         # Interpolated price
         price = (1 - w) * damped_prices[idx] + w * damped_prices[idx + 1]
+        if not np.isfinite(price):
+            return float("nan")
 
-        return max(price, 0.0)
+        return max(float(price), 0.0)
+
+    def _lewis_price_strikes(
+        self,
+        characteristic_fn: CharacteristicFunction,
+        s0: float,
+        strikes: np.ndarray,
+        t: float,
+        r: float,
+        is_call: bool,
+        q: float,
+        lower: np.ndarray,
+        upper: np.ndarray,
+        bound_tol: np.ndarray,
+    ) -> np.ndarray:
+        """Unconditionally stable Lewis (2001) strip ``Im(u) = -0.5`` fallback.
+
+        By Jensen's inequality, ``|phi(v - 0.5i)| <= sqrt(E^Q[S_T])`` for every
+        valid risk-neutral model, avoiding the exponential moment overflow that
+        affects damped Carr-Madan transforms under extreme jump parameters.
+        Returns ``NaN`` if the characteristic function is divergent/underflowed
+        at ``v = 0`` or produces prices outside no-arbitrage bounds.
+        """
+        n_pts = self._config.n_fft
+        eta = min(self._config.eta, 0.1)
+        v = np.arange(n_pts, dtype=np.float64) * eta
+        weights = np.full(n_pts, eta, dtype=np.float64)
+        weights[0] = 0.5 * eta
+        weights[-1] = 0.5 * eta
+
+        with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+            phi = characteristic_fn(v - 0.5j)
+        if not np.isfinite(phi[0]) or phi[0] == 0.0:
+            return np.full(strikes.shape, np.nan, dtype=np.float64)
+
+        with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+            integrand = phi / (v * v + 0.25)
+        integrand = np.nan_to_num(integrand, nan=0.0, posinf=0.0, neginf=0.0)
+
+        log_k = np.log(strikes)[:, np.newaxis]
+        weighted = integrand * weights
+        integral = np.real(np.exp(-1j * log_k * v[np.newaxis, :]) @ weighted)
+
+        df_r = np.exp(-r * t)
+        df_q = np.exp(-q * t)
+        term = np.sqrt(strikes) * df_r / np.pi * integral
+        raw = (s0 * df_q - term) if is_call else (strikes * df_r - term)
+
+        out_of_bounds = (
+            (~np.isfinite(raw))
+            | (raw < lower - bound_tol)
+            | (raw > upper + bound_tol)
+        )
+        clipped = np.clip(raw, lower, upper)
+        return np.where(out_of_bounds, np.nan, clipped)
 
     def price_call(
         self,
@@ -277,17 +337,16 @@ class CarrMadanFFTEngine:
         float
             Call option price
         """
-        log_s0 = np.log(s0)
-        log_k = np.log(k)
-
-        # Compute integrand (characteristic function already includes q)
-        integrand = self._compute_integrand(characteristic_fn, s0, t, r)
-
-        # FFT transform
-        damped_prices, log_strikes = self._fft_transform(integrand, log_s0)
-
-        # Interpolate to target strike
-        return self._interpolate_price(damped_prices, log_strikes, log_k, log_s0)
+        prices = self.price_strikes(
+            characteristic_fn,
+            s0,
+            np.array([k], dtype=np.float64),
+            t,
+            r,
+            is_call=True,
+            q=q,
+        )
+        return float(prices[0])
 
     def price_put(
         self,
@@ -377,24 +436,64 @@ class CarrMadanFFTEngine:
         log_s0 = np.log(s0)
         strikes = np.asarray(strikes, dtype=np.float64)
 
-        # Single FFT computation (call damping)
-        alpha = self._config.alpha
-        integrand = self._compute_integrand(characteristic_fn, s0, t, r, alpha)
-        damped_prices, log_strikes_grid = self._fft_transform(integrand, log_s0, alpha)
+        df_r = np.exp(-r * t)
+        df_q = np.exp(-q * t)
+        if is_call:
+            lower = np.maximum(s0 * df_q - strikes * df_r, 0.0)
+            upper = np.full_like(strikes, s0 * df_q, dtype=np.float64)
+        else:
+            lower = np.maximum(strikes * df_r - s0 * df_q, 0.0)
+            upper = strikes * df_r
+        bound_tol = np.maximum(1e-2, 1e-3 * np.maximum(upper, s0))
 
-        # Vectorized linear interpolation over all strikes at once (same formula
-        # as _interpolate_price, lifted out of the per-strike Python loop). The
-        # grid and hence (idx, w) are independent of the damping, so the same
-        # weights interpolate both the call and the direct-put transforms.
+        # Vectorized linear interpolation indices/weights (independent of alpha).
+        alpha = self._config.alpha
         log_k = np.log(strikes)
         idx = ((log_k + log_s0) / self._lambda_spacing).astype(np.int64)
         idx = np.clip(idx, 0, self._config.n_fft - 2)
+        log_strikes_grid = -log_s0 + self._lambda_spacing * np.arange(
+            self._config.n_fft
+        )
         w = np.clip((log_k - log_strikes_grid[idx]) / self._lambda_spacing, 0.0, 1.0)
-        call_prices = (1.0 - w) * damped_prices[idx] + w * damped_prices[idx + 1]
-        call_prices = np.maximum(call_prices, 0.0)
+
+        def _is_healthy(
+            ig: np.ndarray, raw: np.ndarray, used_alpha: float
+        ) -> bool:
+            if not np.isfinite(ig[0]) or ig[0] == 0.0:
+                return False
+            # Normalized moment E[(S_T / S_0)^(alpha + 1)]: huge values signal
+            # severe cancellation / aliasing in damped Carr-Madan FFT.
+            with np.errstate(over="ignore", invalid="ignore"):
+                norm_moment = (
+                    abs(ig[0])
+                    * abs(used_alpha * used_alpha + used_alpha)
+                    * np.exp(r * t)
+                    / (s0 ** (used_alpha + 1.0))
+                )
+            if not np.isfinite(norm_moment) or norm_moment > 10.0:
+                return False
+            if not np.all(np.isfinite(raw)):
+                return False
+            return not (np.any(raw < lower - bound_tol) or np.any(raw > upper + bound_tol))
 
         if is_call:
-            return call_prices
+            integrand = self._compute_integrand(characteristic_fn, s0, t, r, alpha)
+            damped_prices, _ = self._fft_transform(integrand, log_s0, alpha)
+            raw_calls = (1.0 - w) * damped_prices[idx] + w * damped_prices[idx + 1]
+            if _is_healthy(integrand, raw_calls, alpha):
+                return np.maximum(raw_calls, 0.0)
+            return self._lewis_price_strikes(
+                characteristic_fn,
+                s0,
+                strikes,
+                t,
+                r,
+                is_call=True,
+                q=q,
+                lower=lower,
+                upper=upper,
+                bound_tol=bound_tol,
+            )
 
         # Direct put pricing (Lee duality): the same damped transform with
         # alpha_put = -alpha_call - 1 (< -1) returns puts directly. This avoids
@@ -404,15 +503,48 @@ class CarrMadanFFTEngine:
         alpha_put = -alpha - 1.0
         put_integrand = self._compute_integrand(characteristic_fn, s0, t, r, alpha_put)
         put_damped, _ = self._fft_transform(put_integrand, log_s0, alpha_put)
-        put_prices = (1.0 - w) * put_damped[idx] + w * put_damped[idx + 1]
+        raw_puts = (1.0 - w) * put_damped[idx] + w * put_damped[idx + 1]
+        if _is_healthy(put_integrand, raw_puts, alpha_put):
+            return np.maximum(raw_puts, 0.0)
 
-        # Safety net: some exotic characteristic functions may not be analytic
-        # in the negative-damping band. Fall back cell-by-cell to put-call parity
-        # wherever the direct put value is non-finite.
-        parity_prices = call_prices - s0 * np.exp(-q * t) + strikes * np.exp(-r * t)
-        put_prices = np.where(np.isfinite(put_prices), put_prices, parity_prices)
-        put_prices = np.nan_to_num(put_prices, nan=0.0, posinf=0.0, neginf=0.0)
-        return np.maximum(put_prices, 0.0)
+        # Fallback to unconditionally-analytic Lewis strip Im(u) = -0.5.
+        lewis_puts = self._lewis_price_strikes(
+            characteristic_fn,
+            s0,
+            strikes,
+            t,
+            r,
+            is_call=False,
+            q=q,
+            lower=lower,
+            upper=upper,
+            bound_tol=bound_tol,
+        )
+        if np.all(np.isfinite(lewis_puts)):
+            return lewis_puts
+
+        # Last-resort parity fallback if direct put failed only because the CF
+        # is analytic on the call strip (alpha > 0) and not on [-0.5, alpha_put].
+        call_integrand = self._compute_integrand(characteristic_fn, s0, t, r, alpha)
+        call_damped, _ = self._fft_transform(call_integrand, log_s0, alpha)
+        raw_calls = (1.0 - w) * call_damped[idx] + w * call_damped[idx + 1]
+        call_lower = np.maximum(s0 * df_q - strikes * df_r, 0.0)
+        call_upper = np.full_like(strikes, s0 * df_q, dtype=np.float64)
+        call_tol = np.maximum(1e-2, 1e-3 * np.maximum(call_upper, s0))
+        if (
+            np.isfinite(call_integrand[0])
+            and call_integrand[0] != 0.0
+            and np.all(np.isfinite(raw_calls))
+            and np.all(raw_calls >= call_lower - call_tol)
+            and np.all(raw_calls <= call_upper + call_tol)
+        ):
+            parity_puts = np.maximum(raw_calls, 0.0) - s0 * df_q + strikes * df_r
+            return np.where(
+                np.isfinite(lewis_puts),
+                lewis_puts,
+                np.clip(parity_puts, lower, upper),
+            )
+        return lewis_puts
 
     def price_surface(
         self,

@@ -143,12 +143,13 @@ class IVMSEObjective(ObjectiveStrategy):
                 dividend_yield,
             )
             invalid = jnp.isnan(model_ivs) | jnp.isnan(market_ivs_jnp)
-            # Replace NaNs with the market IV before differencing so the
-            # ``jnp.where`` selector picks a finite value on both
-            # branches — otherwise ``0 × NaN`` would leak NaN gradients
-            # back through the chain rule.
-            safe_model_ivs = jnp.where(invalid, market_ivs_jnp, model_ivs)
-            diff = safe_model_ivs - market_ivs_jnp
+            # Double-where guard: sanitise BOTH market_ivs_jnp (which can be
+            # NaN for quotes without a vendor IV) and model_ivs before
+            # differencing so neither branch of jnp.where ever sees NaN in
+            # forward-mode (jacfwd) or reverse-mode (jax.grad).
+            safe_market_ivs = jnp.where(jnp.isnan(market_ivs_jnp), 0.0, market_ivs_jnp)
+            safe_model_ivs = jnp.where(invalid, safe_market_ivs, model_ivs)
+            diff = safe_model_ivs - safe_market_ivs
             return jnp.where(invalid, invalid_penalty, diff)
 
         return _residual

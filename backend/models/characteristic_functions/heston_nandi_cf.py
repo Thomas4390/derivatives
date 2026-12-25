@@ -74,7 +74,11 @@ def heston_nandi_characteristic_function(
     n_steps = int(round(t * steps_per_year))
     if n_steps < 1:
         n_steps = 1
-    r_step = r / steps_per_year
+    # Spread the exact continuous drift r*t evenly over the n_steps discrete
+    # periods so E^Q[S_T] = s0 * exp(r*t) (exact martingale and put-call
+    # parity) even when t * steps_per_year is non-integer. Reduces identically
+    # to r / steps_per_year whenever t * steps_per_year is an exact integer.
+    r_step = r * t / n_steps
 
     phi = 1j * u
     a = 0.0 + 0.0j

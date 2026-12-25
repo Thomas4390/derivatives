@@ -107,13 +107,13 @@ def _years(t: float) -> str:
 
 
 def _waterfall_values(bricks: dict[str, float], notional: float) -> list[float]:
-    zero, coupons, options = (
-        bricks["Zéro-coupon"],
-        bricks["Coupons"],
-        bricks["Options"],
-    )
+    scale = 100.0 / float(notional)
+    zero = scale * float(bricks["Zéro-coupon"])
+    coupons = scale * float(bricks["Coupons"])
+    options = scale * float(bricks["Options"])
     value = zero + coupons + options
-    return [zero, coupons, options, value, bricks["Marge émetteur"], notional]
+    margin = scale * float(bricks["Marge émetteur"])
+    return [zero, coupons, options, value, margin, 100.0]
 
 
 def _signed(value: float) -> str:
@@ -151,7 +151,10 @@ def _floating_bars(
             base=base,
             meta="waterfall",
             width=_WATERFALL_SLOT_FILL,
-            marker={"color": colors, "line": {"color": line_colors, "width": line_widths}},
+            marker={
+                "color": colors,
+                "line": {"color": line_colors, "width": line_widths},
+            },
             text=text,
             textposition="outside",
             textfont={"color": viz.INK, "size": 12, "family": viz.MONO_FAMILY},
@@ -241,15 +244,15 @@ def waterfall_figure(bricks: dict[str, float], notional: float) -> go.Figure:
     The margin is ``notional − value``: not a priced brick, it closes the gap
     between the model value and the issue price at par.
     """
-    zero, coupons, options, value, margin, _ = _waterfall_values(bricks, notional)
-    y = [zero, coupons, options, value, margin, notional]
+    zero, coupons, options, value, margin, par = _waterfall_values(bricks, notional)
+    y = [zero, coupons, options, value, margin, par]
     text = [
         fr_num(zero),
         _signed(coupons),
         _signed(options),
         f"<b>{fr_num(value)}</b>",
         _signed(margin),
-        f"<b>{fr_num(notional)}</b>",
+        f"<b>{fr_num(par)}</b>",
     ]
     return _floating_bars(
         _WATERFALL_LABELS,
@@ -304,17 +307,18 @@ def _issuer_breakdown(
     ``Call acheté`` and ``Call plafond vendu`` on a capped CPN) and the zero
     coupons bar is omitted on notes without coupons.
     """
-    zero, coupons, options = (
-        bricks["Zéro-coupon"],
-        bricks["Coupons"],
-        bricks["Options"],
-    )
+    scale = 100.0 / float(issue_price)
+    zero = scale * float(bricks["Zéro-coupon"])
+    coupons = scale * float(bricks["Coupons"])
+    options = scale * float(bricks["Options"])
+    fund = scale * float(funding)
+    par = 100.0
     cost = zero + coupons + options
-    estimated = cost - funding
-    margin = issue_price - estimated
+    estimated = cost - fund
+    margin = par - estimated
 
     if not option_bricks:
-        values = [zero, coupons, options, cost, -funding, estimated, margin, issue_price]
+        values = [zero, coupons, options, cost, -fund, estimated, margin, par]
         bases = [0.0, zero, zero + coupons, 0.0, cost, 0.0, estimated, 0.0]
         return _ISSUER_LABELS, _ISSUER_TABLE_LABELS, values, bases, 3
 
@@ -327,10 +331,8 @@ def _issuer_breakdown(
         )
         bar_labels.append(short_lbl)
         table_labels.append(full_lbl)
-        rep_values.append(val)
-    show_coupons = (
-        has_coupons if has_coupons is not None else abs(coupons) > 1e-12
-    )
+        rep_values.append(scale * float(val))
+    show_coupons = has_coupons if has_coupons is not None else abs(coupons) > 1e-12
     if show_coupons:
         bar_labels.append("Coupons")
         table_labels.append("Coupons")
@@ -361,7 +363,7 @@ def _issuer_breakdown(
             "Prix d’émission",
         ]
     )
-    values = [*rep_values, cost, -funding, estimated, margin, issue_price]
+    values = [*rep_values, cost, -fund, estimated, margin, par]
     bases.extend([0.0, cost, 0.0, estimated, 0.0])
     return tuple(bar_labels), tuple(table_labels), values, bases, cost_idx
 
@@ -939,32 +941,32 @@ def waterfall_example(
     *,
     option_bricks: dict[str, float] | None = None,
     barrier_monitoring: str = "continuous",
+    notional: float = 100.0,
 ) -> str:
     """The option leg(s) of the cascade, their sign and economic meaning."""
+    scale = 100.0 / float(notional)
     put_name = (
-        "put KI à maturité"
-        if barrier_monitoring == "maturity"
-        else "put down-and-in"
+        "put KI à maturité" if barrier_monitoring == "maturity" else "put down-and-in"
     )
     if option_bricks:
         if kind == "phoenix":
-            put = option_bricks.get("Put KI vendu", 0.0)
-            early = option_bricks.get("Rappel anticipé", 0.0)
+            put = scale * float(option_bricks.get("Put KI vendu", 0.0))
+            early = scale * float(option_bricks.get("Rappel anticipé", 0.0))
             return (
                 f"Le {put_name} vendu vaut {fr_signed(put)}{NNBSP}% (il finance "
                 f"les coupons), tandis que le rappel anticipé ajoute "
                 f"{fr_signed(early)}{NNBSP}% en remboursant le capital plus tôt."
             )
         if kind == "reverse_convertible":
-            put = option_bricks.get("Put KI vendu", bricks["Options"])
+            put = scale * float(option_bricks.get("Put KI vendu", bricks["Options"]))
             return (
                 f"Le {put_name} vendu vaut {fr_signed(put)}{NNBSP}% du "
                 "nominal\u202f: c’est la prime cédée par l’investisseur pour "
                 "financer le coupon fixe."
             )
-        c_long = option_bricks.get("Call acheté", bricks["Options"])
+        c_long = scale * float(option_bricks.get("Call acheté", bricks["Options"]))
         if "Call plafond vendu" in option_bricks:
-            c_short = option_bricks["Call plafond vendu"]
+            c_short = scale * float(option_bricks["Call plafond vendu"])
             net = c_long + c_short
             return (
                 f"Le call acheté vaut {fr_signed(c_long)}{NNBSP}% et le call au "
@@ -976,7 +978,7 @@ def waterfall_example(
             "il délivre la participation illimitée à la hausse."
         )
 
-    options = bricks["Options"]
+    options = scale * float(bricks["Options"])
     value = f"{fr_signed(options)}{NNBSP}% du nominal"
     if kind == "capital_protected":
         why = (
@@ -1015,7 +1017,9 @@ def payoff_example(
         )
     else:
         level = _floor_tenth(ts.ki_barrier)
-        values = profile[PROFILE_HIT] if PROFILE_HIT in profile else profile[PROFILE_PLAIN]
+        values = (
+            profile[PROFILE_HIT] if PROFILE_HIT in profile else profile[PROFILE_PLAIN]
+        )
         where = (
             ", sous la barrière européenne"
             if ts.barrier_monitoring == "maturity"

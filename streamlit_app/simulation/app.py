@@ -92,8 +92,14 @@ from services.simulation_service import (
 from services.structured_product_service import evaluate_structured_product_on_paths
 
 from backend.portfolio.pnl import compute_payoff_curve, find_breakeven_points
+from streamlit_app.common.plotly_fullscreen_fix import inject_plotly_fullscreen_fix
 from streamlit_app.i18n import activate_translation, language_selector, t
 from streamlit_app.i18n.catalog_simulation import SIMULATION_EN_TO_FR
+
+
+def _fmt_signed_usd(value: float) -> str:
+    """Format signed USD consistently as +$1,234.56 / -$1,234.56."""
+    return f"+${value:,.2f}" if value >= 0 else f"-${abs(value):,.2f}"
 
 
 def _model_greeks_cached(model_key, params, position_arrays, spot, rate, q, time_to_expiry):
@@ -177,7 +183,7 @@ def _get_structured_product_equations(product_type: str, params: dict) -> dict:
                 },
                 {
                     "label": "Decomposition",
-                    "latex": r"V_0 = \underbrace{\alpha \cdot N \cdot e^{-rT}}_{\text{Bond Floor}} + \underbrace{N \cdot p \cdot \text{Call Spread}(S_0, C \cdot S_0)}_{\text{Option Component}}",
+                    "latex": r"V_0 = \underbrace{\alpha \cdot N \cdot e^{-rT}}_{\text{Bond Floor}} + \underbrace{\frac{N}{S_0} \cdot p \cdot \text{Call Spread}(S_0, C \cdot S_0)}_{\text{Option Component}}",
                 },
             ],
         }
@@ -245,9 +251,10 @@ st.set_page_config(
     ),
     page_icon="📈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 inject_styles()
+inject_plotly_fullscreen_fix()
 language_selector()
 activate_translation(SIMULATION_EN_TO_FR, source_lang="en")
 
@@ -267,7 +274,7 @@ for key, default in [
 
 render_compact_header(
     title="Monte Carlo Simulation Explorer",
-    subtitle="Option Strategy & Structured Product Analysis with 7+ Stochastic Models",
+    subtitle="Option Strategy Analysis with 7+ Stochastic Models",
     badge="Educational Tool",
 )
 
@@ -305,9 +312,10 @@ with st.sidebar:
     # signature is preserved for the strategy builder; `sigma` is only the
     # last-resort Black-Scholes fallback inside price_vanilla_consistent.
     _div_yield = market_params.get("dividend_yield", 0.0)
+    _used_methods: list[str] = []
 
     def _model_premium(s, k, r, t, sigma, opt_type):
-        premium, _method = price_vanilla_consistent(
+        premium, method = price_vanilla_consistent(
             model_key,
             model_params,
             spot=s,
@@ -317,6 +325,8 @@ with st.sidebar:
             maturity=t,
             is_call=(opt_type == "call"),
         )
+        if method not in _used_methods:
+            _used_methods.append(method)
         return premium
 
     def _model_exotic_premium(
@@ -336,7 +346,7 @@ with st.sidebar:
         cap=0.0,
         params=None,
     ):
-        premium, _method = price_exotic_consistent(
+        premium, method = price_exotic_consistent(
             model_key,
             model_params,
             _div_yield,
@@ -356,6 +366,8 @@ with st.sidebar:
             cap=cap,
             params=params,
         )
+        if method not in _used_methods:
+            _used_methods.append(method)
         return premium
 
     positions, stock_position = render_strategy_builder(
@@ -366,15 +378,21 @@ with st.sidebar:
         bs_price_function=_model_premium,
         exotic_price_function=_model_exotic_premium,
     )
+    _active_method_label = (
+        " · ".join(_used_methods)
+        if _used_methods
+        else pricing_method_label(model_key, model_params, positions=positions)
+    )
     st.caption(
         f"Premiums priced under {get_model_display_name(model_key)} "
-        f"· {pricing_method_label(model_key, model_params)}"
+        f"· {_active_method_label}"
     )
     position_arrays = export_positions_for_pnl_engine(
         positions,
         stock_position,
         risk_free_rate=market_params.get("risk_free_rate", 0.05),
         maturity=market_params.get("time_horizon", 1.0),
+        dividend_yield=_div_yield,
     )
 
     # sp_config is set by the strategy builder when a structured product is selected
@@ -464,10 +482,17 @@ with st.sidebar:
                 st.session_state._sim_config_hash = _current_hash
 
                 if _is_sp_mode:
+                    # Fair Value must be evaluated under risk-neutral Q-measure
+                    # (drift = r, effective drift = r - q), matching Pricing Comparison.
+                    q_params = {
+                        **all_params,
+                        "drift": all_params.get("risk_free_rate", 0.05),
+                    }
+                    q_result = run_simulation(model_key, q_params)
                     st.session_state.sp_result = evaluate_structured_product_on_paths(
-                        result,
+                        q_result,
                         sp_config,
-                        all_params,
+                        q_params,
                     )
                     st.session_state.pnl_result = None
                 else:
@@ -639,10 +664,10 @@ with tabs[0]:
                 [
                     ("P(Profit)", f"{risk.prob_profit:.1%}"),
                     ("Breakeven", be_str),
-                    ("Expected P&L", f"${risk.mean_pnl:+,.2f}"),
+                    ("Expected P&L", _fmt_signed_usd(risk.mean_pnl)),
                     (
                         "VaR 95%",
-                        f"${risk.var_95:+,.2f}",
+                        _fmt_signed_usd(risk.var_95),
                         (
                             "5th percentile of the P&L at expiry — 1 path in 20 ends "
                             "at or below this level"
@@ -656,9 +681,9 @@ with tabs[0]:
             # expected, not a bug. CVaR is the informative number there.
             if np.isclose(risk.var_95, risk.max_loss, rtol=1e-9, atol=1e-6):
                 st.caption(
-                    f"The P&L floor (${risk.max_loss:,.2f}, the net debit) is hit on "
+                    f"The P&L floor ({_fmt_signed_usd(risk.max_loss)}, the net debit) is hit on "
                     f"more than 5% of the paths, so VaR 95% sits exactly on it. "
-                    f"Expected shortfall beyond it: ${risk.cvar_95:,.2f}."
+                    f"Expected shortfall beyond it: {_fmt_signed_usd(risk.cvar_95)}."
                 )
         else:
             tp = result.terminal_prices
@@ -848,8 +873,9 @@ with tabs[_next_tab_idx]:
         ref_price, ref_method = None, None
         if product_type == "cpn" and sim_model.lower() == "gbm":
             sigma = sim_params.get("sigma", 0.20)
+            q_val = float(sim_params.get("dividend_yield", 0.0))
             ref_price = compute_cpn_analytical_reference(
-                sp_config, spot_val, r_val, sigma
+                sp_config, spot_val, r_val, sigma, dividend_yield=q_val
             )
             ref_method = "Bond + Call Spread (BS)" if ref_price else None
 
@@ -891,7 +917,14 @@ with tabs[_next_tab_idx]:
         n_steps_val = int(sim_params.get("n_steps", 252))
 
         methods = get_available_pricing_methods(sim_model)
-        method_str = " \u00b7 ".join(m.replace("_", " ").title() for m in methods)
+        _method_display = {
+            "analytical": "Analytical",
+            "fft": "FFT",
+            "monte_carlo": "Monte Carlo",
+        }
+        method_str = " \u00b7 ".join(
+            _method_display.get(m, m.replace("_", " ").title()) for m in methods
+        )
         st.caption(
             f"Available methods for {get_model_display_name(sim_model)}: **{method_str}**"
         )
@@ -1029,7 +1062,7 @@ with tabs[explorer_tab_idx]:
                     ("Terminal Price", f"${tp:,.2f}"),
                     ("Return", f"{(tp / s0 - 1) * 100:+.2f}%"),
                     ("Initial Vol", f"{init_vol:.1f}%"),
-                    ("Path P&L", f"${path_pnl:+,.2f}"),
+                    ("Path P&L", _fmt_signed_usd(path_pnl)),
                     ("Status", status),
                 ]
             )
@@ -1082,7 +1115,7 @@ with tabs[explorer_tab_idx]:
                 status = "Profit" if explorer_pnl >= 0 else "Loss"
                 _explorer_metrics.extend(
                     [
-                        ("Path P&L", f"${explorer_pnl:+,.2f}"),
+                        ("Path P&L", _fmt_signed_usd(explorer_pnl)),
                         ("Status", status),
                     ]
                 )

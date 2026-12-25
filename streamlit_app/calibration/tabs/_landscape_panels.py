@@ -81,23 +81,24 @@ is **frozen** at the values listed at the bottom of the chart.
 | *Solver-coloured polyline* | The **trajectory** — every step the optimiser made, from $x_0$ to its final answer. Each solver keeps its own colour (LM-JAX teal, DE amber, NM purple, L-BFGS-B blue). |
 | 🩷 *Pink open diamonds* | **Multi-start endpoints** (LM-JAX only) — final point of each restart. They tell you whether all restarts agreed. |
 | ⚪ *Dotted curve* | The **Feller boundary** $2\\kappa\\sigma^2 = \\alpha^2$ (Heston/Bates only). Crossing it makes variance negative. |
-| ⚪ *Dashed curve* | The **stationarity boundary** (GARCH families) — persistence = 1 (e.g. $\\alpha + \\beta = 1$). Beyond it the variance process explodes; the soft barrier in the likelihood starts at persistence ≈ 0.995, so the loss wall is visible just inside the line. |
+| ⚪ *Dashed curve* | The **stationarity boundary** (GARCH families) — persistence = 1 (e.g. $\\alpha + \\beta = 1$). Beyond it the variance process explodes; the smooth quadratic barrier activates past persistence = 1.0, and the infeasible zone is masked for display. |
 
 **Why doesn't the colour cover the whole rectangle?**
 
-The blank / white regions are **not bugs** — they are **infeasible
-regions** of parameter space:
+The blank / white regions are **not bugs** — they mark **masked or numerically
+infeasible regions** of parameter space:
 
-1. **Feller violation (Heston/Bates).** If $2\\kappa\\sigma^2 < \\alpha^2$, the
-   variance process can hit zero in finite time and the model is rejected.
-   The pricer returns `NaN`, the contour stays blank.
-2. **Pricing failures.** Some configurations make the characteristic
-   function or the FFT inversion diverge (e.g. $\\alpha \\to 0$, extreme
-   correlations $|\\rho| \\to 1$). The cell is left as `NaN` and stays
-   blank.
-3. **Numerical exceptions** (overflow, division by zero in the closed-form
-   formulas) are caught and reported as `NaN` so a single bad cell does
-   not crash the whole grid.
+1. **Feller boundary (Heston/Bates).** The Heston/Bates characteristic function
+   remains finite even when $2\\kappa\\sigma^2 < \\alpha^2$ (the dotted curve
+   marks the boundary). In `SOFT` mode the calibrator adds a quadratic penalty
+   beyond the boundary and in `HARD` mode it caps $\\alpha \\le \\sqrt{2\\kappa\\sigma^2}$,
+   while the raw grid plots the unpenalised pricing loss (RMSE scale vs the
+   solver's $\\tfrac{1}{2}\\text{RSS} + \\text{penalty}$). Cells become blank only
+   if the Feller-infeasible crop is applied or if pricing diverges.
+2. **Non-stationary GARCH regions.** Cells with persistence $\\ge 1$ are masked
+   to `NaN` so the barrier wall does not flatten the stationary valley.
+3. **Pricing failures & numerical exceptions** (overflow, extreme $|\\rho| \\to 1$)
+   are caught and reported as `NaN` so a single bad cell does not crash the grid.
 
 This is also why **the contour map is sometimes very narrow**: the user
 toggle "Full spec range" is OFF by default and we zoom **±3 ×|estimate|**
@@ -332,8 +333,7 @@ def render_slice_diagnostics(
             )
             st.markdown(
                 f"Slice anchored at the **{anchor_name}** estimated point.{stopped} "
-                "Toggle **Center on solver optimum** is implicit here — the "
-                f"hidden parameters and zoom window are derived from {anchor_name}'s fit."
+                f"The hidden parameters and zoom window are derived from {anchor_name}'s fit."
             )
         elif data_source == "synthetic" and inspected == generator:
             st.markdown(

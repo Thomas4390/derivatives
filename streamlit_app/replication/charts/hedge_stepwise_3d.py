@@ -50,6 +50,7 @@ def stepwise_surface_figure(
     *,
     sign: float = -1.0,
     show_challenge_target: bool = False,
+    notional: float = 100.0,
 ) -> go.Figure:
     """Animated 3D relief pair (before vs. residual at step k) + residual path.
 
@@ -66,15 +67,16 @@ def stepwise_surface_figure(
     n_pos = len(steps) - 1
     k_last = len(steps) - 1
 
+    scale = _PER_POINT * (100.0 / float(notional))
     before = (
-        _PER_POINT
+        scale
         * sign
         * np.asarray(steps[0].residual_buckets, dtype=np.float64).reshape(
             mats.size, levels.size
         )
     )
     resids = [
-        _PER_POINT
+        scale
         * sign
         * np.asarray(s.residual_buckets, dtype=np.float64).reshape(before.shape)
         for s in steps

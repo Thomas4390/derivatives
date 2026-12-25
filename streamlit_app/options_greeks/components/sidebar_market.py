@@ -23,6 +23,7 @@ def render_market_params() -> tuple[float, float, float]:
     with col1:
         spot_price = st.number_input(
             "Spot Price ($)",
+            min_value=0.01,
             step=1.0,
             format="%.2f",
             help="Current underlying price",

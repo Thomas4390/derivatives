@@ -14,6 +14,7 @@ Created: 2025
 """
 
 import numpy as np
+from config.constants import CONTRACT_MULTIPLIER
 
 from backend.instruments.options import VanillaOption
 from backend.portfolio.positions import PortfolioPosition, StockPosition
@@ -23,9 +24,6 @@ from backend.portfolio.risk_analysis import (
 )
 from backend.portfolio.risk_analysis import (
     analyze_portfolio_risk as _analyze_portfolio_risk_backend,
-)
-from backend.portfolio.risk_analysis import (
-    check_unlimited_risk as _check_unlimited_risk_backend,
 )
 
 # Re-export for backwards compatibility
@@ -130,7 +128,9 @@ def check_unlimited_risk_from_dict(portfolio_data: dict) -> tuple[bool, bool]:
     """
     Check if portfolio has unlimited profit or loss potential.
 
-    Works with portfolio data in dict format (for Streamlit frontend).
+    Computes the net asymptotic upside slope (as S -> +inf) combining stock
+    shares and vanilla call contracts (* CONTRACT_MULTIPLIER). Vanilla puts
+    have zero slope as S -> +inf and bounded payoff as S -> 0+.
 
     Args:
         portfolio_data: Dictionary containing:
@@ -140,12 +140,20 @@ def check_unlimited_risk_from_dict(portfolio_data: dict) -> tuple[bool, bool]:
     Returns:
         Tuple of (has_unlimited_profit, has_unlimited_loss)
     """
-    # Convert to backend types
     positions = convert_dict_positions(portfolio_data.get("options", []))
     stock = convert_dict_stock(portfolio_data.get("stock"))
 
-    # Call backend function
-    return _check_unlimited_risk_backend(positions, stock)
+    if not positions and stock is None:
+        return False, False
+
+    net_upside_slope = 0
+    if stock is not None:
+        net_upside_slope += stock.quantity
+    for pos in positions:
+        if pos.is_call:
+            net_upside_slope += pos.quantity * CONTRACT_MULTIPLIER
+
+    return net_upside_slope > 0, net_upside_slope < 0
 
 
 def analyze_portfolio_risk_from_dict(
@@ -166,10 +174,25 @@ def analyze_portfolio_risk_from_dict(
     positions = convert_dict_positions(portfolio_data.get("options", []))
     stock = convert_dict_stock(portfolio_data.get("stock"))
 
-    # Call backend function
-    return _analyze_portfolio_risk_backend(
+    profile = _analyze_portfolio_risk_backend(
         positions, stock, breakeven_result, expiry_pnl
     )
+    unlimited_profit, unlimited_loss = check_unlimited_risk_from_dict(portfolio_data)
+    if (
+        profile.has_unlimited_profit != unlimited_profit
+        or profile.has_unlimited_loss != unlimited_loss
+    ):
+        return RiskProfile(
+            max_profit=float("inf") if unlimited_profit else profile.max_profit,
+            max_profit_spot=profile.max_profit_spot,
+            max_loss=float("-inf") if unlimited_loss else profile.max_loss,
+            max_loss_spot=profile.max_loss_spot,
+            has_unlimited_profit=unlimited_profit,
+            has_unlimited_loss=unlimited_loss,
+            breakeven_points=profile.breakeven_points,
+            risk_reward_ratio=profile.risk_reward_ratio,
+        )
+    return profile
 
 
 # =============================================================================

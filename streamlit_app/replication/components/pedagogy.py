@@ -128,16 +128,36 @@ def render_pedagogy_card(
 def render_structure_overview(ts: TermSheet) -> None:
     """Three-pillar introduction to structuring the active note."""
     if ts.kind == "capital_protected":
-        arch = (
-            "Un zéro-coupon garantit le plancher de capital à l’échéance, et le "
-            "budget restant achète une option haussière plafonnée qui délivre la "
-            "participation."
-        )
+        if ts.cap is not None:
+            arch = (
+                "Un zéro-coupon garantit le plancher de capital à l’échéance, et le "
+                "budget restant achète une option haussière plafonnée qui délivre la "
+                "participation."
+            )
+        else:
+            arch = (
+                "Un zéro-coupon garantit le plancher de capital à l’échéance, et le "
+                "budget restant achète un call haussier sans plafond qui délivre la "
+                "participation."
+            )
     elif ts.kind == "reverse_convertible":
+        if ts.barrier_monitoring == "maturity":
+            arch = (
+                "Un zéro-coupon assure le nominal en l’absence de crise, tandis que "
+                "l’investisseur vend un put à barrière européenne sur la barrière KI "
+                "pour financer un coupon fixe élevé."
+            )
+        else:
+            arch = (
+                "Un zéro-coupon assure le nominal en l’absence de crise, tandis que "
+                "l’investisseur vend un put down-and-in sur la barrière KI pour "
+                "financer un coupon fixe élevé."
+            )
+    elif ts.barrier_monitoring == "maturity":
         arch = (
-            "Un zéro-coupon assure le nominal en l’absence de crise, tandis que "
-            "l’investisseur vend un put down-and-in sur la barrière KI pour "
-            "financer un coupon fixe élevé."
+            "La note combine une obligation, des coupons conditionnels avec "
+            "rappel anticipé (autocall) et un put à barrière européenne vendu "
+            "par l’investisseur sous la barrière KI à l’échéance."
         )
     else:
         arch = (
@@ -175,11 +195,18 @@ def render_structure_overview(ts: TermSheet) -> None:
 def render_structure_3d_guide(ts: TermSheet) -> None:
     """Pedagogical card below Chart 2 of Structurer (3D value / design surface)."""
     if ts.kind == "capital_protected":
-        cliff = (
-            "Loin de l’échéance, la valeur repose sur le plancher actualisé du "
-            "zéro-coupon. Quand le temps restant τ tend vers zéro, la surface "
-            "épouse le coude de départ puis le plafond de participation."
-        )
+        if ts.cap is not None:
+            cliff = (
+                "Loin de l’échéance, la valeur repose sur le plancher actualisé du "
+                "zéro-coupon. Quand le temps restant τ tend vers zéro, la surface "
+                "épouse le coude de départ puis le plafond de participation."
+            )
+        else:
+            cliff = (
+                "Loin de l’échéance, la valeur repose sur le plancher actualisé du "
+                "zéro-coupon. Quand le temps restant τ tend vers zéro, la surface "
+                "épouse le coude de départ en S₀ puis suit la pente de participation."
+            )
     else:
         cliff = (
             "Plus le temps restant τ se réduit, plus la transition autour de la "
@@ -286,10 +313,25 @@ def render_structure_value_guide(ts: TermSheet) -> None:
             "au plafond réduit ce coût et permet d’augmenter la participation."
         )
     elif ts.kind == "reverse_convertible":
+        if ts.barrier_monitoring == "maturity":
+            brick_txt = (
+                "L’obligation assure le pair sans crise, tandis que le put à "
+                "barrière européenne vendu (en rouge) retire de la valeur à la "
+                "note et finance directement les coupons fixes (en bleu)."
+            )
+        else:
+            brick_txt = (
+                "L’obligation assure le pair sans crise, tandis que le put down-and-in "
+                "vendu (en rouge) retire de la valeur à la note et finance directement "
+                "les coupons fixes (en bleu)."
+            )
+    elif ts.barrier_monitoring == "maturity":
         brick_txt = (
-            "L’obligation assure le pair sans crise, tandis que le put down-and-in "
-            "vendu (en rouge) retire de la valeur à la note et finance directement "
-            "les coupons fixes (en bleu)."
+            "Séparer le put à barrière européenne vendu (rouge) de l’avance liée "
+            "au rappel anticipé (bleu) clarifie les signes"
+            f"{NNBSP}: le rappel est positif car le capital est rendu plus tôt, "
+            "tandis que les coupons futurs perdus sont déjà retranchés dans la "
+            "brique Coupons."
         )
     else:
         brick_txt = (
@@ -324,7 +366,7 @@ def render_structure_value_guide(ts: TermSheet) -> None:
     if ts.kind == "capital_protected":
         takeaway = (
             "Point clé pour le structureur"
-            f"{NNBSP}: ajustez la participation ou le plafond dans le panneau "
+            f"{NNBSP}: ajustez la participation dans le panneau "
             "gauche pour caler la marge émetteur visée pour le spread de "
             "financement retenu."
         )
@@ -426,10 +468,12 @@ def render_price_surface_guide(ts: TermSheet) -> None:
                 ),
             )
             flat_txt = (
-                "Très sous S₀, la note converge vers le plancher du "
-                "zéro-coupon, identique sous tous les modèles. Très au-dessus "
-                "de S₀, le call devient linéaire en S et tous les modèles "
-                "convergent par propriété de martingale."
+                "Très sous S₀ ou près de l’échéance, la note rejoint le "
+                "plancher du zéro-coupon, identique sous tous les modèles. "
+                "Au-dessus de S₀, l’écart de modèle reste sensible tant que "
+                "le temps restant τ est long (notamment avec un décrément AR "
+                "qui ramène le forward vers S₀) et ne s’efface vraiment que "
+                "très loin dans la monnaie ou près de l’échéance."
             )
         col2 = ("Pourquoi la surface s’aplatit aux extrêmes", flat_txt)
     else:
@@ -469,10 +513,13 @@ def render_price_surface_guide(ts: TermSheet) -> None:
             )
         else:
             flat_txt = (
-                "Sous la barrière KI en suivi continu, le billet devient "
-                "linéaire et tous les modèles s’accordent sur sa valeur "
-                "actualisée. Très au-dessus du rappel anticipé, la sortie au "
-                "pair devient presque certaine et l’écart retombe aussi à zéro."
+                "Même sous la barrière KI en suivi continu, la note ne "
+                "devient pas linéaire"
+                f"{NNBSP}: le put ATM activé à 100{NNBSP}% et les chances de "
+                "rebond vers les coupons ou le rappel maintiennent un écart "
+                "entre modèles. Le relief ne s’efface vraiment que très bas "
+                "(rebond improbable) ou très au-dessus du rappel anticipé "
+                "(sortie au pair quasi certaine)."
             )
         col2 = ("Pourquoi la surface s’aplatit à zéro", flat_txt)
 
@@ -678,15 +725,18 @@ def render_measure_buckets_guide(model: str, ts: TermSheet) -> None:
             "aux paramètres internes sur chaque cotation K × T. Le rang maximal "
             "reste borné par le nombre de paramètres du modèle."
         )
+    if ts.kind == "capital_protected":
+        action_shock = (
+            "déplacer le plafond"
+            if ts.cap is not None
+            else f"ajouter un plafond à 140{NNBSP}%"
+        )
+    else:
+        action_shock = "déplacer la barrière KI de 10 points"
     shock_txt = (
         "Dans les paramètres d’affichage, la vue Choc sur le term sheet montre "
-        "comment déplacer "
-        + (
-            "le plafond ou la participation"
-            if ts.kind == "capital_protected"
-            else "la barrière KI de 10 points"
-        )
-        + " déplace la concentration du vega le long des strikes."
+        f"comment {action_shock} déplace la concentration du vega le long des "
+        "strikes."
     )
     cols = (
         ("Ce que voit le modèle", struct_txt),

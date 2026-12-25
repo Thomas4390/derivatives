@@ -437,6 +437,7 @@ class SpotGreeksProfile:
     vega: np.ndarray
     model: str
     n_paths: int
+    notional: float = 100.0
 
 
 def spot_greeks_profile(
@@ -468,8 +469,8 @@ def spot_greeks_profile(
     spec = note_spec_from_product(ts.build_note(), n_steps, market.rate)
     model = calibrated_model(model_name, market, T=T)
     km = kernel_model(model)
-    km_up = kernel_model(vol_shifted(model, float(vol_bump)))
-    km_dn = kernel_model(vol_shifted(model, -float(vol_bump)))
+    km_up = kernel_model(vol_shifted(model, float(vol_bump), ref_maturity=T))
+    km_dn = kernel_model(vol_shifted(model, -float(vol_bump), ref_maturity=T))
     r = float(market.rate)
     q = float(market.dividend_yield)
     s_fix = float(market.spot)
@@ -566,4 +567,5 @@ def spot_greeks_profile(
         vega=vega,
         model=model_name,
         n_paths=n_even,
+        notional=float(ts.notional),
     )

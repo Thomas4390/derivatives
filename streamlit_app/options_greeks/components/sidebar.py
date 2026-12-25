@@ -32,7 +32,7 @@ def render_sidebar(positions: list, stock_position) -> tuple[float, float, float
         <div style="text-align: center; padding: 0.75rem 0 1.25rem 0; border-bottom: 1px solid #e2e8f0; margin-bottom: 1.25rem;">
             <div style="font-size: 1.75rem; margin-bottom: 0.25rem;">📊</div>
             <div style="font-size: 1rem; font-weight: 600; color: #1a365d;">Options Greeks Explorer</div>
-            <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.15rem;">Black-Scholes Model</div>
+            <div style="font-size: 0.7rem; color: #475569; margin-top: 0.15rem;">Black-Scholes Model</div>
         </div>
         """,
             unsafe_allow_html=True,

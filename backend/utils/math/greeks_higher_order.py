@@ -177,7 +177,7 @@ def bs_third_order_greeks(
     # Ultima - d³V/dσ³ (per 1% vol change cubed)
     vega = spot * forward_discount * n_prime_d1 * sqrt_t
     ultima = (
-        -vega / (sigma**3) * (d1 * d2 * (1 - d1 * d2) + d1 * d1 + d2 * d2) / 1000000.0
+        -vega / (sigma**2) * (d1 * d2 * (1 - d1 * d2) + d1 * d1 + d2 * d2) / 1000000.0
     )
 
     return speed, zomma, color, ultima

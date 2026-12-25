@@ -92,11 +92,7 @@ def _reference_levels(
         cb_pct = 100.0 * float(ts.coupon_barrier)
         ac_pct = 100.0 * float(ts.autocall_trigger)
         same_ki_cb = abs(cb_pct - ki_pct) < 4.0
-        show_cb = (
-            not same_ki_cb
-            and abs(cb_pct - ac_pct) >= 4.0
-            and lo <= cb_pct <= hi
-        )
+        show_cb = not same_ki_cb and abs(cb_pct - ac_pct) >= 4.0 and lo <= cb_pct <= hi
         ki_anchor = "right" if show_cb and abs(cb_pct - ki_pct) <= 18.0 else "left"
         if lo <= ki_pct <= hi:
             ki_lbl = (
@@ -131,9 +127,7 @@ def _titles(surf: ModelRiskSurface) -> tuple[str, str]:
     return title, subtitle
 
 
-def model_risk_surface_figure(
-    surf: ModelRiskSurface, ts: TermSheet
-) -> go.Figure:
+def model_risk_surface_figure(surf: ModelRiskSurface, ts: TermSheet) -> go.Figure:
     """Build the 3D surface + 2D contour figure for ``ΔV(S, τ)`` or dispersion."""
     x = np.asarray(surf.spots_pct, dtype=np.float64)
     y = np.asarray(surf.taus, dtype=np.float64)
@@ -397,9 +391,10 @@ def model_risk_surface_reading(surf: ModelRiskSurface, ts: TermSheet) -> str:
             )
         else:
             tail = (
-                "Sans barrière ni plafond, l’écart reste concentré près du "
-                "fixing S₀ où la convexité du call culmine, puis s’efface "
-                "quand la note devient linéaire."
+                "Sans barrière ni plafond, le skew négatif valorise davantage "
+                "le call à S₀ dès que le spot dépasse le fixing (strike dans "
+                "la monnaie), et la divergence ne s’éteint que très bas sous "
+                "S₀ ou près de l’échéance."
             )
     elif ts.kind == "reverse_convertible":
         if ts.barrier_monitoring == "maturity":
@@ -428,8 +423,10 @@ def model_risk_surface_reading(surf: ModelRiskSurface, ts: TermSheet) -> str:
         else:
             tail = (
                 "Les crêtes longent les barrières KI et coupon (où un rebond "
-                "ou un régime calme change l’issue), puis la surface s’aplatit "
-                "sous la KI et au-dessus du rappel anticipé."
+                "ou un régime calme change l’issue). Sous la KI, la note "
+                "conserve un put ATM vendu, les coupons et le rappel, et le "
+                "relief ne s’aplatit vraiment qu’au-dessus du rappel anticipé "
+                "ou près de l’échéance."
             )
     return f"{lead} {tail}"
 

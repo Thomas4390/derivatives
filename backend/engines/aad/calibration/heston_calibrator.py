@@ -309,6 +309,7 @@ class DifferentiableHestonCalibrator:
             tol=self.tol,
             damping_parameter=self.damping,
             implicit_diff=True,
+            implicit_diff_solve=jaxopt.linear_solve.solve_lu,
         )
 
         result = solver.run(init_raw, market_data)

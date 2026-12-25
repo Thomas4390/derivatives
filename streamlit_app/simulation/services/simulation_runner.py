@@ -63,6 +63,13 @@ _HAUG_BARRIERS = (
     "partial_barrier",
     "binary_barrier",
 )
+_HAUG_TERMINAL_EXOTICS = (
+    "powered",
+    "capped_power",
+    "log_contract",
+    "log_option",
+    "supershare",
+)
 
 
 def _monitor_columns(n: int, m: int) -> np.ndarray | None:
@@ -119,7 +126,7 @@ def _path_payoffs(paths: np.ndarray, meta: dict, hi: int) -> np.ndarray:
         t1 = float(params.get("t1", 0.5 * float(meta.get("maturity", 1.0))))
         maturity = float(meta.get("maturity", 1.0))
         frac = min(max(t1 / maturity, 0.0), 1.0) if maturity > 0 else 1.0
-        cut = int(round(frac * (n - 1)))
+        cut = round(frac * (n - 1))
         lo, w_hi = (cut, hi) if btype.endswith("B2") else (0, cut)
         return knock(*_up_down(bar, "up" in btype), False, lo=lo, w_hi=w_hi)
 
@@ -152,9 +159,10 @@ def _path_payoffs(paths: np.ndarray, meta: dict, hi: int) -> np.ndarray:
         choice_pct = float(meta.get("choice_time_pct", 0.5))
         step_tc = max(1, min(int(choice_pct * hi), hi - 1))
         r = float(meta.get("r", 0.0))
+        q = float(meta.get("q", meta.get("dividend_yield", 0.0)))
         maturity = float(meta.get("maturity", 1.0))
         t_c = choice_pct * maturity
-        threshold = strike * np.exp(-(r) * (maturity - t_c))
+        threshold = strike * np.exp(-(r - q) * (maturity - t_c))
         p = (float(step_tc), float(threshold))
         return pp.terminal_payoffs(paths, pp.CHOOSER, True, strike, p, hi=hi)
 
@@ -178,13 +186,18 @@ def _registry_price_alive(
     meta: dict,
     q: float = 0.0,
 ) -> float:
-    """Registry closed-form value of a Haug barrier at the remaining maturity ``tau``.
+    """Registry closed-form value of a Haug exotic at the remaining maturity ``tau``.
 
     Re-prices fresh (same approximation as the basic barrier's mid-life value);
-    always returns a finite, non-negative float.
+    always returns a finite float (non-negative except ``log_contract``).
     """
     from streamlit_app.simulation.utils.exotic_loader import get_exotic_price_fn
 
+    extra1 = (
+        float(meta.get("power_n", 0.0) or 0.0)
+        if inst in ("powered", "capped_power")
+        else 0.0
+    )
     try:
         px = get_exotic_price_fn()(
             exotic_type=inst,
@@ -194,12 +207,22 @@ def _registry_price_alive(
             rate=rate,
             sigma=sigma,
             is_call=is_call,
+            extra1=extra1,
             dividend_yield=q,
             cap=float(meta.get("cap", 0.0)),
             params=meta.get("params"),
         )
-        return max(float(px), 0.0) if np.isfinite(px) else 0.0
+        if not np.isfinite(px):
+            return 0.0
+        return float(px) if inst == "log_contract" else max(float(px), 0.0)
     except Exception:
+        logger.warning(
+            "Registry pricing failed for %s at spot=%.4f tau=%.4f",
+            inst,
+            spot,
+            tau,
+            exc_info=True,
+        )
         return 0.0
 
 
@@ -234,6 +257,10 @@ def _registry_price_fn(
     params = meta.get("params")
     kwargs: dict = dict(params) if params else {}
     kwargs = adapter._resolve_pct_markers(kwargs, tau)
+    if inst in ("powered", "capped_power"):
+        power_n = float(meta.get("power_n", 0.0) or 0.0)
+        if power_n > 0:
+            kwargs.setdefault("power_n", power_n)
     cap = float(meta.get("cap", 0.0))
     if cap and cap > 0:
         kwargs.setdefault("cap", cap)
@@ -242,7 +269,7 @@ def _registry_price_fn(
     spec = lookup(instrument)
     if spec is None or not ExoticAnalyticEngine().can_price(instrument, model):
         return None
-    # The four Haug barrier adapters read only the dividend yield from the market.
+    # The Haug adapters read only the dividend yield from the market.
     market = MarketEnvironment(spot=max(strike, 1.0), rate=rate, dividend_yield=q)
     price = spec.adapter(instrument, model, market)
     vol, maturity, r = model.sigma, instrument.maturity, market.rate
@@ -251,6 +278,12 @@ def _registry_price_fn(
         try:
             return float(price(s, vol, maturity, r))
         except Exception:
+            logger.debug(
+                "Registry scalar price failed for %s at spot=%.4f",
+                inst,
+                s,
+                exc_info=True,
+            )
             return float("nan")
 
     def prices(spots: np.ndarray) -> np.ndarray:
@@ -258,7 +291,12 @@ def _registry_price_fn(
             batch = pp.haug_barrier_prices(
                 instrument, spots, sigma=vol, rate=r, q=market.dividend_yield
             )
-        except Exception:  # keep the per-path contract: a failing spot prices 0
+        except Exception:  # keep the per-path contract: fall back to scalar loop
+            logger.debug(
+                "Batched Haug barrier pricing failed for %s; falling back to scalar",
+                inst,
+                exc_info=True,
+            )
             batch = None
         if batch is not None:
             return batch
@@ -279,7 +317,7 @@ def _registry_values(
     meta: dict,
     q: float,
 ) -> np.ndarray:
-    """Registry value on ``alive`` paths, 0 elsewhere (finite, non-negative)."""
+    """Registry value on ``alive`` paths, 0 elsewhere (finite; signed for log_contract)."""
     out = np.zeros(spots.shape[0])
     idx = np.flatnonzero(alive)
     if idx.size == 0:
@@ -287,6 +325,13 @@ def _registry_values(
     try:
         price = _registry_price_fn(inst, strike, tau, rate, sigma, is_call, meta, q)
     except Exception:
+        logger.warning(
+            "Failed to build registry pricer for %s (strike=%.4f tau=%.4f)",
+            inst,
+            strike,
+            tau,
+            exc_info=True,
+        )
         return out  # the instrument cannot be built: every path prices 0
     if price is None:
         for i in idx:
@@ -299,7 +344,10 @@ def _registry_values(
     if idx.size == 0:
         return out
     px = price(np.asarray(spots[idx], dtype=np.float64))
-    out[idx] = np.where(np.isfinite(px), np.maximum(px, 0.0), 0.0)
+    if inst == "log_contract":
+        out[idx] = np.where(np.isfinite(px), px, 0.0)
+    else:
+        out[idx] = np.where(np.isfinite(px), np.maximum(px, 0.0), 0.0)
     return out
 
 
@@ -332,8 +380,15 @@ def _haug_mtm(
     elif inst == "discrete_barrier" and not bool(p.get("is_knock_in", False)):
         bar = float(p.get("barrier", 1.1 * strike))
         down, up = _up_down(bar, bool(p.get("is_up", True)))
-        mon = _monitor_columns(step + 1, int(p.get("monitoring_points", 252)))
-        alive = ~pp.breached(paths, lo=0, hi=step, down=down, up=up, monitor=mon)
+        # Monitoring schedule is defined over the FULL path length (paths.shape[1]),
+        # not the truncated prefix ``step + 1``; only dates <= step have elapsed.
+        full_mon = _monitor_columns(paths.shape[1], int(p.get("monitoring_points", 252)))
+        if full_mon is None:
+            alive = ~pp.breached(paths, lo=0, hi=step, down=down, up=up, monitor=None)
+        else:
+            mon = full_mon[full_mon <= step]
+            if mon.size > 0:
+                alive = ~pp.breached(paths, lo=0, hi=step, down=down, up=up, monitor=mon)
     spots = paths[:, step]
     return _registry_values(
         inst, spots, alive, strike, tau, rate, sigma, is_call, meta, q
@@ -429,7 +484,8 @@ def _exotic_mtm_values(
         # Choice made: the path at the choice step picks the leg.
         choice_step = max(1, min(int(choice_pct * n_steps), n_steps - 1))
         r_local = float(meta.get("r", rate))
-        threshold = strike * np.exp(-r_local * (time_to_expiry - t_c_total))
+        q_local = float(meta.get("q", q))
+        threshold = strike * np.exp(-(r_local - q_local) * (time_to_expiry - t_c_total))
         made = elapsed >= t_c_total
         params = (
             float(made),
@@ -455,6 +511,14 @@ def _exotic_mtm_values(
     if inst in _HAUG_BARRIERS:
         return _haug_mtm(
             inst, paths, step_idx, meta, strike, tau, rate, sigma, is_call, q
+        )
+    if inst in _HAUG_TERMINAL_EXOTICS:
+        spots = np.asarray(paths[:, step_idx], dtype=np.float64)
+        if tau < _EXPIRY_EPS:
+            return np.asarray(_get_exotic_payoff_vec_fn()(spots, meta), dtype=np.float64)
+        alive = np.ones(paths.shape[0], dtype=bool)
+        return _registry_values(
+            inst, spots, alive, strike, tau, rate, sigma, is_call, meta, q
         )
     return np.zeros(paths.shape[0])  # unknown exotic: no value
 

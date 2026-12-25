@@ -6,6 +6,8 @@ both animated with Play/Pause and scenario slider.
 All data is pre-computed, then rendered via Plotly frames.
 """
 
+import logging
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -15,12 +17,13 @@ from services.pricing_service import (
     price_exotic_from_terminals,
     price_from_terminals,
     price_with_analytical,
-    price_with_fft,
 )
 from services.simulation_service import _extract_model_params
 from utils.chart_helpers import spread_annotations
 
 from backend.simulation.factory import create_simulator
+
+logger = logging.getLogger(__name__)
 
 # Lazy-loaded exotic pricing for reference prices
 _calculate_exotic_price = None
@@ -80,9 +83,7 @@ def _build_n_paths_grid(max_n: int) -> list:
     # Ensure at least 4 points
     if len(grid) < 4:
         grid = sorted(
-            set(
-                [max(50, max_n // 8), max(100, max_n // 4), max(200, max_n // 2), max_n]
-            )
+            {max(50, max_n // 8), max(100, max_n // 4), max(200, max_n // 2), max_n}
         )
     return grid
 
@@ -136,6 +137,7 @@ def compute_cpn_analytical_reference(
     spot: float,
     r: float,
     sigma: float,
+    dividend_yield: float = 0.0,
 ) -> float | None:
     """Analytical fair value for CPN under GBM: Bond floor + Call Spread (BS)."""
     from backend.utils.math import bs_price
@@ -150,9 +152,19 @@ def compute_cpn_analytical_reference(
     try:
         bond_floor = protection * notional * np.exp(-r * T)
 
-        c_atm = bs_price(spot, spot, T, r, sigma, is_call=True)
+        c_atm = bs_price(
+            spot, spot, T, r, sigma, is_call=True, dividend_yield=dividend_yield
+        )
         if cap is not None and cap > 0:
-            c_cap = bs_price(spot, cap * spot, T, r, sigma, is_call=True)
+            c_cap = bs_price(
+                spot,
+                cap * spot,
+                T,
+                r,
+                sigma,
+                is_call=True,
+                dividend_yield=dividend_yield,
+            )
         else:
             c_cap = 0.0
 
@@ -236,6 +248,14 @@ def compute_reference_prices(
     r: float,
 ) -> None:
     """Compute and attach reference price to each leg (in-place)."""
+    from services.consistent_pricing import (
+        METHOD_MERTON_SERIES,
+        _fft_validated_price,
+        _merton_exact_price,
+    )
+
+    q = float(params.get("dividend_yield", 0.0))
+
     for leg in legs:
         leg["ref_price"] = None
         leg["ref_method"] = None
@@ -251,7 +271,7 @@ def compute_reference_prices(
                     extra1 = 0.0
                     if inst == "chooser":
                         extra1 = meta.get("choice_time_pct", 0.5) * T
-                    elif inst == "power":
+                    elif inst in ("power", "powered", "capped_power"):
                         extra1 = meta.get("power_n", 2.0)
                     elif inst == "gap":
                         extra1 = meta.get("gap_trigger", leg["strike"])
@@ -269,14 +289,15 @@ def compute_reference_prices(
                         rebate=meta.get("rebate", 0.0),
                         payout=meta.get("payout", 1.0),
                         extra1=extra1,
+                        dividend_yield=q,
+                        cap=float(meta.get("cap", 0.0)),
+                        params=meta.get("params"),
                     )
-                    if ref is not None and ref > 0:
-                        leg["ref_price"] = ref
+                    if ref is not None and np.isfinite(ref):
+                        leg["ref_price"] = float(ref)
                         leg["ref_method"] = "Exotic Analytic"
                 except Exception as e:
-                    import logging
-
-                    logging.warning(f"Exotic analytic pricing failed for {inst}: {e}")
+                    logger.warning(f"Exotic analytic pricing failed for {inst}: {e}")
             continue
 
         ana = price_with_analytical(
@@ -287,12 +308,26 @@ def compute_reference_prices(
             leg["ref_method"] = "Black-Scholes"
             continue
 
-        fft = price_with_fft(
-            model_key, params, leg["strike"], T, spot, r, leg["is_call"]
+        fft = _fft_validated_price(
+            model_key, params, spot, r, q, leg["strike"], T, leg["is_call"]
         )
         if fft is not None:
             leg["ref_price"] = fft
             leg["ref_method"] = "FFT (Carr-Madan)"
+        elif model_key.lower() == "merton":
+            leg["ref_price"] = _merton_exact_price(
+                spot=spot,
+                strike=leg["strike"],
+                maturity=T,
+                rate=r,
+                q=q,
+                sigma=float(params.get("sigma", 0.20)),
+                lam=float(params.get("lam", 0.5)),
+                alpha_j=float(params.get("alpha_j", -0.1)),
+                sigma_j=float(params.get("sigma_j", 0.2)),
+                is_call=leg["is_call"],
+            )
+            leg["ref_method"] = METHOD_MERTON_SERIES
 
 
 def _leg_label(leg: dict) -> str:
@@ -335,6 +370,42 @@ def render_legs_summary(legs: list) -> None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+def _price_path_dependent_exotic_mc(
+    paths: np.ndarray,
+    leg: dict,
+    time_to_maturity: float,
+    risk_free_rate: float,
+    dividend_yield: float = 0.0,
+    confidence_level: float = 0.95,
+) -> dict[str, float]:
+    """Price a path-dependent exotic leg on full simulated paths."""
+    from scipy import stats
+    from services.simulation_runner import _path_payoffs
+
+    base_meta = dict(leg.get("exotic_params") or leg)
+    base_meta.setdefault("instrument_class", leg.get("instrument_class", "vanilla"))
+    base_meta.setdefault("option_type", "call" if leg.get("is_call", True) else "put")
+    base_meta.setdefault("strike", leg.get("strike", 0.0))
+    base_meta["r"] = risk_free_rate
+    base_meta["q"] = dividend_yield
+    base_meta["maturity"] = time_to_maturity
+
+    payoffs = _path_payoffs(paths, base_meta, paths.shape[1] - 1)
+    discounted = payoffs * np.exp(-risk_free_rate * time_to_maturity)
+
+    n_paths = len(discounted)
+    price = float(np.mean(discounted))
+    std = float(np.std(discounted, ddof=1)) if n_paths > 1 else 0.0
+    std_error = std / np.sqrt(max(n_paths, 1))
+    z = float(stats.norm.ppf((1.0 + confidence_level) / 2.0))
+    return {
+        "price": price,
+        "std_error": std_error,
+        "confidence_interval": (price - z * std_error, price + z * std_error),
+        "n_paths": n_paths,
+    }
+
+
 def precompute_convergence(
     model_key: str,
     params: dict,
@@ -346,8 +417,17 @@ def precompute_convergence(
     max_n: int = 50_000,
     seed: int = 42,
 ) -> dict:
-    """Run all MC simulations at once and return the full convergence data."""
+    """Run all MC simulations at once and return the full convergence data.
+
+    Uses risk-neutral drift ``r - q`` (while discounting payoffs at ``r``) and
+    automatically runs full-path simulation whenever any leg is path-dependent
+    (barrier, asian, lookback, chooser, Haug barriers).
+    """
+    from services.simulation_runner import _PATH_DEPENDENT_CLASSES
+
     n_paths_grid = _build_n_paths_grid(max_n)
+    q = float(params.get("dividend_yield", 0.0))
+    rn_drift = r - q
 
     model_params = _extract_model_params(model_key, params)
 
@@ -363,6 +443,10 @@ def precompute_convergence(
         simulator = create_simulator(model_key, rng="rust", **model_params)
 
     has_ref = any(leg.get("ref_price") is not None for leg in legs)
+    needs_full_paths = any(
+        leg.get("instrument_class", "vanilla") in _PATH_DEPENDENT_CLASSES
+        for leg in legs
+    )
 
     acc = {
         i: {"prices": [], "errors": [], "se": [], "ci_lo": [], "ci_hi": []}
@@ -370,16 +454,33 @@ def precompute_convergence(
     }
 
     for n_paths in n_paths_grid:
-        terminal = simulator.simulate_terminal(
-            s0=spot,
-            mu=r,
-            t=T,
-            n_paths=n_paths,
-            n_steps=n_steps,
-            seed=seed,
-        )
+        if needs_full_paths:
+            sim_res = simulator.simulate_paths(
+                s0=spot,
+                mu=rn_drift,
+                t=T,
+                n_paths=n_paths,
+                n_steps=n_steps,
+                seed=seed,
+            )
+            paths = sim_res.price_paths
+            terminal = sim_res.terminal_prices
+        else:
+            paths = None
+            terminal = simulator.simulate_terminal(
+                s0=spot,
+                mu=rn_drift,
+                t=T,
+                n_paths=n_paths,
+                n_steps=n_steps,
+                seed=seed,
+            )
+
         for i, leg in enumerate(legs):
-            if leg.get("instrument_class", "vanilla") != "vanilla":
+            inst = leg.get("instrument_class", "vanilla")
+            if inst in _PATH_DEPENDENT_CLASSES and paths is not None:
+                mc = _price_path_dependent_exotic_mc(paths, leg, T, r, q)
+            elif inst != "vanilla":
                 mc = price_exotic_from_terminals(terminal, leg, T, r)
             else:
                 mc = price_from_terminals(terminal, leg["strike"], T, r, leg["is_call"])
@@ -388,7 +489,9 @@ def precompute_convergence(
             acc[i]["ci_lo"].append(mc["confidence_interval"][0])
             acc[i]["ci_hi"].append(mc["confidence_interval"][1])
             ref = leg.get("ref_price")
-            acc[i]["errors"].append(abs(mc["price"] - ref) if ref else mc["std_error"])
+            acc[i]["errors"].append(
+                abs(mc["price"] - ref) if ref is not None else mc["std_error"]
+            )
 
     return {
         "n_done": n_paths_grid,
@@ -408,11 +511,13 @@ def precompute_sp_convergence(
     max_n: int = 25_000,
     seed: int = 42,
 ) -> dict:
-    """Run MC convergence for a structured product (path-dependent)."""
+    """Run MC convergence for a structured product (path-dependent, Q-measure)."""
     from backend.engines.structured import StructuredProductMCEngine
     from services.structured_product_service import _build_product
 
     n_paths_grid = _build_n_paths_grid(max_n)
+    q = float(params.get("dividend_yield", 0.0))
+    rn_drift = r - q
 
     # Build simulator
     model_params = _extract_model_params(model_key, params)
@@ -438,7 +543,9 @@ def precompute_sp_convergence(
     ref_price, ref_method = None, None
     if product_type == "cpn" and model_key.lower() == "gbm":
         sigma = params.get("sigma", 0.20)
-        ref_price = compute_cpn_analytical_reference(sp_config, spot, r, sigma)
+        ref_price = compute_cpn_analytical_reference(
+            sp_config, spot, r, sigma, dividend_yield=q
+        )
         if ref_price is not None:
             ref_method = "Bond + Call Spread (BS)"
 
@@ -447,7 +554,7 @@ def precompute_sp_convergence(
     for n_paths in n_paths_grid:
         sim_result = simulator.simulate_paths(
             s0=spot,
-            mu=r,
+            mu=rn_drift,
             t=T,
             n_paths=n_paths,
             n_steps=n_steps,
@@ -565,13 +672,13 @@ def render_animated_convergence_chart(conv: dict) -> None:
         subplot_titles=["MC Price Convergence", "Pricing Error Convergence"],
     )
 
-    # ── Row 1: Price lines [0 .. n_legs-1] ────────────────────────────
+    # ── Row 1: Price lines [0 .. n_legs-1] (initialised on FULL curve) ──
     for i, leg in enumerate(legs):
         c = LEG_COLORS[i % len(LEG_COLORS)]
         fig.add_trace(
             go.Scatter(
-                x=[n_all[0]],
-                y=[acc[i]["prices"][0]],
+                x=n_all,
+                y=acc[i]["prices"],
                 mode="lines+markers",
                 line=dict(width=2.5, color=c),
                 marker=dict(size=6, color=c, symbol="circle"),
@@ -593,8 +700,8 @@ def render_animated_convergence_chart(conv: dict) -> None:
         # CI upper (invisible boundary)
         fig.add_trace(
             go.Scatter(
-                x=[n_all[0]],
-                y=[acc[i]["ci_hi"][0]],
+                x=n_all,
+                y=acc[i]["ci_hi"],
                 mode="lines",
                 line=dict(width=0),
                 showlegend=False,
@@ -607,8 +714,8 @@ def render_animated_convergence_chart(conv: dict) -> None:
         # CI lower (fill to the CI upper immediately above)
         fig.add_trace(
             go.Scatter(
-                x=[n_all[0]],
-                y=[acc[i]["ci_lo"][0]],
+                x=n_all,
+                y=acc[i]["ci_lo"],
                 mode="lines",
                 line=dict(width=0),
                 fill="tonexty",
@@ -626,8 +733,8 @@ def render_animated_convergence_chart(conv: dict) -> None:
         c = LEG_COLORS[i % len(LEG_COLORS)]
         fig.add_trace(
             go.Scatter(
-                x=[n_all[0]],
-                y=[acc[i]["errors"][0]],
+                x=n_all,
+                y=acc[i]["errors"],
                 mode="lines+markers",
                 line=dict(width=2.5, color=c),
                 marker=dict(size=6, color=c, symbol="circle"),
@@ -644,11 +751,17 @@ def render_animated_convergence_chart(conv: dict) -> None:
             col=1,
         )
 
-    # Row 2: Theory line [4*n_legs]
+    # Row 2: Theory line [4*n_legs] (full curve matching initial active frame)
+    if n_frames >= 2:
+        n_sm_init = np.linspace(n_all[0], n_all[-1], 120)
+        th_init = c_fit / np.sqrt(n_sm_init)
+    else:
+        n_sm_init = np.array([n_all[0]])
+        th_init = np.array([c_fit / np.sqrt(n_all[0])])
     fig.add_trace(
         go.Scatter(
-            x=[n_all[0]],
-            y=[c_fit / np.sqrt(n_all[0])],
+            x=n_sm_init.tolist(),
+            y=th_init.tolist(),
             mode="lines",
             line=dict(width=1.5, color=_THEORY_LINE, dash="dot"),
             name="O(1/\u221aN)",
@@ -785,10 +898,13 @@ def render_animated_convergence_chart(conv: dict) -> None:
         updatemenus=[
             dict(
                 type="buttons",
+                direction="left",
                 showactive=False,
-                y=1.08,
+                y=1.0,
                 x=0.0,
                 xanchor="left",
+                yanchor="bottom",
+                pad=dict(b=12),
                 buttons=[
                     dict(
                         label="\u25b6  Play",
@@ -797,7 +913,7 @@ def render_animated_convergence_chart(conv: dict) -> None:
                             None,
                             {
                                 "frame": {"duration": 500, "redraw": True},
-                                "fromcurrent": True,
+                                "fromcurrent": False,
                                 "transition": {
                                     "duration": 300,
                                     "easing": "cubic-in-out",
@@ -806,13 +922,13 @@ def render_animated_convergence_chart(conv: dict) -> None:
                         ],
                     ),
                     dict(
-                        label="\u23f8  Pause",
+                        label="\u275a\u275a  Pause",
                         method="animate",
                         args=[
                             [None],
                             {
                                 "frame": {"duration": 0, "redraw": False},
-                                "mode": "immediate",
+                                "mode": "next",
                                 "transition": {"duration": 0},
                             },
                         ],
@@ -825,11 +941,14 @@ def render_animated_convergence_chart(conv: dict) -> None:
         ],
         sliders=[
             dict(
-                active=0,
+                active=max(n_frames - 1, 0),
                 steps=slider_steps,
                 x=0.0,
                 len=1.0,
-                y=-0.05,
+                y=0.0,
+                xanchor="left",
+                yanchor="top",
+                pad=dict(t=52),
                 currentvalue=dict(
                     prefix="N = ",
                     visible=True,
@@ -859,7 +978,7 @@ def render_animated_convergence_chart(conv: dict) -> None:
             font=dict(size=11, color=_LEGEND_COLOR),
             bgcolor="rgba(0,0,0,0)",
         ),
-        margin=dict(t=75, b=80, l=65, r=20),
+        margin=dict(t=75, b=135, l=65, r=20),
     )
 
     # Subplot title styling

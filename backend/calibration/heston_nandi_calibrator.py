@@ -63,7 +63,7 @@ from backend.calibration.stationarity import (
     stationarity_gamma_to_unit,
 )
 from backend.calibration.uncertainty import (
-    least_squares_covariance,
+    delta_method_least_squares_covariance,
     summary_table,
 )
 from backend.calibration.utils import (
@@ -72,7 +72,11 @@ from backend.calibration.utils import (
     get_atm_iv,
     model_prices_to_ivs,
 )
-from backend.engines.aad.calibration.fft import JaxFFTGrids, price_call_strikes_jax
+from backend.engines.aad.calibration.fft import (
+    JaxFFTGrids,
+    price_call_strikes_jax,
+    price_put_strikes_jax,
+)
 from backend.engines.aad.calibration.heston_nandi_cf import heston_nandi_cf_jax
 from backend.engines.fft_engine import FFTEngine
 from backend.models.heston_nandi import HestonNandiGARCHModel
@@ -144,7 +148,8 @@ def _np_theta_to_params(
 ) -> np.ndarray:
     """Numpy equivalent of :func:`_hn_theta_to_params` (post-opt reporting)."""
     (o_lo, o_hi), (a_lo, a_hi), (b_lo, b_hi), (g_lo, g_hi), (h_lo, h_hi) = bounds
-    sg = 1.0 / (1.0 + np.exp(-np.asarray(theta, dtype=float)))
+    x = np.clip(np.asarray(theta, dtype=float), -500.0, 500.0)
+    sg = 1.0 / (1.0 + np.exp(-x))
     omega = o_lo + (o_hi - o_lo) * sg[0]
     alpha = a_lo + (a_hi - a_lo) * sg[1]
     beta = b_lo + (b_hi - b_lo) * sg[2]
@@ -195,7 +200,8 @@ def _chain_rule_jacobian(
     cross-coupling of the cap on alpha/beta is neglected).
     """
     (o_lo, o_hi), (a_lo, a_hi), (b_lo, b_hi), (g_lo, g_hi), (h_lo, h_hi) = bounds
-    sg = 1.0 / (1.0 + np.exp(-np.asarray(theta, dtype=float)))
+    x = np.clip(np.asarray(theta, dtype=float), -500.0, 500.0)
+    sg = 1.0 / (1.0 + np.exp(-x))
     deriv = sg * (1.0 - sg)
     if mode is StationarityMode.HARD:
         alpha = a_lo + (a_hi - a_lo) * sg[1]
@@ -253,15 +259,21 @@ def _build_residual_fn(
         omega, alpha, beta, gamma, h0 = params
 
         def cf(u):
-            # Risk-neutral drift is (rate - q): the CF previously ignored the
-            # dividend yield while put-call parity used exp(-q*tau), making
-            # calls and puts inconsistent whenever q != 0. (No-op at q = 0,
-            # e.g. the SPY surface and the FFT-vs-MC cross-check.)
             return heston_nandi_cf_jax(
-                u, omega, alpha, beta, gamma, h0, tau, rate - q, _SPY
+                u, omega, alpha, beta, gamma, h0, tau, rate, _SPY, q=q
             )
 
         return price_call_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
+
+    def price_puts(params: tuple, strikes_T: jnp.ndarray, tau: float) -> jnp.ndarray:
+        omega, alpha, beta, gamma, h0 = params
+
+        def cf(u):
+            return heston_nandi_cf_jax(
+                u, omega, alpha, beta, gamma, h0, tau, rate, _SPY, q=q
+            )
+
+        return price_put_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
 
     def penalty_fn(params: tuple) -> jnp.ndarray:
         _omega, alpha, beta, gamma, _h0 = params
@@ -278,6 +290,7 @@ def _build_residual_fn(
         objective,
         theta_to_params=theta_to_params,
         price_calls=price_calls,
+        price_puts=price_puts,
         penalty_fn=penalty_fn,
     )
 
@@ -357,10 +370,12 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
         self.optimizer: OptimizerStrategy = optimizer or LMJaxStrategy(
             ftol=ftol, xtol=xtol, gtol=gtol
         )
-        self.objective: ObjectiveStrategy = self._resolve_objective(
+        # Store strategy privately so BaseCalibrator.objective(params, md)
+        # stays callable; expose read-only .objective_strategy.
+        self._obj_strategy: ObjectiveStrategy = self._resolve_objective(
             objective or PriceMSEObjective()
         )
-        self.objective_type = self.objective.name
+        self.objective_type = self._obj_strategy.name
         self.log_iterations = bool(log_iterations)
         self.iteration_callback = iteration_callback
         self._grids = fft_grids or JaxFFTGrids.build()
@@ -369,6 +384,11 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
     # ------------------------------------------------------------------ #
     # BaseCalibrator contract
     # ------------------------------------------------------------------ #
+
+    @property
+    def objective_strategy(self) -> ObjectiveStrategy:
+        """Resolved :class:`ObjectiveStrategy` driving residuals and loss."""
+        return self._obj_strategy
 
     def default_bounds(self) -> list[tuple[float, float]]:
         return [(float(lo), float(hi)) for lo, hi in self._bounds]
@@ -382,7 +402,7 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
     ) -> np.ndarray:
         rs = _rust_kernels()
         if rs is not None and (
-            (obj_spec := _rust_hn_objective_spec(self.objective, market_data))
+            (obj_spec := _rust_hn_objective_spec(self._obj_strategy, market_data))
             is not None
         ):
             obj_kind, obj_param, weights = obj_spec
@@ -416,7 +436,7 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
             market_data,
             self._grids,
             self.stationarity_weight,
-            self.objective,
+            self._obj_strategy,
             self.stationarity_mode,
             self._bounds,
         )
@@ -464,7 +484,7 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
 
         rs = _rust_kernels()
         obj_spec = (
-            _rust_hn_objective_spec(self.objective, market_data)
+            _rust_hn_objective_spec(self._obj_strategy, market_data)
             if rs is not None
             and type(self.optimizer).__name__ == "LMJaxStrategy"
             and not getattr(self.optimizer, "use_bounds", False)
@@ -535,7 +555,7 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
                 market_data,
                 self._grids,
                 self.stationarity_weight,
-                self.objective,
+                self._obj_strategy,
                 self.stationarity_mode,
                 self._bounds,
             )
@@ -655,7 +675,7 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
             else float("nan")
         )
 
-        objective_loss = self.objective.compute_loss(model_prices, market_data)
+        objective_loss = self._obj_strategy.compute_loss(model_prices, market_data)
         diagnostics = {
             "persistence": model.persistence,
             "is_stationary": model.is_stationary,
@@ -664,7 +684,7 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
             "best_start_index": best["start_index"],
             "lm_runs": lm_infos,
             "atm_iv": atm_iv,
-            "objective_name": self.objective.name,
+            "objective_name": self._obj_strategy.name,
             "objective_loss": float(objective_loss),
             "stationarity_mode": self.stationarity_mode.value,
         }
@@ -678,8 +698,7 @@ class HestonNandiGARCHCalibrator(BaseCalibrator):
                 dpdu = _chain_rule_jacobian(
                     best["theta"], self.stationarity_mode, self._bounds
                 )
-                J_constrained = J_u * dpdu[np.newaxis, :]
-                unc = least_squares_covariance(J_constrained, r_q)
+                unc = delta_method_least_squares_covariance(J_u, r_q, dpdu)
                 diagnostics["uncertainty"] = summary_table(
                     list(HESTON_NANDI_PARAM_NAMES),
                     np.array([omega, alpha, beta, gamma, h0]),

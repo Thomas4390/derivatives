@@ -93,7 +93,7 @@ def render_structured_path_explorer(
 
     is_autocalled = False
     autocall_obs_idx = -1
-    if product_type == "autocallable":
+    if product_type in ("autocallable", "phoenix", "snowball"):
         is_autocalled = bool(sp_result.autocall_called[0])
         autocall_obs_idx = int(sp_result.autocall_date_index[0])
 
@@ -181,17 +181,19 @@ def render_structured_path_explorer(
         marker_symbol = "circle"
         hover_text = f"Obs {j + 1}: S={spot_at_obs:.2f}"
 
-        if product_type == "autocallable":
+        if product_type in ("autocallable", "phoenix", "snowball"):
             perf = spot_at_obs / s0
             if is_autocalled and autocall_obs_idx == j:
                 marker_color = SP_PRODUCT_COLORS["autocall"]
                 marker_symbol = "star"
                 hover_text += " | AUTOCALLED"
-            elif perf >= product_params.get("coupon_barrier", 0):
+            elif product_type != "snowball" and perf >= product_params.get(
+                "coupon_barrier", 0
+            ):
                 marker_color = SP_PRODUCT_COLORS["coupon_pv"]
                 marker_symbol = "diamond"
                 hover_text += " | Coupon paid"
-            else:
+            elif product_type != "snowball":
                 marker_color = _LOSS_COLOR
                 marker_symbol = "circle"
                 hover_text += " | Coupon missed"
@@ -217,14 +219,28 @@ def render_structured_path_explorer(
 
     # ── Barrier breach marker ──
     if barrier_hit and product_type != "cpn":
-        if product_type == "reverse_convertible":
-            barrier_level = product_params["barrier"] * s0
+        monitoring = product_params.get("barrier_monitoring", "continuous")
+        if product_type == "shark_note":
+            barrier_level = product_params.get("ko_barrier", 1.40) * s0
+            breach_steps = np.where(price_path >= barrier_level)[0]
         else:
-            barrier_level = product_params["ki_barrier"] * s0
+            if product_type == "reverse_convertible":
+                barrier_level = product_params["barrier"] * s0
+            else:
+                barrier_level = product_params.get("ki_barrier", 0.60) * s0
+            if monitoring == "maturity":
+                breach_steps = (
+                    np.array([len(price_path) - 1])
+                    if price_path[-1] <= barrier_level
+                    else np.array([], dtype=int)
+                )
+            elif monitoring != "continuous" and len(obs_indices) > 0:
+                breach_steps = obs_indices[price_path[obs_indices] <= barrier_level]
+            else:
+                breach_steps = np.where(price_path <= barrier_level)[0]
 
-        breach_steps = np.where(price_path <= barrier_level)[0]
         if len(breach_steps) > 0:
-            first = breach_steps[0]
+            first = int(breach_steps[0])
             fig.add_trace(
                 go.Scatter(
                     x=[time_grid[first]],
@@ -246,7 +262,11 @@ def render_structured_path_explorer(
             )
 
     # ── P&L annotation at terminal point ──
-    pnl_label = f"P&L: ${path_pnl:+,.2f}"
+    pnl_label = (
+        f"P&L: +${path_pnl:,.2f}"
+        if path_pnl >= 0
+        else f"P&L: -${abs(path_pnl):,.2f}"
+    )
     term_x = time_grid[-1]
     if is_autocalled and autocall_obs_idx >= 0:
         term_x = time_grid[obs_indices[autocall_obs_idx]]
@@ -390,36 +410,72 @@ def _add_product_levels(fig, product_type, params, s0):
             col=1,
         )
 
-    elif product_type == "autocallable":
+    elif product_type in ("autocallable", "phoenix", "snowball"):
         fig.add_hline(
-            y=s0 * params["autocall_trigger"],
+            y=s0 * params.get("autocall_trigger", 1.0),
             line_dash="dash",
             line_color=SP_PRODUCT_COLORS["autocall"],
             line_width=1.5,
-            annotation_text=f" Autocall ({params['autocall_trigger']:.0%}) ",
+            annotation_text=f" Autocall ({params.get('autocall_trigger', 1.0):.0%}) ",
             annotation_position="top right",
             **_badge(SP_PRODUCT_COLORS["autocall"]),
             row=1,
             col=1,
         )
+        if "coupon_barrier" in params:
+            fig.add_hline(
+                y=s0 * params["coupon_barrier"],
+                line_dash="dot",
+                line_color=SP_PRODUCT_COLORS["coupon_pv"],
+                line_width=1,
+                annotation_text=f" Coupon ({params['coupon_barrier']:.0%}) ",
+                annotation_position="bottom right",
+                **_badge(SP_PRODUCT_COLORS["coupon_pv"]),
+                row=1,
+                col=1,
+            )
         fig.add_hline(
-            y=s0 * params["coupon_barrier"],
-            line_dash="dot",
-            line_color=SP_PRODUCT_COLORS["coupon_pv"],
-            line_width=1,
-            annotation_text=f" Coupon ({params['coupon_barrier']:.0%}) ",
-            annotation_position="bottom right",
-            **_badge(SP_PRODUCT_COLORS["coupon_pv"]),
-            row=1,
-            col=1,
-        )
-        fig.add_hline(
-            y=s0 * params["ki_barrier"],
+            y=s0 * params.get("ki_barrier", 0.60),
             line_dash="dash",
             line_color=SP_PRODUCT_COLORS["barrier"],
             line_width=1.5,
-            annotation_text=f" KI Barrier ({params['ki_barrier']:.0%}) ",
+            annotation_text=f" KI Barrier ({params.get('ki_barrier', 0.60):.0%}) ",
             annotation_position="bottom right",
+            **_badge(SP_PRODUCT_COLORS["barrier"]),
+            row=1,
+            col=1,
+        )
+    elif product_type == "shark_note":
+        ko = params.get("ko_barrier", 1.40)
+        fig.add_hline(
+            y=s0 * ko,
+            line_dash="dash",
+            line_color=SP_PRODUCT_COLORS["barrier"],
+            line_width=1.5,
+            annotation_text=f" KO Barrier ({ko:.0%}) ",
+            **_badge(SP_PRODUCT_COLORS["barrier"]),
+            row=1,
+            col=1,
+        )
+        prot = params.get("protection_level", 1.0)
+        fig.add_hline(
+            y=s0 * prot,
+            line_dash="dot",
+            line_color=SP_PRODUCT_COLORS["bond_floor"],
+            line_width=1.5,
+            annotation_text=f" Protection ({prot:.0%}) ",
+            **_badge(SP_PRODUCT_COLORS["bond_floor"]),
+            row=1,
+            col=1,
+        )
+    elif product_type == "twin_win":
+        ki = params.get("ki_barrier", 0.60)
+        fig.add_hline(
+            y=s0 * ki,
+            line_dash="dash",
+            line_color=SP_PRODUCT_COLORS["barrier"],
+            line_width=1.5,
+            annotation_text=f" KI Barrier ({ki:.0%}) ",
             **_badge(SP_PRODUCT_COLORS["barrier"]),
             row=1,
             col=1,

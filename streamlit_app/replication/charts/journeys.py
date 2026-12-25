@@ -268,6 +268,23 @@ def _add_maturity_ki_gate(
     )
 
 
+def _effective_first_call_time(
+    ts: TermSheet, obs_times: np.ndarray | None = None
+) -> float:
+    """First observation date eligible for autocall, snapped onto the schedule."""
+    if ts.kind != "phoenix" or ts.first_call_time <= 1e-6:
+        return 0.0
+    obs = (
+        np.asarray(obs_times, dtype=np.float64)
+        if obs_times is not None
+        else np.asarray(ts.build_note().observation_schedule.times, dtype=np.float64)
+    )
+    if obs.size == 0:
+        return float(ts.first_call_time)
+    eligible = obs[obs >= float(ts.first_call_time) - 1e-6]
+    return float(eligible[0]) if eligible.size > 0 else float(ts.maturity)
+
+
 def _zones(ts: TermSheet) -> list[tuple[float, float, str, str, float]]:
     """(low, high, label, colour, x_start) bands of the level axis, % of the fixing.
 
@@ -294,14 +311,20 @@ def _zones(ts: TermSheet) -> list[tuple[float, float, str, str, float]]:
     if ts.kind == "reverse_convertible":
         if ts.barrier_monitoring == "maturity":
             return [
-                (ki, inf, "Capital protégé à l’échéance", OUTCOME_COLORS["intact"], 0.0),
+                (
+                    ki,
+                    inf,
+                    "Capital protégé à l’échéance",
+                    OUTCOME_COLORS["intact"],
+                    0.0,
+                ),
             ]
         return [
             (ki, inf, "Capital protégé par la barrière", OUTCOME_COLORS["intact"], 0.0),
             (-inf, ki, below_lbl, OUTCOME_COLORS["loss"], 0.0),
         ]
     trig, cb = 100.0 * ts.autocall_trigger, 100.0 * ts.coupon_barrier
-    x_call = float(ts.first_call_time) if ts.first_call_time > 1e-6 else 0.0
+    x_call = _effective_first_call_time(ts)
     out = [
         (trig, inf, "Zone de rappel", OUTCOME_COLORS["called"], x_call),
         (cb, trig, "Coupon payé", OUTCOME_COLORS["intact"], 0.0),
@@ -315,9 +338,7 @@ def _zones(ts: TermSheet) -> list[tuple[float, float, str, str, float]]:
     return out
 
 
-def _add_zones(
-    fig: go.Figure, ts: TermSheet, y_rng: list[float], x_max: float
-) -> None:
+def _add_zones(fig: go.Figure, ts: TermSheet, y_rng: list[float], x_max: float) -> None:
     """Tinted bands of ``_zones`` on the level panel, labelled at their left."""
     for lo, hi, label, color, x_start in _zones(ts):
         y0, y1 = max(lo, y_rng[0]), min(hi, y_rng[1])
@@ -395,7 +416,9 @@ def obs_axis_ticks(
             chosen = annual
         else:
             step = max(1, int(np.ceil(obs.size / max(budget, 2))))
-            idx = np.unique(np.concatenate([np.arange(0, obs.size, step), [obs.size - 1]]))
+            idx = np.unique(
+                np.concatenate([np.arange(0, obs.size, step), [obs.size - 1]])
+            )
             chosen = obs[idx]
         extras = [float(obs[-1])]
         if first_call_time > 1e-6:
@@ -411,9 +434,9 @@ def _add_non_call_zone(
     fig: go.Figure, ts: TermSheet, *, rows: tuple[int, ...] | None = None
 ) -> None:
     """Borderless tinted band + right dashed divider for the initial non-call period."""
-    if ts.kind != "phoenix" or ts.first_call_time <= 1e-6:
+    t_fc = _effective_first_call_time(ts)
+    if t_fc <= 1e-6:
         return
-    t_fc = float(ts.first_call_time)
     if rows is None:
         fig.add_vrect(
             x0=0.0,
@@ -592,7 +615,7 @@ def player(
                             {
                                 **animate,
                                 "frame": {"duration": frame_ms, "redraw": redraw},
-                                "fromcurrent": False,
+                                "fromcurrent": True,
                             },
                         ],
                         "args2": [
@@ -733,8 +756,7 @@ def cases_figure(ts: TermSheet, pool: JourneyPool, cases: list[Case]) -> go.Figu
                     "line": {"color": viz.WHITE, "width": 1},
                 },
                 "hovertemplate": [
-                    f"<b>{m[3]}</b><br>{m[4]}<extra></extra>"
-                    for m in shown
+                    f"<b>{m[3]}</b><br>{m[4]}<extra></extra>" for m in shown
                 ],
             }
         )
@@ -876,7 +898,7 @@ def cases_figure(ts: TermSheet, pool: JourneyPool, cases: list[Case]) -> go.Figu
         pool.obs_times,
         include_zero=True,
         max_ticks=14,
-        first_call_time=ts.first_call_time if ts.kind == "phoenix" else 0.0,
+        first_call_time=_effective_first_call_time(ts, pool.obs_times),
     )
     time_title = (
         "Périodes de rappel et d’observation"
@@ -1271,7 +1293,7 @@ def fan_figure(
         pool.obs_times,
         include_zero=True,
         max_ticks=14,
-        first_call_time=ts.first_call_time if ts.kind == "phoenix" else 0.0,
+        first_call_time=_effective_first_call_time(ts, pool.obs_times),
     )
     time_title = (
         "Périodes de rappel et d’observation"

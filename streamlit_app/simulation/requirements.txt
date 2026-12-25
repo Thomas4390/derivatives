@@ -14,5 +14,5 @@ streamlit-code-editor>=0.1.22
 
 # Rust accelerators: portable abi3 manylinux_2_28 wheels, release assets of the mirror.
 # Rebuild with scripts/build_rust_wheel.sh --wheel and scripts/build_rust_accel.sh --wheel after a version bump.
-replication_kernels @ https://github.com/Thomas4390/derivatives/releases/download/rust-wheels-2026-12-22/replication_kernels-0.8.0-cp311-abi3-manylinux_2_28_x86_64.whl
-derivatives_rs @ https://github.com/Thomas4390/derivatives/releases/download/rust-wheels-2026-12-22/derivatives_rs-0.2.0-cp311-abi3-manylinux_2_28_x86_64.whl
+replication_kernels @ https://github.com/Thomas4390/derivatives/releases/download/rust-wheels-2026-12-25/replication_kernels-0.8.0-cp311-abi3-manylinux_2_28_x86_64.whl
+derivatives_rs @ https://github.com/Thomas4390/derivatives/releases/download/rust-wheels-2026-12-25/derivatives_rs-0.2.0-cp311-abi3-manylinux_2_28_x86_64.whl

@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import dataclasses
 import html
-import math
 import time
 from collections.abc import Sequence
 
@@ -199,9 +198,7 @@ def _controls(
                 if disabled
                 else _TOGGLE_HELP[name]
             )
-            on = st.toggle(
-                label, key=_KEY + name, help=help_txt, disabled=disabled
-            )
+            on = st.toggle(label, key=_KEY + name, help=help_txt, disabled=disabled)
             if on and not disabled:
                 methods.append(name)
         panel_note(
@@ -235,7 +232,7 @@ def price_stats(results: Sequence[pricing.PriceResult], notional: float) -> list
     hi = max(results, key=lambda r: r.price)
     lo = min(results, key=lambda r: r.price)
     gap = hi.price - lo.price
-    se = math.hypot(hi.std_error, lo.std_error)
+    se = pricing.paired_std_error(lo, hi)
     if se > 0.0:
         z_txt = fr_num(gap / se, 1)
     elif abs(gap) <= 1e-12:
@@ -368,9 +365,7 @@ def render(state: ReplicationState) -> None:
     header_prices = {
         m: 100.0 * res.price / float(ts.notional) for m, res in results.items()
     }
-    model_risk_surface_section(
-        ts, ts_key, tuple(results), header_prices=header_prices
-    )
+    model_risk_surface_section(ts, ts_key, tuple(results), header_prices=header_prices)
     _convergence_section(ts, ts_key, models, methods)
     _attribution_section(ts, results)
     st.markdown(

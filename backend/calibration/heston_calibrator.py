@@ -57,7 +57,7 @@ from backend.calibration.optimizers import (
 )
 from backend.calibration.pricing_loop import price_surface
 from backend.calibration.uncertainty import (
-    least_squares_covariance,
+    delta_method_least_squares_covariance,
     summary_table,
 )
 from backend.calibration.utils import (
@@ -69,6 +69,7 @@ from backend.calibration.utils import (
 from backend.engines.aad.calibration.fft import (
     JaxFFTGrids,
     price_call_strikes_jax,
+    price_put_strikes_jax,
 )
 from backend.engines.aad.calibration.heston_cf import heston_cf_jax
 from backend.engines.fft_engine import FFTEngine
@@ -203,6 +204,14 @@ def _build_residual_fn(
 
         return price_call_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
 
+    def price_puts(params: tuple, strikes_T: jnp.ndarray, tau: float) -> jnp.ndarray:
+        v0, kappa, theta_h, alpha, rho = params
+
+        def cf(u):
+            return heston_cf_jax(u, v0, kappa, theta_h, alpha, rho, tau, rate, q)
+
+        return price_put_strikes_jax(cf, spot, strikes_T, tau, rate, grids)
+
     def penalty_fn(params: tuple) -> jnp.ndarray:
         _v0, kappa, theta_h, alpha, _rho = params
         # Soft Feller penalty: sqrt(weight) * (alpha^2 - 2*kappa*theta)_+
@@ -218,6 +227,7 @@ def _build_residual_fn(
         objective,
         theta_to_params=theta_to_params,
         price_calls=price_calls,
+        price_puts=price_puts,
         penalty_fn=penalty_fn,
     )
 
@@ -293,15 +303,14 @@ class HestonCalibrator(BaseCalibrator):
             ftol=ftol, xtol=xtol, gtol=gtol
         )
 
-        # Resolve objective with JAX-compatibility fallback. LM-JAX cannot
-        # trace through scipy-based IV inversion, so iv_mse silently falls
-        # back to vega_weighted (Cont & Tankov first-order approximation).
-        self.objective: ObjectiveStrategy = self._resolve_objective(
+        # Store strategy privately so BaseCalibrator.objective(params, md)
+        # stays callable; expose read-only .objective_strategy for inspection.
+        self._obj_strategy: ObjectiveStrategy = self._resolve_objective(
             objective or PriceMSEObjective()
         )
         # Reporting-only label retained for backwards compatibility with the
         # legacy ``objective_type`` attribute referenced by external scripts.
-        self.objective_type = self.objective.name
+        self.objective_type = self._obj_strategy.name
 
         self.log_iterations = bool(log_iterations)
         self.iteration_callback = iteration_callback
@@ -312,6 +321,11 @@ class HestonCalibrator(BaseCalibrator):
     # ------------------------------------------------------------------ #
     # BaseCalibrator contract
     # ------------------------------------------------------------------ #
+
+    @property
+    def objective_strategy(self) -> ObjectiveStrategy:
+        """Resolved :class:`ObjectiveStrategy` driving residuals and loss."""
+        return self._obj_strategy
 
     def default_bounds(self) -> list[tuple[float, float]]:
         return [(float(lo), float(hi)) for lo, hi in self._bounds]
@@ -328,7 +342,7 @@ class HestonCalibrator(BaseCalibrator):
             market_data,
             self._grids,
             self.feller_weight,
-            self.objective,
+            self._obj_strategy,
             self.feller_mode,
             self._bounds,
         )
@@ -350,7 +364,7 @@ class HestonCalibrator(BaseCalibrator):
             market_data,
             self._grids,
             self.feller_weight,
-            self.objective,
+            self._obj_strategy,
             self.feller_mode,
             self._bounds,
         )
@@ -501,7 +515,7 @@ class HestonCalibrator(BaseCalibrator):
         )
 
         # --- Uncertainty ---
-        objective_loss = self.objective.compute_loss(model_prices, market_data)
+        objective_loss = self._obj_strategy.compute_loss(model_prices, market_data)
         diagnostics = {
             "feller_ratio": model.feller_ratio,
             "rss_best": best["rss"],
@@ -509,7 +523,7 @@ class HestonCalibrator(BaseCalibrator):
             "best_start_index": best["start_index"],
             "lm_runs": lm_infos,
             "atm_iv": atm_iv,
-            "objective_name": self.objective.name,
+            "objective_name": self._obj_strategy.name,
             "objective_loss": float(objective_loss),
         }
         if self.log_iterations:
@@ -517,18 +531,16 @@ class HestonCalibrator(BaseCalibrator):
 
         if self.compute_uncertainty:
             try:
-                # Strip the Feller-penalty row and map from unconstrained-space
-                # Jacobian back to constrained via the chain rule:
-                #   dp/dtheta_u = (hi - lo) * sigma(theta_u) * (1 - sigma(theta_u))
+                # Strip the Feller-penalty row and map unconstrained covariance
+                # to natural parameter space via the Delta method:
+                #   Cov(p) = diag(dp/dtheta_u) @ Cov(theta_u) @ diag(dp/dtheta_u)
                 J_u = np.asarray(best["jac"])[: compiled.n_quote_residuals, :]
                 r_q = np.asarray(best["fun"])[: compiled.n_quote_residuals]
 
                 dpdu = _chain_rule_jacobian(
                     best["theta"], self.feller_mode, self._bounds
                 )
-                J_constrained = J_u * dpdu[np.newaxis, :]
-
-                unc = least_squares_covariance(J_constrained, r_q)
+                unc = delta_method_least_squares_covariance(J_u, r_q, dpdu)
                 diagnostics["uncertainty"] = summary_table(
                     list(HESTON_PARAM_NAMES),
                     np.array([v0, kappa, theta_h, alpha, rho]),

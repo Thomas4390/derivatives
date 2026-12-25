@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import logging
+import re
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from contextvars import ContextVar
@@ -29,6 +30,7 @@ from streamlit.runtime.scriptrunner_utils.script_run_context import get_script_r
 from streamlit_app.i18n.core import (
     Lang,
     Translator,
+    _normalize_key,
     get_lang,
     translate_dataframe,
     translate_figure,
@@ -58,6 +60,7 @@ _TEXT_METHODS = (
     "error",
     "success",
     "text",
+    "html",
 )
 _LABEL_FIRST_WIDGETS = (
     "button",
@@ -68,9 +71,11 @@ _LABEL_FIRST_WIDGETS = (
     "text_input",
     "text_area",
     "expander",
+    "popover",
     "metric",
     "download_button",
 )
+_LATEX_TEXT_CMD = re.compile(r"(\\text\{)([^{}]*)(\})")
 _OPTIONS_WIDGETS = (
     "selectbox",
     "multiselect",
@@ -313,6 +318,116 @@ def _wrap_plotly_chart(orig: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+def _translate_latex(text: str, tr: Translator) -> str:
+    """Translate a raw LaTeX expression without corrupting macros.
+
+    Checks exact/normalised full-string matches first (for curated equation
+    translations in catalogs), then translates only plain prose inside
+    ``\\text{...}`` blocks so KaTeX commands remain untouched.
+    """
+    if not text or not text.strip():
+        return text
+    hit = tr.exact.get(text)
+    if hit is not None:
+        return hit
+    lead_len = len(text) - len(text.lstrip())
+    trail_len = len(text) - len(text.rstrip())
+    core = text[lead_len : len(text) - trail_len if trail_len else len(text)]
+    norm_hit = tr._norm_exact.get(_normalize_key(core))
+    if norm_hit is not None:
+        lead = text[:lead_len]
+        trail = text[len(text) - trail_len :] if trail_len else ""
+        return lead + norm_hit + trail
+    if r"\text{" not in text:
+        return text
+    return _LATEX_TEXT_CMD.sub(
+        lambda m: m.group(1) + tr.translate_plain(m.group(2)) + m.group(3),
+        text,
+    )
+
+
+def _wrap_latex(orig: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(orig)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        tr = _current_translator()
+        if tr is None:
+            return orig(*args, **kwargs)
+        args_l = list(args)
+        idx = 1 if (args_l and isinstance(args_l[0], DeltaGenerator)) else 0
+        if len(args_l) > idx and isinstance(args_l[idx], str):
+            args_l[idx] = _translate_latex(args_l[idx], tr)
+        elif "body" in kwargs and isinstance(kwargs["body"], str):
+            kwargs = {**kwargs, "body": _translate_latex(kwargs["body"], tr)}
+        if "help" in kwargs and isinstance(kwargs["help"], str):
+            kwargs = {**kwargs, "help": tr.translate(kwargs["help"])}
+        return orig(*args_l, **kwargs)
+
+    return wrapper
+
+
+def _wrap_status(orig: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(orig)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        tr = _current_translator()
+        if tr is not None:
+            args_l = list(args)
+            idx = 1 if (args_l and isinstance(args_l[0], DeltaGenerator)) else 0
+            if len(args_l) > idx and isinstance(args_l[idx], str):
+                args_l[idx] = tr.translate(args_l[idx])
+            elif "label" in kwargs and isinstance(kwargs["label"], str):
+                kwargs = {**kwargs, "label": tr.translate(kwargs["label"])}
+            container = orig(*args_l, **kwargs)
+        else:
+            container = orig(*args, **kwargs)
+        orig_update = getattr(container, "update", None)
+        if callable(orig_update) and not getattr(orig_update, "_i18n_wrapped", False):
+
+            @functools.wraps(orig_update)
+            def _wrapped_update(*u_args: Any, **u_kwargs: Any) -> Any:
+                tr_u = _current_translator()
+                if tr_u is not None:
+                    u_args_l = list(u_args)
+                    if u_args_l and isinstance(u_args_l[0], str):
+                        u_args_l[0] = tr_u.translate(u_args_l[0])
+                    elif "label" in u_kwargs and isinstance(u_kwargs["label"], str):
+                        u_kwargs = {
+                            **u_kwargs,
+                            "label": tr_u.translate(u_kwargs["label"]),
+                        }
+                    return orig_update(*u_args_l, **u_kwargs)
+                return orig_update(*u_args, **u_kwargs)
+
+            _wrapped_update._i18n_wrapped = True  # type: ignore[attr-defined]
+            try:
+                container.update = _wrapped_update
+            except (AttributeError, TypeError):
+                pass
+        return container
+
+    return wrapper
+
+
+def _translate_column_config(
+    cfg: dict[Any, Any], tr: Translator
+) -> dict[Any, Any]:
+    """Translate ``column_config`` keys AND per-column ``label`` / ``help`` fields."""
+    out: dict[Any, Any] = {}
+    for k, v in cfg.items():
+        tk = _tr_str(k, tr)
+        if isinstance(v, str):
+            out[tk] = tr.translate(v)
+        elif isinstance(v, dict):
+            tv = dict(v)
+            if isinstance(tv.get("label"), str):
+                tv["label"] = tr.translate(tv["label"])
+            if isinstance(tv.get("help"), str):
+                tv["help"] = tr.translate(tv["help"])
+            out[tk] = tv
+        else:
+            out[tk] = v
+    return out
+
+
 def _wrap_dataframe(orig: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(orig)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -328,9 +443,7 @@ def _wrap_dataframe(orig: Callable[..., Any]) -> Callable[..., Any]:
         if isinstance(kwargs.get("column_config"), dict):
             kwargs = {
                 **kwargs,
-                "column_config": {
-                    _tr_str(k, tr): v for k, v in kwargs["column_config"].items()
-                },
+                "column_config": _translate_column_config(kwargs["column_config"], tr),
             }
         return orig(*args_l, **kwargs)
 
@@ -464,8 +577,10 @@ def _install_once() -> None:
         return
     mapping: list[tuple[tuple[str, ...], Callable[[Any], Any]]] = [
         (_TEXT_METHODS, _wrap_text),
+        (("latex",), _wrap_latex),
         (("write",), _wrap_write),
         (_LABEL_FIRST_WIDGETS, _wrap_label_widget),
+        (("status",), _wrap_status),
         (_OPTIONS_WIDGETS, _wrap_options_widget),
         (("tabs",), _wrap_tabs),
         (("plotly_chart",), _wrap_plotly_chart),
