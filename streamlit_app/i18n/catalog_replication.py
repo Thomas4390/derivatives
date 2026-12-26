@@ -1915,6 +1915,8 @@ _EXACT: dict[str, str] = {
     ),
     "Net couvert (t = 0)": "Hedged net (t = 0)",
     "Net couvert (pire date)": "Hedged net (worst date)",
+    "Choc absorbé (t = 0)": "Shock absorbed (t = 0)",
+    "Choc absorbé": "Shock absorbed",
     "Amortissement (t = 0 → fin)": "Cushion (t = 0 → end)",
     "Options vivantes": "Live options",
     "Book couvert": "Hedged book",
@@ -5781,6 +5783,70 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str | object], ...] = (
         lambda m: (
             f"Change in cushion |Bare note| - |Hedged net| between t = 0 and "
             f"t = {_tr_years(m.group(1))} ({m.group(2)}/{m.group(3)} options expiring before T)."
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Part du choc initial absorbée par la couverture "
+            rf"\(({_NUM}) pt neutralisés sur ({_NUM}) pt\)\."
+            rf"(?: (?:Ensuite, (\d+)/(\d+) options expirent avant ({_NUM} {_YEAR_U})\.|"
+            rf"Toutes les options courent jusqu{_AP}à ({_NUM} {_YEAR_U})\.))?$"
+        ),
+        lambda m: (
+            f"Share of the initial shock absorbed by the hedge "
+            f"({m.group(1).replace(',', '.')} pt cushioned out of "
+            f"{m.group(2).replace(',', '.')} pt)."
+            + (
+                f" Later, {m.group(3)}/{m.group(4)} options expire before {_tr_years(m.group(5))}."
+                if m.group(3)
+                else (
+                    f" All options run until {_tr_years(m.group(6))}."
+                    if m.group(6)
+                    else ""
+                )
+            )
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Valeur négative{_SP}: la couverture amplifie le choc de "
+            rf"({_NUM}) pt au lieu de l{_AP}amortir\."
+            rf"(?: (?:Ensuite, (\d+)/(\d+) options expirent avant ({_NUM} {_YEAR_U})\.|"
+            rf"Toutes les options courent jusqu{_AP}à ({_NUM} {_YEAR_U})\.))?$"
+        ),
+        lambda m: (
+            f"Negative value: the hedge amplifies the shock by "
+            f"{m.group(1).replace(',', '.')} pt instead of cushioning it."
+            + (
+                f" Later, {m.group(2)}/{m.group(3)} options expire before {_tr_years(m.group(4))}."
+                if m.group(2)
+                else (
+                    f" All options run until {_tr_years(m.group(5))}."
+                    if m.group(5)
+                    else ""
+                )
+            )
+        ),
+    ),
+    (
+        re.compile(
+            rf"^Impact quasi nul sur la note seule \(({_PCT})\){_SP}: "
+            rf"aucun choc significatif à amortir\."
+            rf"(?: (?:Ensuite, (\d+)/(\d+) options expirent avant ({_NUM} {_YEAR_U})\.|"
+            rf"Toutes les options courent jusqu{_AP}à ({_NUM} {_YEAR_U})\.))?$"
+        ),
+        lambda m: (
+            f"Near-zero impact on the bare note ({m.group(1)}): "
+            "no meaningful shock to absorb."
+            + (
+                f" Later, {m.group(2)}/{m.group(3)} options expire before {_tr_years(m.group(4))}."
+                if m.group(2)
+                else (
+                    f" All options run until {_tr_years(m.group(5))}."
+                    if m.group(5)
+                    else ""
+                )
+            )
         ),
     ),
     (

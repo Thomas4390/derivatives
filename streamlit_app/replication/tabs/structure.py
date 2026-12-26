@@ -34,6 +34,7 @@ Created: 2026
 from __future__ import annotations
 
 import dataclasses
+import html
 from typing import Any
 
 import numpy as np
@@ -306,7 +307,7 @@ def _term_sheet_inputs(preset: TermSheet, spot: float) -> TermSheet:
         )
         frequency = preset.observation_frequency
     else:
-        left, right = st.columns(2, vertical_alignment="bottom")
+        left, right = st.columns([0.92, 1.28], vertical_alignment="bottom")
         with left:
             maturity = st.number_input(
                 "Maturité (ans)",
@@ -1219,9 +1220,19 @@ def _product_panel(
     box = panel("structure")
     with box:
         with st.container(key="rep_structure_cfg_product"):
+            cur_preset = _resolve_preset_key(
+                str(st.session_state.get(_PRESET_KEY, ""))
+            ) or next(iter(ALL_PRESETS))
+            cur_real = REAL_NOTES.get(cur_preset)
+            badge_html = (
+                f'<span class="rep-cfg-badge">{html.escape(cur_real.code)}</span>'
+                if cur_real is not None
+                else ""
+            )
             st.markdown(
                 '<div class="rep-cfg-head">'
                 '<span class="rep-cfg-title">Note et modèle d’aperçu</span>'
+                f"{badge_html}"
                 "</div>",
                 unsafe_allow_html=True,
             )

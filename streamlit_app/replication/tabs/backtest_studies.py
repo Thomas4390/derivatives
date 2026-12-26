@@ -67,6 +67,7 @@ __all__ = [
     "matrix_controls",
     "matrix_models",
     "model_risk",
+    "shock_absorption_stat",
     "stress_controls_card",
 ]
 
@@ -316,7 +317,7 @@ def book_summary_card(
             '<div class="rep-bt-tile">'
             '<span class="rep-bt-k">Portefeuille</span>'
             f'<span class="rep-bt-v rep-bt-v-mono" title="{html.escape(port_txt)}" '
-            'style="white-space:normal;overflow:visible;text-overflow:clip;font-size:0.74rem;line-height:1.25">'
+            'style="white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word;font-size:0.74rem;line-height:1.25">'
             f"{html.escape(port_txt)}</span>"
             "</div>"
             '<div class="rep-bt-tile">'
@@ -331,6 +332,54 @@ def book_summary_card(
             f"{status_html}",
             unsafe_allow_html=True,
         )
+
+
+_ABSORPTION_MIN_SHOCK_PCT = 0.25
+
+
+def shock_absorption_stat(
+    note_pnl: float,
+    net_pnl: float,
+    *,
+    label: str = "Choc absorbé",
+    extra_note: str = "",
+) -> Stat:
+    """Single-figure pedagogical KPI for the share of shock absorbed by the hedge.
+
+    Returns ``(1 - |net| / |note|) * 100 %`` when the bare note moves by at
+    least ``_ABSORPTION_MIN_SHOCK_PCT`` (in % of notional), else ``—`` so a
+    near-neutral scenario never produces a misleading ratio.
+    """
+    abs_note = abs(float(note_pnl))
+    abs_net = abs(float(net_pnl))
+    cushion = abs_note - abs_net
+    suffix = f" {extra_note}" if extra_note else ""
+    if abs_note < _ABSORPTION_MIN_SHOCK_PCT:
+        return Stat(
+            label,
+            "—",
+            (
+                f"Impact quasi nul sur la note seule ({fr_signed(note_pnl, 2)}{NNBSP}%)"
+                f"{NNBSP}: aucun choc significatif à amortir.{suffix}"
+            ),
+            "neutral",
+        )
+    pct = 100.0 * cushion / abs_note
+    if pct >= 0.0:
+        value = f"{fr_num(pct, 0)}{NNBSP}%"
+        tone = "gain" if pct >= 50.0 else "neutral"
+        help_txt = (
+            f"Part du choc initial absorbée par la couverture "
+            f"({fr_num(cushion, 2)} pt neutralisés sur {fr_num(abs_note, 2)} pt).{suffix}"
+        )
+    else:
+        value = f"< −999{NNBSP}%" if pct < -999.0 else f"{fr_signed(pct, 0)}{NNBSP}%"
+        tone = "loss"
+        help_txt = (
+            f"Valeur négative{NNBSP}: la couverture amplifie le choc de "
+            f"{fr_num(-cushion, 2)} pt au lieu de l’amortir.{suffix}"
+        )
+    return Stat(label, value, help_txt, tone)
 
 
 def isolated_stress_data(
@@ -361,12 +410,10 @@ def isolated_stress_data(
     note_pnl = scale * float(-raw.note_value_change.iloc[idx]) if len(raw) else 0.0
     hedge_pnl = scale * float(raw.hedge_value_change.iloc[idx]) if len(raw) else 0.0
     net_pnl = float(net[idx]) if net.size else 0.0
-    cushion = abs(note_pnl) - abs(net_pnl)
     note_tone = (
         "gain" if note_pnl > 0.05 else ("loss" if note_pnl < -0.05 else "neutral")
     )
     net_tone = "gain" if net_pnl > 0.05 else ("loss" if net_pnl < -0.05 else "neutral")
-    cush_tone = "gain" if cushion > 0.05 else ("loss" if cushion < -0.05 else "neutral")
     iso_stats = [
         Stat(
             f"Note seule ({dom.lower()})",
@@ -385,12 +432,7 @@ def isolated_stress_data(
             "Résultat net instantané du book couvert (−Δ note + Δ couverture) sur le choc isolé dominant.",
             net_tone,
         ),
-        Stat(
-            "Amortissement du choc",
-            f"{fr_signed(cushion, 2)} pt",
-            "Réduction de l’amplitude (|Note seule| − |Net desk|) sur le choc isolé dominant.",
-            cush_tone,
-        ),
+        shock_absorption_stat(note_pnl, net_pnl, label="Choc absorbé"),
     ]
     return fig, example, table, STRESS_FORMATS, caption, iso_stats
 
