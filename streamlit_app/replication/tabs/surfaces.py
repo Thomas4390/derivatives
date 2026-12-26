@@ -928,6 +928,7 @@ def stress_surface_section(
     from streamlit_app.replication.tabs.backtest_studies import (
         DEFAULT_SHOCKS,
         isolated_stress_data,
+        shock_absorption_stat,
     )
 
     active = shocks if shocks is not None else dict(DEFAULT_SHOCKS)
@@ -996,7 +997,6 @@ def stress_surface_section(
         n0 = float(series.note_pnl[0])
         p0 = float(series.net_pnl[0])
         cush_0 = float(series.cushion[0])
-        cush_end = float(series.cushion[-1])
         ti_w = 1 + int(np.argmin(series.net_pnl[1:])) if series.net_pnl.size > 1 else 0
         pw = float(series.net_pnl[ti_w])
         nw = float(series.note_pnl[ti_w])
@@ -1005,6 +1005,12 @@ def stress_surface_section(
         tot = int(dgrid.total_options)
         n_early = int(dgrid.total_options - int(dgrid.alive_counts[-1]))
         end_t = fr_years(round(float(dgrid.times[-1]), 2))
+        if tot == 0:
+            expiry_note = ""
+        elif n_early > 0:
+            expiry_note = f"Ensuite, {n_early}/{tot} options expirent avant {end_t}."
+        else:
+            expiry_note = f"Toutes les options courent jusqu’à {end_t}."
 
         stat_strip(
             [
@@ -1027,6 +1033,12 @@ def stress_surface_section(
                     ),
                     _pnl_tone(p0),
                 ),
+                shock_absorption_stat(
+                    n0,
+                    p0,
+                    label="Choc absorbé (t = 0)",
+                    extra_note=expiry_note,
+                ),
                 Stat(
                     "Net couvert (pire date)",
                     f"{fr_signed(pw, 2)}{NNBSP}%",
@@ -1036,15 +1048,6 @@ def stress_surface_section(
                         f"{fr_signed(nw, 2)}{NNBSP}%)."
                     ),
                     _pnl_tone(pw),
-                ),
-                Stat(
-                    "Amortissement (t = 0 → fin)",
-                    f"{fr_signed(cush_0, 1)} → {fr_signed(cush_end, 1)} pt",
-                    (
-                        f"Évolution du coussin |Note seule| − |Net couvert| entre "
-                        f"t = 0 et t = {end_t} ({n_early}/{tot} options expirant avant T)."
-                    ),
-                    _pnl_tone(cush_end - cush_0 if abs(cush_end - cush_0) > 0.05 else cush_end),
                 ),
             ]
         )

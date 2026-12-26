@@ -94,10 +94,15 @@ REPLICATION_CSS = f"""
         max-width: 100%!important;
         box-sizing: border-box;
     }}
+    section[data-testid="stSidebar"] [data-testid="stSidebarContent"] {{
+        padding-left: 0.65rem!important;
+        padding-right: 0.65rem!important;
+        box-sizing: border-box;
+    }}
     section[data-testid="stSidebar"] [data-testid="stSidebarHeader"],
     section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {{
-        padding-left: 0.85rem!important;
-        padding-right: 0.85rem!important;
+        padding-left: 0.2rem!important;
+        padding-right: 0.2rem!important;
         box-sizing: border-box;
     }}
     section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] {{
@@ -107,11 +112,47 @@ REPLICATION_CSS = f"""
         min-width: 0!important;
     }}
     section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] {{
+        display: flex;
+        align-items: flex-start;
+        gap: 0.25rem;
+        width: 100%;
+        max-width: 100%;
         min-height: 1.35rem;
-        align-items: center;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] > div {{
+        min-width: 0;
+        flex: 1 1 auto;
     }}
     section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {{
-        font-size: 0.79rem!important;
+        font-size: 0.78rem!important;
+        line-height: 1.25!important;
+        white-space: normal!important;
+        overflow-wrap: break-word!important;
+        word-break: normal!important;
+        text-wrap: pretty;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stTooltipIcon"] {{
+        flex-shrink: 0!important;
+    }}
+    /* Streamlit 1.67 wraps buttons that carry help=... inside an inline-flex
+       stTooltipIcon span, which shrinks width="stretch" buttons to fit-content.
+       Expand those wrappers so stretched sidebar buttons fill their column. */
+    section[data-testid="stSidebar"] [data-testid="stButton"] [data-testid="stTooltipIcon"],
+    section[data-testid="stSidebar"] [data-testid="stButton"] [data-testid="stTooltipHoverTarget"] {{
+        display: flex!important;
+        width: 100%!important;
+        flex: 1 1 auto!important;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stButton"] button {{
+        max-width: 100%!important;
+        height: auto!important;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stButton"] button p,
+    section[data-testid="stSidebar"] [data-testid="stRadio"] p,
+    section[data-testid="stSidebar"] [data-testid="stCheckbox"] p {{
+        white-space: normal!important;
+        overflow-wrap: break-word!important;
+        word-break: normal!important;
         line-height: 1.25!important;
     }}
     section[data-testid="stSidebar"] [data-testid="stNumberInput"] button {{
@@ -123,21 +164,68 @@ REPLICATION_CSS = f"""
         padding-left: 0.45rem!important;
         padding-right: 0.25rem!important;
     }}
+    /* Graceful overflow handling for sidebar selectboxes (Streamlit 1.67 React Aria
+       ComboBox + BaseWeb fallback): clean ellipsis inside the single-line input and
+       balanced multi-line wrapping inside open dropdown menus. */
+    section[data-testid="stSidebar"] [data-testid="stSelectbox"] .react-aria-ComboBox [role="group"] {{
+        min-height: 2.35rem!important;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stSelectbox"] input[role="combobox"] {{
+        font-size: 0.83rem!important;
+        padding-left: 0.55rem!important;
+        padding-right: 0.35rem!important;
+        overflow: hidden!important;
+        text-overflow: ellipsis!important;
+        white-space: nowrap!important;
+        -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent 100%);
+        mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent 100%);
+    }}
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] > div {{
-        padding-left: 0.42rem!important;
-        padding-right: 0.2rem!important;
-        font-size: 0.84rem!important;
+        height: auto!important;
+        min-height: 2.35rem!important;
+        padding: 0.3rem 0.28rem 0.3rem 0.48rem!important;
+        font-size: 0.83rem!important;
+        align-items: center!important;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] > div > div:first-child {{
+        white-space: normal!important;
+        overflow: visible!important;
+        text-overflow: clip!important;
+        line-height: 1.28!important;
+        overflow-wrap: break-word!important;
+        word-break: normal!important;
+        min-width: 0!important;
+    }}
+    section[data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] > div > div:first-child div {{
+        white-space: normal!important;
+        overflow: visible!important;
+        text-overflow: clip!important;
+        line-height: 1.28!important;
     }}
     section[data-testid="stSidebar"] [data-testid="stSelectbox"] [data-baseweb="select"] svg {{
         width: 1rem!important;
         height: 1rem!important;
+        flex-shrink: 0!important;
     }}
-    /* Give the Observation selectbox enough room alongside the compact Maturity input. */
-    .st-key-rep_structure_cfg_sheet [data-testid="stHorizontalBlock"]:first-of-type > [data-testid="stColumn"]:first-child {{
-        flex: 0.8 1 0!important;
+    [role="listbox"] [role="option"],
+    [data-baseweb="popover"] [role="option"],
+    [data-baseweb="menu"] li {{
+        white-space: normal!important;
+        line-height: 1.32!important;
+        height: auto!important;
+        min-height: 2.15rem!important;
+        padding-top: 0.42rem!important;
+        padding-bottom: 0.42rem!important;
+        overflow-wrap: break-word!important;
+        word-break: normal!important;
     }}
-    .st-key-rep_structure_cfg_sheet [data-testid="stHorizontalBlock"]:first-of-type > [data-testid="stColumn"]:last-child {{
-        flex: 1.35 1 0!important;
+    [role="listbox"] [role="option"] * {{
+        white-space: normal!important;
+        overflow: visible!important;
+        text-overflow: clip!important;
+    }}
+    .st-key-rep_structure_cfg_sheet [data-testid="stHorizontalBlock"] {{
+        gap: 0.5rem!important;
     }}
     [data-testid="stElementContainer"]:has(> .stMarkdown style:only-child) {{
         display: none;
@@ -792,6 +880,9 @@ REPLICATION_CSS = f"""
         color: {COLORS["text_primary"]};
         line-height: 1.3;
         margin-bottom: 0.35rem;
+        overflow-wrap: break-word;
+        word-break: normal;
+        text-wrap: pretty;
     }}
     .rep-note-chips {{
         display: flex;
@@ -839,16 +930,23 @@ REPLICATION_CSS = f"""
     }}
     .rep-cfg-head {{
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 0.5rem;
+        gap: 0.35rem 0.5rem;
         margin-bottom: 0.45rem;
     }}
     .rep-cfg-title {{
+        min-width: 0;
+        flex: 1 1 auto;
         font-size: 0.82rem;
         font-weight: 700;
         color: {COLORS["text_primary"]};
         letter-spacing: -0.01em;
+        line-height: 1.28;
+        overflow-wrap: break-word;
+        word-break: normal;
+        text-wrap: pretty;
     }}
     .rep-cfg-badge {{
         font-family: 'JetBrains Mono', monospace;
@@ -1109,7 +1207,8 @@ REPLICATION_CSS = f"""
         color: {COLORS["text_primary"]};
         line-height: 1.25;
         white-space: normal;
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
+        word-break: normal;
     }}
     .rep-bt-v-mono {{
         font-family: 'JetBrains Mono', monospace;
@@ -1142,22 +1241,26 @@ REPLICATION_CSS = f"""
         color: {COLORS["primary_dark"]};
     }}
     section[data-testid="stSidebar"] [class*="st-key-backtest_preset_"] button {{
+        width: 100%!important;
         background: {_INFO_BG}!important;
         color: {COLORS["primary_dark"]}!important;
         border: 1px solid {_INFO_BORDER}!important;
         border-radius: 8px!important;
-        font-size: 0.7rem!important;
+        font-size: 0.75rem!important;
         font-weight: 600!important;
-        height: 2.2rem!important;
+        height: auto!important;
         min-height: 2.2rem!important;
-        padding: 0.25rem 0.3rem!important;
-        white-space: nowrap!important;
+        padding: 0.3rem 0.45rem!important;
+        white-space: normal!important;
+        line-height: 1.2!important;
         box-shadow: 0 1px 2px rgba(13, 148, 136, 0.08)!important;
         transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease!important;
     }}
     section[data-testid="stSidebar"] [class*="st-key-backtest_preset_"] button p {{
-        font-size: 0.7rem!important;
-        white-space: nowrap!important;
+        font-size: 0.75rem!important;
+        white-space: normal!important;
+        overflow-wrap: break-word!important;
+        line-height: 1.2!important;
     }}
     section[data-testid="stSidebar"] [class*="st-key-backtest_preset_"] button:hover:not(:disabled) {{
         background: {COLORS["primary"]}!important;
