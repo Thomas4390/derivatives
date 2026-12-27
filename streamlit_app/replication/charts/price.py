@@ -448,7 +448,7 @@ def attribution_figure(
     height = max(300, min(420, 210 + 34 * len(df)))
     layout = viz.base_layout(
         _attribution_title(df, base_name),
-        f"Écart au prix {base_name} (% du nominal), par brique",
+        f"Écart au prix {base_name} (% du nominal), par composante",
         f"Écart au prix {base_name} (% du nominal)",
         "",
         height=height,
@@ -722,12 +722,12 @@ def _check_label(raw: str, ts: TermSheet) -> str:
     if raw.startswith("Put européen + digital vendus"):
         return (
             f"Put européen + digital vendus, barrière {fr_pct(ts.ki_barrier, 0)} "
-            "(brique Options)"
+            "(composante Options)"
         )
     if raw.startswith("Put down-and-in"):
         return (
             f"Put down-and-in vendu, barrière {fr_pct(ts.ki_barrier, 0)} "
-            "(brique Options, Reiner-Rubinstein et correction BGK)"
+            "(composante Options, Reiner-Rubinstein et correction BGK)"
         )
     if raw.startswith("Put à la barrière"):
         return f"Put à la barrière ({fr_pct(ts.ki_barrier, 0)})"
@@ -757,7 +757,7 @@ def validation_frame(
         badge = viz.status_badge("good" if exact else "critical")
         rows.append(
             {
-                "Contrôle": f"Prix = somme des briques ({model})",
+                "Contrôle": f"Prix = somme des composantes ({model})",
                 "Monte-Carlo": fr_num(res.price, 4),
                 "Référence": fr_num(bricks, 4),
                 "Écart": fr_num(diff, 4),

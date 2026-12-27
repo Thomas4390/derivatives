@@ -78,7 +78,7 @@ __all__ = [
 ]
 
 COMPARE_VIEWS: tuple[str, ...] = (
-    "Reliefs 3D",
+    "Surfaces 3D",
     "Cartes 2D",
     "Écart (B − A)",
     "Coupes 2D",
@@ -1019,7 +1019,7 @@ def compare_reading(
         )
         parts.append(
             f"Passer de «\u00a0KI intacte\u00a0» à «\u00a0KI touchée\u00a0» efface "
-            f"la falaise sur {ki_txt} et transforme le put down-and-in en put "
+            f"la discontinuité sur {ki_txt} et transforme le put down-and-in en put "
             f"vanille à 100{NNBSP}%, ce qui lisse fortement les pics près de la "
             f"barrière{domain_note}."
         )

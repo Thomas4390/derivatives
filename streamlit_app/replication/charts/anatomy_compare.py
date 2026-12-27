@@ -73,7 +73,7 @@ __all__ = [
 
 ANATOMY_COMPARE_VIEWS: tuple[str, str, str] = (
     "Courbes et écart",
-    "Briques comparées",
+    "Composantes comparées",
     "Trajectoires dans le temps",
 )
 
@@ -787,11 +787,11 @@ def anatomy_compare_bricks_figure(
     y_lo = min(-8.0, y_lo_raw * 1.22) if y_lo_raw < 0.0 else 0.0
     y_hi = max(116.0, y_hi_raw * 1.18)
 
-    title = _compare_title(evos, "Briques comparées", "Briques par scénario")
+    title = _compare_title(evos, "Composantes comparées", "Composantes par scénario")
     layout = viz.base_layout(
         title,
         _compare_subtitle_frame(evos, init_idx, sx, clamped=clamped),
-        "Brique de la note",
+        "Composante de la note",
         f"Montant ({_PCT_NOMINAL})",
         height=_BRICKS_HEIGHT,
         legend=True,

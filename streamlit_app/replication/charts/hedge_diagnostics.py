@@ -56,7 +56,7 @@ __all__ = [
 ]
 
 GREEK_PROFILE_METRICS: tuple[str, ...] = ("Gamma", "Delta", "Vega", "Valeur")
-ARCH_VIEWS: tuple[str, ...] = ("Architecture & survie", "Frontière coût–résidu")
+ARCH_VIEWS: tuple[str, ...] = ("Architecture & échéances", "Frontière coût–résidu")
 
 HEDGE_GREEKS_FORMATS: dict[str, str] = {
     "Spot (% spot)": "trimmed:1",
@@ -195,7 +195,7 @@ def hedge_greeks_profile_figure(
         row_heights=[0.42, 0.58],
         vertical_spacing=0.14,
         subplot_titles=(
-            f"Bilan des 4 Grecs en S₀ (% du nominal, {sign_txt})",
+            f"Bilan des 4 Greeks en S₀ (% du nominal, {sign_txt})",
             f"Profil {metric} selon le spot (orientation réplication)",
         ),
     )
@@ -277,7 +277,7 @@ def hedge_greeks_profile_figure(
         )
 
     layout = viz.base_layout(
-        f"Bilan des 4 Grecs et profil {metric.lower()}",
+        f"Bilan des 4 Greeks et profil {metric.lower()}",
         f"Chocs étalons en S₀ et coupe spot ({diag.model})",
         "", "", height=620, legend=True, hovermode="closest",
     )
@@ -346,10 +346,10 @@ def hedge_architecture_table(arch: HedgeArchitecture) -> pd.DataFrame:
 
 
 def hedge_architecture_example(arch: HedgeArchitecture, ts: TermSheet) -> str:
-    """Read the dominant option leg and the first survival step of the shield."""
+    """Read the dominant option leg and the first expiry step of the hedge."""
     if not arch.legs:
         return (
-            f"Aucune option active dans le book{NNBSP}: le bouclier vega reste "
+            f"Aucune option active dans le book{NNBSP}: le hedge vega reste "
             f"à 0{NNBSP}% sur toute la vie de la note."
         )
     top = max(arch.legs, key=lambda leg: leg.vega_weight)
@@ -358,7 +358,7 @@ def hedge_architecture_example(arch: HedgeArchitecture, ts: TermSheet) -> str:
     lead = (
         f"La ligne principale est {side} {kind} K = {fr_num(top.strike_pct, 0)}"
         f"{NNBSP}%, T = {fr_years(top.maturity)} "
-        f"({fr_num(top.vega_share_pct, 1)}{NNBSP}% du bouclier)."
+        f"({fr_num(top.vega_share_pct, 1)}{NNBSP}% du hedge)."
     )
     t_first = min(leg.maturity for leg in arch.legs)
     t_last = max(leg.maturity for leg in arch.legs)
@@ -370,12 +370,12 @@ def hedge_architecture_example(arch: HedgeArchitecture, ts: TermSheet) -> str:
         )
     if t_first < T - 1e-6 and arch.vega_alive_pct.size >= 2:
         return (
-            f"{lead} Dès {fr_years(t_first)}, le bouclier recule à "
+            f"{lead} Dès {fr_years(t_first)}, le hedge vega recule à "
             f"{fr_num(float(arch.vega_alive_pct[1]), 0)}{NNBSP}% puis reste actif "
             f"jusqu’à {fr_years(T)}."
         )
     n_opts = len(arch.legs)
-    opt_w = "option court" if n_opts == 1 else "options courent"
+    opt_w = "option couvre" if n_opts == 1 else "options couvrent"
     return f"{lead} Les {n_opts} {opt_w} jusqu’à l’échéance finale ({fr_years(T)})."
 
 
@@ -386,10 +386,10 @@ def _arch_title(arch: HedgeArchitecture) -> str:
     opt_w = "option" if n_opts == 1 else "options"
     t_last = max(leg.maturity for leg in arch.legs)
     if t_last < arch.maturity - 1e-6:
-        cand = f"{n_opts} {opt_w}, bouclier éteint à {fr_years(t_last)}"
+        cand = f"{n_opts} {opt_w}, hedge expiré à {fr_years(t_last)}"
     else:
         final_share = float(arch.vega_alive_pct[-2]) if arch.vega_alive_pct.size >= 2 else 100.0
-        cand = f"{n_opts} {opt_w}, {fr_num(final_share, 0)}{NNBSP}% vivant jusqu’à T"
+        cand = f"{n_opts} {opt_w}, {fr_num(final_share, 0)}{NNBSP}% actif jusqu’à T"
     return cand if viz.visible_length(cand) <= viz.TITLE_MAX_CHARS else f"Architecture du book ({n_opts} {opt_w})"
 
 
@@ -438,7 +438,7 @@ def hedge_architecture_figure(
         cols=2,
         column_widths=[0.56, 0.44],
         horizontal_spacing=0.10,
-        subplot_titles=("Carte du book (K × T)", "Survie du bouclier dans le temps"),
+        subplot_titles=("Carte du book (K × T)", "Hedge vega actif dans le temps"),
     )
     fig.update_annotations(font={"color": viz.INK_SECONDARY, "size": 12})
     T = float(arch.maturity)
@@ -473,7 +473,7 @@ def hedge_architecture_figure(
                     hovertemplate=viz.hovertemplate(
                         "%{customdata[0]:+.3f}", "contrats",
                         context=f"K %{{x:.0f}}{NNBSP}% · T %{{y:.2f}} an<br>"
-                        f"part bouclier %{{customdata[1]:.1f}}{NNBSP}% · coût %{{customdata[2]:.3f}}{NNBSP}%",
+                        f"part hedge %{{customdata[1]:.1f}}{NNBSP}% · coût %{{customdata[2]:.3f}}{NNBSP}%",
                         name=label,
                     ),
                 ),
@@ -515,15 +515,15 @@ def hedge_architecture_figure(
         fig.add_trace(
             go.Scatter(
                 x=arch.times, y=arch.vega_alive_pct, mode="lines+markers",
-                name="Bouclier vega vivant",
+                name="Hedge vega actif",
                 line={**viz.line_style(shield_color), "shape": "hv"},
                 marker=viz.marker_style(shield_color, size=7),
                 fill="tozeroy", fillcolor=viz.fill_color("après", 0.14),
                 customdata=arch.options_alive,
                 hovertemplate=viz.hovertemplate(
-                    "%{y:.1f}", "% du bouclier",
+                    "%{y:.1f}", "% du hedge",
                     context="t = %{x:.2f} an<br>%{customdata:.0f} option(s) active(s)",
-                    name="Bouclier vega vivant",
+                    name="Hedge vega actif",
                 ),
             ),
             row=1, col=2,
@@ -542,17 +542,17 @@ def hedge_architecture_figure(
         fig.add_trace(
             go.Scatter(
                 x=arch.times, y=arch.vega_alive_pct, mode="lines",
-                name="Bouclier vega vivant",
+                name="Hedge vega actif",
                 line={**viz.line_style(viz.INK_MUTED, "dash"), "shape": "hv"},
                 hovertemplate=viz.hovertemplate(
-                    "%{y:.0f}", "% du bouclier", context="t = %{x:.2f} an<br>0 option active",
-                    name="Bouclier vega vivant",
+                    "%{y:.0f}", "% du hedge", context="t = %{x:.2f} an<br>0 option active",
+                    name="Hedge vega actif",
                 ),
             ),
             row=1, col=2,
         )
         fig.add_annotation(
-            x=0.5, y=0.5, xref="x2 domain", yref="y2 domain", text="Bouclier nul (0 option)",
+            x=0.5, y=0.5, xref="x2 domain", yref="y2 domain", text="Aucun hedge (0 option)",
             showarrow=False, font={"color": viz.INK_SECONDARY, "size": 12}, bgcolor=viz.SURFACE,
         )
 
@@ -575,7 +575,7 @@ def hedge_architecture_figure(
         )
 
     layout = viz.base_layout(
-        _arch_title(arch), f"Carte K × T et survie du bouclier ({arch.model})",
+        _arch_title(arch), f"Carte K × T et échéances du hedge ({arch.model})",
         "", "", height=500, legend=True, hovermode="closest",
     )
     legend_right(layout, title="<b>Book</b>", right_margin=210)
@@ -600,7 +600,7 @@ def hedge_architecture_figure(
         tickvals=t_ticks, ticktext=t_labels, range=[0.0, 1.03 * T], row=1, col=2,
     )
     fig.update_yaxes(
-        title={"text": "Bouclier vega vivant (% initial)"},
+        title={"text": "Hedge vega actif (% initial)"},
         range=[0.0, 114.0], tickvals=[0, 25, 50, 75, 100], row=1, col=2,
     )
     return fig

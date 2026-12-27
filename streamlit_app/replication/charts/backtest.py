@@ -159,7 +159,7 @@ def _risk_marker_positions(
 
 MODE_LABELS: dict[str, str] = {
     "variance": "Variance minimale",
-    "buckets": "Appariement des buckets",
+    "buckets": "Bucket matching",
 }
 SUBSET_LABELS: dict[str, str] = {
     "called": "Rappelées avant l’échéance",
@@ -781,18 +781,18 @@ _TERMS: tuple[tuple[str, str, str], ...] = (
         "Prime moins flux de la note",
         (
             "Prime encaissée moins les flux actualisés de la note. Proche de 0 quand "
-            "le rejeu suit le modèle du prix (bruit Monte-Carlo)."
+            "le backtest suit le modèle du prix (bruit Monte-Carlo)."
         ),
     ),
     (
         "half_spread",
-        "Coût en demi-fourchette",
-        "Σ demi-fourchette × |quantité|, payé à la mise en place.",
+        "Coût en demi-spread",
+        "Σ demi-spread bid-ask × |quantité|, payé à la mise en place.",
     ),
     (
         "vanilla_gap",
         "Écart modèle contre marché",
-        "Valeur des vanilles sous le modèle de rejeu, moins leur prix mid coté.",
+        "Valeur des vanilles sous le modèle de backtest, moins leur prix mid coté.",
     ),
     (
         "unwind",
@@ -842,7 +842,7 @@ def terms_table(result: BacktestResult, unwind: float | None = None) -> pd.DataF
 
 _WATERFALL_BRICKS: tuple[tuple[str, str, str], ...] = (
     ("premium", "Prime", "prime"),
-    ("half_spread", "Demi-<br>fourchette", "coût en demi-fourchette"),
+    ("half_spread", "Demi-<br>spread", "coût en demi-spread"),
     ("vanilla_gap", "Écart<br>vanilles", "écart modèle contre marché"),
     ("unwind", "Débouclage<br>au rappel", "débouclage au rappel"),
     ("underlying", "Sous-<br>jacent", "jambe sous-jacent"),
@@ -1345,7 +1345,7 @@ def matrix_figure(mat: pd.DataFrame, mode: str) -> go.Figure:
             zmax=float(z.max()),
             hovertemplate=viz.hovertemplate(
                 f"%{{z:.2f}}{NNBSP}% du nominal",
-                context="construit sous %{y}, rejoué sous %{x}",
+                context="construit sous %{y}, backtesté sous %{x}",
             ),
             **style,
         )
@@ -1365,7 +1365,7 @@ def matrix_figure(mat: pd.DataFrame, mode: str) -> go.Figure:
     layout = viz.base_layout(
         title,
         f"Écart type du P&L couvert · {MODE_LABELS[mode].lower()}",
-        "Modèle de rejeu (le monde)",
+        "Modèle de backtest (marché)",
         "Modèle de construction",
         height=360,
     )
@@ -1381,7 +1381,7 @@ def matrix_table(mat: pd.DataFrame) -> pd.DataFrame:
         [
             {
                 "Construction": build,
-                "Rejeu": replay,
+                "Backtest": replay,
                 "Écart type (% nominal)": float(mat.loc[build, replay]),
             }
             for build in mat.index
@@ -1396,7 +1396,7 @@ def matrix_example(mat: pd.DataFrame) -> str:
     build = next((b for b in mat.index if b != world), mat.index[0])
     off, own = float(mat.loc[build, world]), float(mat.loc[world, world])
     return (
-        f"Cellule construite sous {build}, rejouée sous {world}{NNBSP}: écart type "
+        f"Cellule construite sous {build}, backtestée sous {world}{NNBSP}: écart type "
         f"{fr_num(off, 2)}{NNBSP}% du nominal, contre {fr_num(own, 2)}{NNBSP}% pour "
-        f"la couverture construite sous {world}, dans le même monde."
+        f"le hedge construit sous {world}, dans le même marché."
     )

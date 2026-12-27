@@ -800,7 +800,7 @@ def anatomy_animated_figure(
                     float(put_all[init_idx, spot_idx]),
                 ],
                 mode="markers",
-                name="Briques à Sₜ",
+                name="Composantes à Sₜ",
                 showlegend=False,
                 marker={
                     "color": [viz.DIVERGING_COOL, viz.DIVERGING_WARM],
@@ -894,7 +894,7 @@ def anatomy_animated_figure(
                     float(put_all[init_idx, spot_idx]),
                 ],
                 mode="markers",
-                name="Briques à Sₜ",
+                name="Composantes à Sₜ",
                 showlegend=False,
                 marker={
                     "color": [
@@ -1671,7 +1671,7 @@ def issuer_waterfall_animated_figure(
     layout = viz.base_layout(
         title0,
         sub0,
-        "Brique de la note",
+        "Composante de la note",
         f"Montant ({_PCT_NOMINAL})",
         height=_WATERFALL_HEIGHT,
     )
@@ -1687,7 +1687,7 @@ def issuer_waterfall_animated_figure(
         ticktext=labels0,
         tickangle=0,
         title={
-            "text": "Brique de la note",
+            "text": "Composante de la note",
             "standoff": 14,
             "font": {"color": viz.INK_SECONDARY, "size": 12},
         },
@@ -2375,8 +2375,8 @@ def anatomy_time_trajectory_figure(evo: AnatomyEvolution, spot_pct: float) -> go
     title = _fit_candidates(
         [
             f"Trajectoire à Sₜ = {_fmt_spot(sx)} ({evo.scenario.short_label})",
-            f"Trajectoire des briques (Sₜ = {_fmt_spot(sx)})",
-            "Trajectoire des briques dans le temps",
+            f"Trajectoire des composantes (Sₜ = {_fmt_spot(sx)})",
+            "Trajectoire des composantes dans le temps",
         ],
         viz.TITLE_MAX_CHARS,
     )
@@ -2391,7 +2391,7 @@ def anatomy_time_trajectory_figure(evo: AnatomyEvolution, spot_pct: float) -> go
         ],
         viz.SUBTITLE_MAX_CHARS,
     )
-    sub_l2 = f"Briques empilées vs coût et estimée ({_PCT_NOMINAL})"
+    sub_l2 = f"Composantes empilées vs coût et estimée ({_PCT_NOMINAL})"
     layout = viz.base_layout(
         title,
         f"{sub_l1}<br>{sub_l2}",
@@ -2402,7 +2402,7 @@ def anatomy_time_trajectory_figure(evo: AnatomyEvolution, spot_pct: float) -> go
         hovermode="x unified",
         hover_title="<b>t = %{x:.2f} an</b>",
     )
-    legend_right(layout, title="<b>Briques</b>", right_margin=225)
+    legend_right(layout, title="<b>Composantes</b>", right_margin=225)
     y_pool = [
         np.array([0.0, 100.0], dtype=np.float64),
         pos_top,

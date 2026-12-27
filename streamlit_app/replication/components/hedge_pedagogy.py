@@ -126,7 +126,7 @@ def render_stepwise_guide(model: str, mode: str, *, view: str | None = None) -> 
     else:
         axis_text = (
             f"Sous {model}, le smile de volatilité varie selon le strike et "
-            "l’échéance. La vue par défaut affiche le relief 3D avant et après "
+            "l’échéance. La vue par défaut affiche la surface 3D avant et après "
             "couverture avec le marqueur de chaque option ajoutée, et les "
             "paramètres d’affichage donnent aussi la Carte K × T et le Profil 2D."
         )
@@ -148,12 +148,12 @@ def render_stepwise_guide(model: str, mode: str, *, view: str | None = None) -> 
 
     if view == RELIEF:
         read_col = (
-            "Interpréter le relief 3D et le résiduel",
+            "Interpréter la surface 3D et le résiduel",
             (
-                "En haut, les deux reliefs 3D partagent la même échelle"
+                "En haut, les deux surfaces 3D partagent la même échelle"
                 f"{NNBSP}: la note seule à gauche et le résiduel à droite, avec un "
                 "losange sarcelle sur l’option ajoutée. En bas, la courbe part de "
-                f"100{NNBSP}% et tend vers 0{NNBSP}% à mesure que le relief s’aplatit."
+                f"100{NNBSP}% et tend vers 0{NNBSP}% à mesure que la surface s’aplatit."
             ),
         )
     elif view == MAP:
@@ -224,9 +224,9 @@ def render_profile_guide(
             )
     elif ts.kind == "reverse_convertible":
         barrier_note = (
-            "À l’approche de la barrière KI, la falaise du put activant "
+            "À l’approche de la barrière KI, la discontinuité du put activant "
             "engendre un pic de gamma et un basculement de vega. Placer des "
-            "puts près de ce seuil courbe la couverture face à un choc baissier."
+            "puts près de ce seuil courbe le hedge face à un choc baissier."
         )
     else:
         barrier_note = (
@@ -287,7 +287,7 @@ def render_profile_guide(
     profile_col = metric_notes.get(metric, metric_notes["Gamma"])
 
     cols = (
-        ("Bilan des 4 Grecs en S₀", balance_note),
+        ("Bilan des 4 Greeks en S₀", balance_note),
         ("Zones de convexité et arbitrage Gamma–Theta", barrier_note),
         (f"Lire le profil spot ({metric})", profile_col),
     )
@@ -300,7 +300,7 @@ def render_profile_guide(
     )
     st.markdown(
         _card_html(
-            "Guide de lecture · Bilan des Grecs et profil spot",
+            "Guide de lecture · Bilan des Greeks et profil spot",
             cols,
             takeaway,
         ),
@@ -309,9 +309,9 @@ def render_profile_guide(
 
 
 def render_frontier_guide(
-    mode: str, *, view: str = "Architecture & survie"
+    mode: str, *, view: str = "Architecture & échéances"
 ) -> None:
-    """Pedagogical card below Chart 3 (architecture & survival, or frontier)."""
+    """Pedagogical card below Chart 3 (architecture & expiries, or frontier)."""
     if view == "Frontière coût–résidu":
         if mode == "manual":
             mode_col = (
@@ -331,7 +331,7 @@ def render_frontier_guide(
                     "alors que le mode variance minimale régresse le payoff terminal "
                     "sur des trajectoires simulées. Son losange orange peut donc se "
                     "placer au-dessus de la frontière vega tout en réduisant mieux "
-                    "la dispersion du résultat."
+                    "la dispersion du P&L."
                 ),
             )
         else:
@@ -339,7 +339,7 @@ def render_frontier_guide(
                 "Rôle du poids du coût",
                 (
                     "Chaque point de la courbe violette correspond à une pénalité "
-                    "différente sur la demi-fourchette. Augmenter le poids du coût "
+                    "différente sur le demi-spread bid-ask. Augmenter le poids du coût "
                     "déplace le book vers la gauche (moins cher) au prix d’un "
                     "résidu un peu plus élevé (vers le haut)."
                 ),
@@ -349,10 +349,10 @@ def render_frontier_guide(
             (
                 "Origine du coût de mise en place",
                 (
-                    "Acheter ou vendre une option liquide coûte sa demi-fourchette "
-                    "bid-ask, pondérée par la quantité absolue |q|. Les options "
-                    "très hors de la monnaie ou à longue échéance affichent des "
-                    "fourchettes plus larges, qui rognent la marge d’émission."
+                    "Acheter ou vendre une option liquide coûte son demi-spread "
+                    "bid-ask, pondéré par la quantité absolue |q|. Les options "
+                    "très OTM ou à longue échéance affichent des "
+                    "spreads plus larges, qui rognent la marge d’émission."
                 ),
             ),
             mode_col,
@@ -370,9 +370,9 @@ def render_frontier_guide(
         )
         takeaway = (
             "Point clé pour le desk"
-            f"{NNBSP}: la couverture réelle est toujours un arbitrage économique "
+            f"{NNBSP}: le hedge réel est toujours un arbitrage économique "
             "entre précision des sensibilités et coûts de transaction. Le dernier "
-            "décile de vega coûte souvent plus cher en fourchette qu’il ne "
+            "décile de vega coûte souvent plus cher en spread qu’il ne "
             "protège en risque."
         )
         st.markdown(
@@ -389,23 +389,23 @@ def render_frontier_guide(
         calendar_note = (
             "L’escalier violet à droite part de 100"
             f"{NNBSP}% en t = 0 et chute à chaque échéance de vos jambes "
-            "manuelles. Choisir des échéances trop courtes laisse la note nue "
-            "en fin de vie, alors que des options trop longues survivent à un "
+            "manuelles. Choisir des échéances trop courtes laisse la note non hedgée "
+            "en fin de vie, alors que des options trop longues restent ouvertes après un "
             "rappel anticipé."
         )
     elif mode == "variance":
         calendar_note = (
             "En variance minimale, la régression sélectionne les maturités qui "
             "expliquent le mieux le P&L simulé. L’escalier violet montre "
-            "précisément quand ce bouclier s’éteint face aux observations et "
+            "précisément quand ce hedge expire face aux observations et "
             "au premier rappel de la note."
         )
     else:
         calendar_note = (
             "L’optimiseur par buckets place souvent des vanilles sur plusieurs "
             "échéances intermédiaires pour épouser la structure par terme du "
-            "vega. Chaque marche à droite marque la date exacte où une partie "
-            "du bouclier expire (décalage de maturité)."
+            "vega. Chaque palier à droite marque la date exacte où une partie "
+            "du hedge expire (décalage de maturité)."
         )
 
     cols = (
@@ -420,12 +420,12 @@ def render_frontier_guide(
                 "fond discret signale où se concentre le vega de la note."
             ),
         ),
-        ("Survie du bouclier et décalage de maturité", calendar_note),
+        ("Échéances du hedge et décalage de maturité", calendar_note),
         (
             "Pont vers le Backtester 3D dynamique",
             (
                 "Les dates de chute de l’escalier annoncent exactement les "
-                "marches de dissipation visibles dans l’onglet Backtester"
+                "paliers d’expiration visibles dans l’onglet Backtester"
                 f"{NNBSP}: dès qu’une vanille expire (Tₘ ≤ t), elle ne protège "
                 "plus contre un choc ultérieur de spot ou de volatilité."
             ),
@@ -433,13 +433,13 @@ def render_frontier_guide(
     )
     takeaway = (
         "Point clé pour le desk"
-        f"{NNBSP}: couvrir une note structurée n’est pas seulement choisir "
+        f"{NNBSP}: hedger une note structurée n’est pas seulement choisir "
         "les bons strikes à t = 0, c’est aussi gérer le calendrier d’expiration "
         "des vanilles face aux dates de rappel et à l’échéance finale."
     )
     st.markdown(
         _card_html(
-            "Guide de lecture · Architecture du book et survie du bouclier",
+            "Guide de lecture · Architecture du book et échéances du hedge",
             cols,
             takeaway,
         ),

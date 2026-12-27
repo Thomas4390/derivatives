@@ -88,7 +88,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Titre obligataire qui ne verse aucun coupon intermédiaire et "
             "rembourse le capital garanti à l’échéance, valorisé par "
             "actualisation au taux sans risque.",
-            "C’est la brique socle du panneau 1, plate en fonction du spot "
+            "C’est la composante socle du panneau 1, plate en fonction du spot "
             "courant Sₜ et identique sous tous les modèles. Quand le temps t "
             "avance vers l’échéance T, sa valeur remonte régulièrement vers "
             "son remboursement final (effet pull-to-par).",
@@ -101,8 +101,8 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "vanille ATM activé.",
             "Sa contribution est négative (courbe ou barre rouge) car "
             "l’investisseur cède ce risque de baisse pour financer les coupons. "
-            "Près de l’échéance, la transition en KI se raidit en falaise, "
-            "tandis que dans le scénario barrière déjà touchée la brique passe "
+            "Près de l’échéance, la transition en KI se raidit en discontinuité, "
+            "tandis que dans le scénario barrière déjà touchée la composante passe "
             "en «\u00a0Put vanille activé\u00a0» avec une pente lisse sous "
             f"100{NNBSP}%.",
             kinds=("phoenix", "reverse_convertible"),
@@ -115,7 +115,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Sa contribution apparaît en bleu positif car recevoir le pair "
             "plus tôt économise l’actualisation entre la date de rappel et "
             "l’échéance finale. Les coupons futurs perdus en cas de rappel "
-            "sont déjà déduits dans la brique Coupons, ce qui évite toute "
+            "sont déjà déduits dans la composante Coupons, ce qui évite toute "
             "confusion de signe.",
             kinds=("phoenix",),
         ),
@@ -125,7 +125,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "sous-jacent clôture au-dessus du seuil de coupon. L’effet mémoire "
             "met en réserve les coupons manqués pour les rattraper dès le "
             "prochain franchissement.",
-            "La brique bleue décroît par paliers sur la trajectoire temporelle "
+            "La composante bleue décroît par paliers sur la trajectoire temporelle "
             "à chaque détachement passé. Au-dessus du seuil de rappel, la "
             "probabilité de sortie anticipée réduit le nombre de coupons "
             "restants espérés, tandis que des coupons en mémoire relèvent "
@@ -144,7 +144,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
         ),
         _entry(
             "Call ATM et call plafond",
-            "Le call acheté à la monnaie (ATM, strike S₀) délivre la "
+            "Le call acheté ATM (strike S₀) délivre la "
             "participation à la hausse du sous-jacent. Lorsqu’un plafond "
             "existe, un call vendu au strike plafond forme un call spread qui "
             "borne le gain maximal.",
@@ -156,13 +156,13 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
         ),
         _entry(
             "Coût de réplication",
-            "Somme exacte des briques valorisées au taux sans risque "
+            "Somme exacte des composantes valorisées au taux sans risque "
             "(obligation zéro-coupon, options et coupons), représentant le "
             "coût théorique de fabrication de la note pour le desk.",
             "C’est la courbe noire pleine du panneau 3 et de la trajectoire "
             "temporelle, ainsi que le premier sous-total de la cascade. Elle "
             "vérifie à chaque instant t et chaque spot Sₜ l’identité exacte "
-            "avec les briques élémentaires.",
+            "avec les composantes élémentaires.",
         ),
         _entry(
             "Financement émetteur (spread)",
@@ -183,7 +183,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "C’est la courbe nette en panneau 3, la barre encadrée de la "
             "cascade et la grandeur comparée en mode multi-scénarios. En cours "
             "de vie, la balance financement la présente comme valeur de marché "
-            "(dette émetteur) face aux briques actives.",
+            "(dette émetteur) face aux composantes actives.",
         ),
         _entry(
             "Marge émetteur et écart au pair",
@@ -304,7 +304,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Valorisation de la note en pourcentage du nominal en fonction du "
             "spot S (en pourcentage de S₀) et du temps restant τ jusqu’à "
             "l’échéance.",
-            "Le relief 3D à gauche donne l’intuition des pentes et des zones "
+            "La surface 3D à gauche donne l’intuition des pentes et des zones "
             "courbes, tandis que la carte 2D à droite partage la même échelle "
             "de couleur pour lire des niveaux exacts sans perspective.",
         ),
@@ -316,19 +316,19 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "devient nettement plus abrupt.",
         ),
         _entry(
-            "Falaise de la barrière KI",
+            "Discontinuité de la barrière KI",
             "Rupture de valeur autour de la barrière activante KI lorsque le "
             "remboursement bascule entre le pair et la baisse du sous-jacent.",
-            "La ligne noire tracée sur le relief et sur la carte 2D suit la "
+            "La ligne noire tracée sur la surface et sur la carte 2D suit la "
             "barrière KI. À courte maturité restante, les courbes de niveau "
-            "s’y écrasent en falaise verticale, concentrant delta et gamma.",
+            "s’y écrasent en discontinuité verticale, concentrant delta et gamma.",
             kinds=("phoenix", "reverse_convertible"),
         ),
         _entry(
             "Plancher de protection et plafond",
             "Valeur minimale actualisée assurée par le zéro-coupon sous S₀ et "
             "coude de participation haussière jusqu’au plafond éventuel.",
-            "Sous S₀, le relief repose sur le plancher obligataire qui remonte "
+            "Sous S₀, la surface repose sur le plancher obligataire qui remonte "
             "vers le niveau garanti quand τ diminue. Au-dessus de S₀, la pente "
             "suit la participation puis s’aplatit au plafond.",
             kinds=("capital_protected",),
@@ -400,7 +400,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Barrières KI, seuils de coupon, seuils de rappel ou plafond qui "
             "concentrent la convexité, par contraste avec les extrêmes où le "
             "payoff devient linéaire ou quasi certain.",
-            "Les lignes verticales pointillées repèrent les zones de relief "
+            "Les lignes verticales pointillées repèrent les zones d’écart "
             "maximal. Aux extrêmes, la propriété de martingale fait converger "
             "tous les modèles vers le même prix et ramène ΔV vers zéro.",
         ),
@@ -462,7 +462,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
         ),
         _entry(
             "Zéro-coupon invariant",
-            "Brique obligataire qui ne dépend que du taux sans risque et de "
+            "Composante obligataire qui ne dépend que du taux sans risque et de "
             "l’échéance, et conserve donc exactement la même valeur sous tous "
             "les modèles.",
             "Son écart face à la référence vaut toujours zéro. Il s’annule "
@@ -471,7 +471,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
         ),
         _entry(
             "Contribution Δ Options",
-            "Écart de valeur de la brique optionnelle entre le modèle analysé "
+            "Écart de valeur de la composante optionnelle entre le modèle analysé "
             "et la référence, exprimé en pourcentage du nominal.",
             "Les barres rouges isolent l’impact du skew, des sauts et de la "
             "volatilité stochastique sur les options intégrées à la note.",
@@ -528,8 +528,8 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Décalage parallèle de la volatilité de marché (en points de vol) "
             "autour de la ligne pointillée «\u00a0Vol marché\u00a0» (Δσ = 0). "
             "La pente du delta selon Δσ reflète le vanna (∂²V / ∂S ∂σ).",
-            "Lire le relief le long de Δσ montre comment une hausse de "
-            "volatilité étale les falaises de barrière et déplace le delta "
+            "Lire la surface le long de Δσ montre comment une hausse de "
+            "volatilité étale les discontinuités de barrière et déplace le delta "
             "directionnel du book.",
         ),
         _entry(
@@ -538,7 +538,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "intacte ou touchée, coupons accumulés en mémoire, ou variante "
             "sans plafond).",
             "L’état acquis transforme la géométrie des Greeks (disparition de "
-            "la falaise KI dès qu’elle est touchée). En suivi continu intact, "
+            "la discontinuité KI dès qu’elle est touchée). En suivi continu intact, "
             "la bande grisée S ≤ KI est exclue car incompatible avec l’état.",
         ),
         _entry(
@@ -557,7 +557,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Échelle synchronisée multi-scénarios",
             "Verrouillage d’une même borne verticale et d’une même palette "
             "centrée sur zéro pour tous les scénarios comparés à chaque date t.",
-            "En vues Reliefs 3D et Cartes 2D, des couleurs identiques "
+            "En vues Surfaces 3D et Cartes 2D, des couleurs identiques "
             "correspondent exactement aux mêmes amplitudes, évitant tout "
             "biais d’échelle entre panneaux.",
         ),
@@ -584,7 +584,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Réutilisation des mêmes tirages aléatoires pour simuler tous les "
             "scénarios comparés sur la même grille.",
             "Les CRN éliminent le bruit numérique dans B − A afin que chaque "
-            "relief mesure l’effet pur d’un franchissement de barrière, de la "
+            "surface mesure l’effet pur d’un franchissement de barrière, de la "
             "mémoire de coupons ou d’un plafond.",
         ),
         _entry(
@@ -602,7 +602,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Sensibilité de la note à un choc de +1 point appliqué à une seule "
             "cotation de volatilité implicite de strike K et d’échéance T, en "
             "pourcentage du nominal par point de vol.",
-            "Les reliefs rouges (vega positif) et bleus (vega négatif) "
+            "Les pics rouges (vega positif) et bleus (vega négatif) "
             "localisent exactement quels strikes et maturités portent le "
             "risque de volatilité à couvrir dans l’onglet Couvrir.",
         ),
@@ -658,8 +658,8 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Hausse de la volatilité implicite lorsque le strike baisse sous "
             "le spot, reflétant la cherté des puts protecteurs et la "
             "corrélation négative entre spot et volatilité.",
-            "Sur le relief 3D comme sur les courbes de niveau, l’aile gauche "
-            "(strikes bas) s’élève nettement au-dessus de la monnaie.",
+            "Sur la surface 3D comme sur les courbes de niveau, l’aile gauche "
+            "(strikes bas) s’élève nettement au-dessus de l’ATM.",
         ),
         _entry(
             "Structure par terme",
@@ -681,7 +681,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
         _entry(
             "Plan plat GBM contre surface calibrée",
             "Contraste entre un modèle à volatilité constante (GBM) qui ne "
-            "lit qu’un niveau plat à la monnaie et les modèles calibrés sur "
+            "lit qu’un niveau plat ATM et les modèles calibrés sur "
             "toute la nappe.",
             "Ignorer la pente du skew conduit GBM à sous-estimer le prix des "
             "options basses qui gouvernent le risque de barrière.",
@@ -691,11 +691,11 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
     "hedge_buckets_chart": (
         _entry(
             "Couverture statique par options vanilles",
-            "Panier d’options européennes liquides (calls et puts) choisi pour "
+            "Portefeuille d’options européennes liquides (calls et puts) choisi pour "
             "compenser l’exposition en vega par bucket de la note vendue.",
-            "Le relief Avant (note seule) et le relief Après (résiduel) "
-            f"partagent la même échelle{NNBSP}: une couverture efficace aplatit "
-            "progressivement le relief de droite étape après étape.",
+            "La surface Avant (note seule) et la surface Après (résiduel) "
+            f"partagent la même échelle{NNBSP}: un hedge efficace aplatit "
+            "progressivement la surface de droite étape après étape.",
         ),
         _entry(
             "Résiduel de vega (norme L2)",
@@ -710,7 +710,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Option vanille (sens achat ou vente, quantité, strike K et "
             "maturité T) qui entre dans le portefeuille à l’étape courante.",
             "Le marqueur sarcelle pointe le strike et l’échéance de l’option "
-            "sur le relief résiduel, montrant que chaque vanille agit "
+            "sur la surface résiduelle, montrant que chaque vanille agit "
             "prioritairement dans sa zone locale.",
         ),
         _entry(
@@ -733,7 +733,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
     ),
     "hedge_profile_chart": (
         _entry(
-            "Bilan des 4 Grecs en S₀ (chocs étalons)",
+            "Bilan des 4 Greeks en S₀ (chocs étalons)",
             f"Impacts P&L comparables en pourcentage du nominal à S₀ pour "
             f"Delta (+5{NNBSP}% spot), Gamma (±10{NNBSP}% spot), Vega (+5 pts "
             "vol) et Theta (1 mois), en signe du desk.",
@@ -781,19 +781,19 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "Carte du book (K × T) et poids en vega",
             "Positionnement de chaque option active par strike (% du spot) et "
             "échéance (années), avec un diamètre proportionnel à sa "
-            "contribution au bouclier vega.",
+            "contribution au hedge vega.",
             "Sur le panneau gauche, sarcelle désigne un achat, orange une "
             "vente, un cercle un call et un losange un put. Sous modèles à "
             "smile 2D, le fond discret situe le vega de la note.",
         ),
         _entry(
-            "Escalier de survie du bouclier vega",
+            "Profil d’échéance du hedge vega",
             "Courbe en marches mesurant, pour chaque instant t entre 0 et T, "
             "la fraction du poids vega initial encore portée par des options "
             "non expirées.",
             f"Sur le panneau droit, l’escalier part de 100{NNBSP}% en t = 0 "
             "et recule à chaque échéance de vanille, révélant les périodes où "
-            "la note reste partiellement ou totalement nue.",
+            "la note reste partiellement ou totalement non hedgée.",
         ),
         _entry(
             "Décalage de maturité et calendrier de la note",
@@ -802,22 +802,22 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "premier rappel et maturité finale T).",
             "Les repères verticaux pointillés et la zone grisée avant le "
             "premier rappel montrent si les options expirent trop tôt avant T "
-            "ou risquent de survivre à un rappel anticipé.",
+            "ou risquent de rester ouvertes après un rappel anticipé.",
         ),
         _entry(
             "Frontière efficace coût–résidu (vue secondaire)",
             "Courbe de Pareto regroupant les portefeuilles de l’optimiseur "
             "qui atteignent le plus faible résiduel de vega pour chaque "
-            "niveau de coût en demi-fourchettes.",
+            "niveau de coût en demi-spread bid-ask.",
             "Accessible dans les paramètres d’affichage de l’architecture, "
             "elle situe le book courant face aux portefeuilles optimaux et au "
             f"cadre du défi manuel (coût sous 0,30{NNBSP}%, résiduel sous "
             f"30{NNBSP}%).",
         ),
         _entry(
-            "Coût de mise en place (demi-fourchettes)",
+            "Coût de mise en place (demi-spread bid-ask)",
             "Coût de transaction supporté à l’ouverture du book, somme des "
-            "demi-fourchettes achat-vente pondérées par la quantité absolue "
+            "demi-spreads bid-ask pondérés par la quantité absolue "
             "de chaque option négociée.",
             "Indiqué au survol de chaque bulle et dans le tableau des lignes, "
             "ce coût pèse directement sur la marge d’émission et guide "
@@ -836,7 +836,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "toute l’animation afin de suivre la perte de résistance.",
         ),
         _entry(
-            "Dissipation du bouclier au choc actif",
+            "Évolution du hedge au choc actif",
             "Courbe inférieure mesurant, au scénario de crise actif, "
             "l’évolution du P&L net couvert face à la note seule au fil du "
             "temps écoulé t.",
@@ -850,8 +850,8 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "écoulé atteint sa maturité Tₘ, retirant immédiatement sa "
             "protection contre les chocs ultérieurs.",
             "Les traits verticaux pointillés («\u00a0exp. N opt.\u00a0») "
-            "localisent chaque palier de dissipation sur la courbe du bas et "
-            "expliquent les décrochages soudains du relief couvert.",
+            "localisent chaque palier d’expiration sur la courbe du bas et "
+            "expliquent les décrochages soudains de la surface couverte.",
         ),
         _entry(
             "Régime de barrière KI (intacte contre touchée)",
@@ -869,7 +869,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "strike initial (gamma positif) et le plafond éventuel (gamma "
             "négatif) au fil du temps restant.",
             "À mesure que l’échéance approche, les pentes autour du plancher "
-            "et du plafond se raidissent sur le relief 3D, testant la tenue "
+            "et du plafond se raidissent sur la surface 3D, testant la tenue "
             "des calls statiques du book.",
             kinds=("capital_protected",),
         ),
@@ -923,7 +923,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "vanilles tenues jusqu’à leur propre échéance, ou vanilles "
             "revendues au prix de marché dès un rappel anticipé.",
             "Sur une note rappelable, conserver les vanilles après un rappel "
-            "crée une position nue qui gonfle la queue à 99"
+            "crée une position non hedgée qui gonfle la queue à 99"
             f"{NNBSP}%. Les déboucler au rappel (courbe tiretée et barres "
             "claires) réduit nettement la VaR et la CVaR.",
         ),
@@ -950,7 +950,7 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
         _entry(
             "Valeur de la note (courbe noire)",
             "Valorisation mark-to-market de la note à chaque date du scénario "
-            "rejoué, en pourcentage du nominal.",
+            "simulé, en pourcentage du nominal.",
             "Ses amples oscillations au fil du spot et des barrières servent "
             "de référence pour juger combien les books couverts restent "
             "proches de zéro.",
@@ -963,11 +963,11 @@ CHART_GLOSSARY: dict[str, tuple[GlossaryEntry, ...]] = {
             "chocs de marché et les franchissements de barrière.",
         ),
         _entry(
-            "Book statique et survie des vanilles au rappel",
-            "Couverture initiale (vanilles et sous-jacent) mise en place à "
-            "t = 0 puis laissée figée sans réajustement ni débouclage.",
-            "Elle suit la note en moyenne tant qu’elle reste vivante, mais "
-            "après un rappel anticipé (★) la note s’éteint tandis que les "
+            "Book statique et vanilles ouvertes après rappel",
+            "Hedge initial (vanilles et sous-jacent) mis en place à "
+            "t = 0 puis laissé figé sans réajustement ni débouclage.",
+            "Il suit la note en moyenne tant qu’elle reste active, mais "
+            "après un rappel anticipé (★) la note prend fin tandis que les "
             "vanilles restent ouvertes et exposent le desk au marché seul.",
         ),
         _entry(
@@ -1040,7 +1040,7 @@ def _dynamic_note(term: str, ts: TermSheet) -> str | None:
     if term in (
         "Put down-and-in / Put vanille activé",
         "Barrière KI (◆) et mode de suivi",
-        "Falaise de la barrière KI",
+        "Discontinuité de la barrière KI",
         "Régime de barrière KI (intacte contre touchée)",
     ):
         return (

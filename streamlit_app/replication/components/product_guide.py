@@ -397,8 +397,8 @@ def _phoenix_markdown(ts: TermSheet) -> str:
         t("**Typical scenarios**", "**Scénarios types**"),
         _phoenix_scenarios(ts, cpn, n_dates, k1, t1),
         t(
-            "**Who pays such a high coupon?** The note splits into simple bricks:",
-            f"**Qui paie un coupon aussi élevé{NNBSP}?** La note se démonte en briques "
+            "**Who pays such a high coupon?** The note splits into simple components:",
+            f"**Qui paie un coupon aussi élevé{NNBSP}?** La note se décompose en éléments "
             f"simples{NNBSP}:",
         ),
         "\n".join(
@@ -449,7 +449,7 @@ def _phoenix_markdown(ts: TermSheet) -> str:
             "sa marge, **finance** le coupon. C’est pourquoi une barrière plus basse "
             f"finance un coupon plus faible{NNBSP}: l’assurance couvre un krach plus "
             "rare, et elle vaut donc moins (voir l’encadré sous la vue "
-            f"{quote('Compromis de structuration')} du relief 3D, onglet "
+            f"{quote('Compromis de structuration')} de la surface 3D, onglet "
             f"{quote('1 · Structurer')}).",
         ),
         _win_lose(

@@ -91,7 +91,7 @@ SKEW_MODELS: tuple[str, ...] = ("GBM", "Heston")
 MATRIX_MAX_MODELS = 3
 _MATRIX_MODELS_KEY = _KEY + "matrix_models"
 _MATRIX_INTRO = (
-    "Chaque modèle construit sa couverture, rejouée dans le monde de chaque "
+    "Chaque modèle construit son hedge, backtesté dans le marché de chaque "
     "modèle. Trois modèles au plus, car le calcul croît comme le carré du nombre "
     "de modèles."
 )
@@ -141,7 +141,7 @@ def model_risk(ts: TermSheet, ts_key: str, mode: str) -> pd.DataFrame:
     models = matrix_models()
     n = len(models)
     with st.spinner(
-        f"Matrice de risque de modèle ({MODE_LABELS[mode].lower()}, {n * n} rejeux)…"
+        f"Matrice de risque de modèle ({MODE_LABELS[mode].lower()}, {n * n} backtests)…"
     ):
         return _matrix(ts_key + mode, ts, mode, models)
 
@@ -272,7 +272,7 @@ def _rho_note(ts: TermSheet, ts_key: str, model: str, skew: float | None) -> str
 
 _MODE_BADGES: dict[str, str] = {
     "Construction manuelle": "Manuel",
-    "Appariement des buckets": "Buckets",
+    "Bucket matching": "Buckets",
     "Variance minimale": "Variance min.",
 }
 
@@ -299,14 +299,14 @@ def book_summary_card(
         if abs(underlying_qty) >= 0.005:
             msg = "Sans option\u202f: seul le sous-jacent couvre le delta."
         else:
-            msg = "Note nue\u202f: aucune couverture active."
+            msg = "Note non hedgée\u202f: aucun hedge actif."
         status_html = (
             f'<div class="rep-bt-status rep-bt-status-warn">{html.escape(msg)}</div>'
         )
     with st.container(key="rep_backtest_cfg_book"):
         st.markdown(
             '<div class="rep-cfg-head">'
-            '<span class="rep-cfg-title">Book rejoué</span>'
+            '<span class="rep-cfg-title">Book backtesté</span>'
             f'<span class="rep-cfg-badge">{html.escape(badge_txt)}</span>'
             "</div>"
             '<div class="rep-bt-grid">'

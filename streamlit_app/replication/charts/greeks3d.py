@@ -670,7 +670,7 @@ def _scenario_greek_insight(
             by_greek = {
                 "delta": delta_txt,
                 "gamma": (
-                    f"Call nu à la monnaie{NNBSP}: le gamma garde un seul signe partout "
+                    f"Call ATM{NNBSP}: le gamma garde un seul signe partout "
                     f"({'négatif pour le desk' if is_desk else 'positif pour l’investisseur'}) "
                     f"et culmine autour de 100{NNBSP}%."
                 ),
@@ -724,8 +724,8 @@ def _scenario_greek_insight(
                     f"à 100{NNBSP}% et le delta reste borné entre 0 et 1 en valeur absolue."
                 ),
                 "gamma": (
-                    f"La falaise en {ki_txt} a disparu. Le gamma devient lisse, "
-                    f"de signe constant, centré sur la monnaie (100{NNBSP}%)."
+                    f"La discontinuité en {ki_txt} a disparu. Le gamma devient lisse, "
+                    f"de signe constant, centré sur ATM (100{NNBSP}%)."
                 ),
                 "vega": (
                     f"Put vanille pur{NNBSP}: le vega ne change plus de signe et "
@@ -752,7 +752,7 @@ def _scenario_greek_insight(
                     f"de volatilité modifie directement la probabilité de finir sous la barrière."
                 ),
                 "value": (
-                    f"La falaise en {ki_txt} sépare le remboursement au pair au-dessus "
+                    f"La discontinuité en {ki_txt} sépare le remboursement au pair au-dessus "
                     f"de la barrière de l’exposition pleine au sous-jacent à l’échéance."
                 ),
             }
@@ -772,7 +772,7 @@ def _scenario_greek_insight(
                     f"de volatilité augmente directement la probabilité de franchir la barrière."
                 ),
                 "value": (
-                    f"La falaise en {ki_txt} sépare le remboursement au pair au-dessus "
+                    f"La discontinuité en {ki_txt} sépare le remboursement au pair au-dessus "
                     f"de la barrière de l’exposition pleine au sous-jacent en dessous."
                 ),
             }
@@ -788,12 +788,12 @@ def _scenario_greek_insight(
     if sc.key == "ki_hit":
         by_greek = {
             "delta": (
-                f"KI déjà touchée{NNBSP}: la falaise en {ki_txt} disparaît, le delta "
+                f"KI déjà touchée{NNBSP}: la discontinuité en {ki_txt} disparaît, le delta "
                 f"s’étale comme un put à 100{NNBSP}% tout en restant sensible au "
                 f"seuil de coupon ({cb_txt}) et au rappel ({ac_txt})."
             ),
             "gamma": (
-                f"Sans falaise KI, le gamma reste modéré en bas et se concentre "
+                f"Sans discontinuité KI, le gamma reste modéré en bas et se concentre "
                 f"autour du seuil de coupon ({cb_txt}) et du rappel ({ac_txt})."
             ),
             "vega": (
@@ -809,7 +809,7 @@ def _scenario_greek_insight(
         by_greek = {
             "delta": (
                 f"Avec des coupons accumulés en mémoire, le saut digital au seuil "
-                f"de coupon ({cb_txt}) s’ajoute à la falaise KI ({ki_txt}) et "
+                f"de coupon ({cb_txt}) s’ajoute à la discontinuité KI ({ki_txt}) et "
                 "amplifie nettement l’amplitude du delta."
             ),
             "gamma": (
@@ -833,8 +833,8 @@ def _scenario_greek_insight(
                 f"le fort saut digital autour de {cb_txt}."
             ),
             "gamma": (
-                f"La falaise KI est absente, mais les coupons en mémoire produisent "
-                f"une crête de gamma marquée sur le seuil de coupon ({cb_txt})."
+                f"La discontinuité KI est absente, mais les coupons en mémoire produisent "
+                f"un pic de gamma marqué sur le seuil de coupon ({cb_txt})."
             ),
             "vega": (
                 f"Le vega reflète la compétition entre le put vanille activé et "
@@ -862,7 +862,7 @@ def _scenario_greek_insight(
                 f"le haut (rappel en {ac_txt}) autour du régime de «\u00a0peak vega\u00a0»."
             ),
             "value": (
-                f"La surface combine la falaise KI en {ki_txt}, la marche de coupon "
+                f"La surface combine la discontinuité KI en {ki_txt}, la marche de coupon "
                 f"en {cb_txt} et le plafonnement par rappel anticipé en {ac_txt}."
             ),
         }
@@ -902,7 +902,7 @@ def greek_3d_guide(
                 "le risque directionnel."
             ),
             spot_cue=(
-                "Situe les zones de forte exposition actions (falaise KI, seuils "
+                "Situe les zones de forte exposition actions (discontinuité KI, seuils "
                 "de coupon) et les zones plates où la note est rappelée ou plafonnée."
             ),
             vol_cue=(

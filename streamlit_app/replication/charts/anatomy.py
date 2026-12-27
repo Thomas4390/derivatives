@@ -849,7 +849,7 @@ def anatomy_table(
         ]
     )
     return pd.DataFrame(
-        rows, columns=["Brique", "Rôle", f"Valeur t = 0 ({_PCT_NOMINAL})"]
+        rows, columns=["Composante", "Rôle", f"Valeur t = 0 ({_PCT_NOMINAL})"]
     )
 
 

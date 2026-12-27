@@ -22,7 +22,7 @@ __all__ = [
 ]
 
 STEPWISE = "Profil 2D"
-RELIEF = "Relief 3D"
+RELIEF = "Surface 3D"
 MAP = "Carte"
 SHOCK = "Choc sur le term sheet"
 FORWARD = "Vol forward"
@@ -43,7 +43,7 @@ def bucket_view(
     kwargs: dict[str, object] = {
         "key": key,
         "label_visibility": "collapsed",
-        "help": "Relief 3D pour la forme, carte pour lire chaque cotation, ou choc "
+        "help": "Surface 3D pour la forme, carte pour lire chaque cotation, ou choc "
         "sur le term sheet pour voir le déplacement du vega par strike.",
     }
     if key not in st.session_state:
@@ -60,6 +60,6 @@ def stepwise_bucket_view(key: str) -> str:
         default=RELIEF,
         key=key,
         label_visibility="collapsed",
-        help="Relief 3D animé par défaut, carte K × T ou profil 2D par strike.",
+        help="Surface 3D animée par défaut, carte K × T ou profil 2D par strike.",
     )
     return view or RELIEF

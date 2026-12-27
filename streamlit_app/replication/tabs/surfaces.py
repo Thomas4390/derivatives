@@ -253,7 +253,7 @@ def _note_reading(ts: TermSheet) -> str:
         )
     return (
         "Quand τ tend vers 0, la pente se concentre sur la barrière KI "
-        f"({_pct(100 * ts.ki_barrier)} de S₀) et devient une falaise : c’est là "
+        f"({_pct(100 * ts.ki_barrier)} de S₀) et devient une discontinuité : c’est là "
         "que le delta et le gamma du desk explosent."
     )
 
@@ -283,7 +283,7 @@ def structure_3d_section(
 ) -> None:
     """Opening 3D Hero of Structurer: V(S, τ) by default or 3D design trade-off."""
     st.markdown(
-        section_header_html("🏔️", "Relief 3D de la note · Valeur et structuration"),
+        section_header_html("🏔️", "Surface 3D de la note · Valeur et structuration"),
         unsafe_allow_html=True,
     )
     with st.expander("⚙️ Paramètres d’affichage 3D", expanded=False):
@@ -337,15 +337,15 @@ def structure_3d_section(
         with st.container(key="rep_surface_text_structure_surface"):
             reading_line(_note_reading(ts))
             if ts.kind == "capital_protected" or ts.barrier_monitoring == "maturity":
-                state_note = "Note vivante, niveaux fixés en\u202f% du S₀ d’origine."
+                state_note = "Note active, niveaux fixés en\u202f% du S₀ d’origine."
             elif ts.barrier_monitoring == "continuous":
                 state_note = (
-                    "Note vivante, barrière activée dès S ≤ KI, niveaux fixés "
+                    "Note active, barrière activée dès S ≤ KI, niveaux fixés "
                     "en\u202f% du S₀ d’origine."
                 )
             else:
                 state_note = (
-                    "Note vivante, jamais touchée, niveaux fixés "
+                    "Note active, jamais touchée, niveaux fixés "
                     "en\u202f% du S₀ d’origine."
                 )
             st.caption(
@@ -606,7 +606,7 @@ def _render_compare_strip(
                 ),
             ),
             Stat(
-                "Écart à la monnaie (Δσ = 0)",
+                "Écart ATM (Δσ = 0)",
                 atm_val,
                 help=(
                     f"Différence ({pair_tag}) à S = "
@@ -709,7 +709,7 @@ def spot_greeks_3d_block(
 
         cache_key = f"{ts_key}|{model}|{scenario_key}"
         with st.spinner(
-            f"Relief 3D animé ({by_key[scenario_key].short_label}) sous {model}…"
+            f"Surface 3D animée ({by_key[scenario_key].short_label}) sous {model}…"
         ):
             surf = _spot_greeks_3d(cache_key, ts, model, scenario_key)
 
@@ -768,7 +768,7 @@ def spot_greeks_3d_block(
             default=COMPARE_VIEWS[0],
             key=key_prefix + "spot_greeks_3d_compare_view",
             help=(
-                "Reliefs 3D ou cartes 2D sur la même échelle, surface d’écart "
+                "Surfaces 3D ou cartes 2D sur la même échelle, surface d’écart "
                 "(B − A), ou coupes 2D superposées selon le spot."
             ),
         )
@@ -827,7 +827,7 @@ def spot_greeks_3d_block(
     )
     _render_compare_strip(ref_surf, target_surf, greek, sign=sign)
 
-    if cmp_view == "Reliefs 3D":
+    if cmp_view == "Surfaces 3D":
         fig = compare_3d_figure(surfs, ts, greek, sign=sign, sign_text=sign_text)
     elif cmp_view == "Cartes 2D":
         fig = compare_contours_figure(surfs, ts, greek, sign=sign, sign_text=sign_text)
@@ -951,8 +951,8 @@ def stress_surface_section(
                 key="backtest_stress_view",
                 label_visibility="collapsed",
                 help=(
-                    "Double relief 3D Avant / Après animé dans le temps par "
-                    "défaut, relief couvert avec courbes de niveau 2D, ou "
+                    "Double surface 3D Avant / Après animée dans le temps par "
+                    "défaut, surface couverte avec courbes de niveau 2D, ou "
                     "coupes par chocs isolés à t = 0."
                 ),
             )
@@ -1010,7 +1010,7 @@ def stress_surface_section(
         elif n_early > 0:
             expiry_note = f"Ensuite, {n_early}/{tot} options expirent avant {end_t}."
         else:
-            expiry_note = f"Toutes les options courent jusqu’à {end_t}."
+            expiry_note = f"Toutes les options couvrent jusqu’à {end_t}."
 
         stat_strip(
             [
@@ -1043,8 +1043,8 @@ def stress_surface_section(
                     "Net couvert (pire date)",
                     f"{fr_signed(pw, 2)}{NNBSP}%",
                     (
-                        f"Pire tenue au choc actif en cours de vie, atteinte à "
-                        f"t = {tw} ({aw}/{tot} options vivantes, note seule "
+                        f"Pire P&L au choc actif en cours de vie, atteint à "
+                        f"t = {tw} ({aw}/{tot} options actives, note seule "
                         f"{fr_signed(nw, 2)}{NNBSP}%)."
                     ),
                     _pnl_tone(pw),

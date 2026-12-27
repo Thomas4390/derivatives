@@ -40,7 +40,7 @@ CHART_HELP: dict[str, str] = {
         "la valeur 3D V(S, τ) de la note selon le spot et le temps restant, "
         "ou le compromis de structuration 3D entre deux clauses du term sheet "
         "(via les paramètres d’affichage).",
-        "à gauche le relief 3D à tourner à la souris, à droite la même grille "
+        "à gauche la surface 3D à tourner à la souris, à droite la même grille "
         "en courbes de niveau. Le losange ou la ligne marque le niveau critique "
         "du term sheet actuel.",
         "près de l’échéance, la valeur chute d’un coup sous la barrière KI, et "
@@ -58,23 +58,23 @@ CHART_HELP: dict[str, str] = {
         "risque de perte en capital.",
     ),
     "structure_waterfall_chart": _help(
-        "l’anatomie de la note en trois briques (obligation + options et "
+        "la décomposition de la note en trois composantes (obligation + options et "
         "coupons = note), la cascade émetteur désagrégée, la balance "
         "financement ou la trajectoire temporelle, ainsi que la comparaison "
         "multi-scénarios pilotée par le spot courant Sₜ.",
         "de gauche à droite, les courbes s’additionnent sur la même échelle "
         "et convergent vers le payoff pointillé à l’échéance (bleu ajoute de la "
-        "valeur, rouge en retire). ▶ Lecture et le curseur rejouent la vie de "
+        "valeur, rouge en retire). ▶ Lecture et le curseur animent la vie de "
         "la note, et le mode Comparer superpose les scénarios et leurs écarts.",
         "le scénario d’état (barrière intacte ou touchée, mémoire, plafond) "
-        "et le temps restant transforment chaque brique, distinguant la marge "
+        "et le temps restant transforment chaque composante, distinguant la marge "
         "initiale à t = 0 de l’écart au pair en cours de vie.",
     ),
     # --- Pricer (3 graphiques) ----------------------------------------------------
     "price_model_risk_surface_chart": _help(
         "l’écart de valorisation ΔV(S, τ) entre deux modèles (ou la dispersion "
         "max − min de tous les modèles actifs) selon le spot et le temps restant τ.",
-        "relief 3D à gauche et carte de courbes de niveau à droite (rouge quand "
+        "surface 3D à gauche et carte de courbes de niveau à droite (rouge quand "
         "le modèle B cote au-dessus de A, bleu en dessous). Le point noir "
         "marque aujourd’hui (S₀, T).",
         "un faible écart à t = 0 peut masquer un fort risque de modèle près des "
@@ -90,7 +90,7 @@ CHART_HELP: dict[str, str] = {
     ),
     "price_attribution_chart": _help(
         "l’écart de prix de chaque modèle face au modèle de référence, "
-        "décomposé entre la brique Options et la brique Coupons (en\u202f% du nominal).",
+        "décomposé entre la composante Options et la composante Coupons (en\u202f% du nominal).",
         "les barres empilées montrent la contribution des options (rouge) et "
         "des coupons (bleu). Le losange noir donne l’écart net et son "
         "intervalle de confiance à 95\u202f%.",
@@ -111,7 +111,7 @@ CHART_HELP: dict[str, str] = {
     ),
     "measure_spot_greeks_compare_chart": _help(
         "la comparaison synchronisée dans le temps de plusieurs scénarios "
-        "d’état sur le même Greek et la même échelle (reliefs 3D, cartes 2D, "
+        "d’état sur le même Greek et la même échelle (surfaces 3D, cartes 2D, "
         "surface d’écart B − A ou coupes 2D superposées).",
         "tous les scénarios partagent la même grille et les mêmes tirages "
         "Monte-Carlo (CRN). En vue Écart, le rouge indique B supérieur à A "
@@ -120,39 +120,39 @@ CHART_HELP: dict[str, str] = {
         "accumulation de coupons en mémoire ou d’un plafond sur la sensibilité.",
     ),
     "measure_buckets_chart": _help(
-        "la sensibilité de la note à chaque cotation de volatilité (relief 3D "
+        "la sensibilité de la note à chaque cotation de volatilité (surface 3D "
         "ou carte K × T, barres de vol forward sous GBM), ou le déplacement du "
         "vega par strike après un choc du term sheet dans les paramètres.",
         "bleu pour un vega négatif, rouge pour un vega positif. En vue Choc "
         "sur le term sheet, les barres grises (avant) et violettes (après) "
         "partagent la même échelle.",
-        "la couverture devra placer des vanilles là où le relief est marqué, "
+        "le hedge devra placer des vanilles là où la surface est marquée, "
         "souvent près de la barrière KI.",
     ),
     "measure_vol_surface_chart": _help(
         "la volatilité implicite du marché synthétique selon le strike et l’échéance.",
-        "relief 3D à gauche, courbes de niveau à droite.",
+        "surface 3D à gauche, courbes de niveau à droite.",
         "les strikes bas portent plus de vol (le skew), surtout aux courtes "
         "échéances. GBM n’en voit qu’un plan plat.",
     ),
     # --- Couvrir ------------------------------------------------------------------
     "hedge_buckets_chart": _help(
-        "la construction pas à pas de la couverture, position après position\u202f: "
-        "le relief 3D (ou le profil par maturité sous GBM) avant et après "
-        "chaque option ajoutée, accompagné de la courbe d’évolution du résiduel total.",
-        "le bouton Lecture et le curseur rejouent l’ajout de chaque position "
+        "la construction pas à pas du hedge, position après position\u202f: "
+        "la surface 3D (ou le profil par maturité sous GBM) avant et après "
+        "chaque option ajoutée, accompagnée de la courbe d’évolution du résiduel total.",
+        "le bouton Lecture et le curseur animent l’ajout de chaque position "
         "(0 = note seule, 1, 2…). Le marqueur sarcelle situe la position "
         "ajoutée à l’étape courante et la courbe suit le résiduel qui baisse "
-        "à mesure que le relief s’aplatit.",
+        "à mesure que la surface s’aplatit.",
         "chaque option agit sur son strike et sa maturité. Les premières "
         "positions retirent l’essentiel du vega, tandis qu’une option prise "
         "dans le mauvais sens fait remonter le résiduel.",
     ),
     "hedge_profile_chart": _help(
-        "en haut le bilan en\u202f% du nominal des 4 Grecs en S₀ (Delta, Gamma, "
+        "en haut le bilan en\u202f% du nominal des 4 Greeks en S₀ (Delta, Gamma, "
         "Vega, Theta, signe du desk), et en bas le profil selon le spot "
         "commutable entre Gamma, Delta, Vega et Valeur rebasée.",
-        "en haut, Note + Couverture = Résiduel net pour des chocs étalons "
+        "en haut, Note + Hedge = Résiduel net pour des chocs étalons "
         "(+5\u202f% S, ±10\u202f% S, +5 pts σ, 1 mois). En bas, la zone ombrée "
         "mesure l’écart résiduel et les losanges noirs situent les strikes du book.",
         "neutraliser Delta et Vega en S₀ ne supprime ni le risque de convexité "
@@ -160,25 +160,25 @@ CHART_HELP: dict[str, str] = {
     ),
     "hedge_sweep_chart": _help(
         "par défaut l’architecture K × T du book (bulles pondérées en vega) "
-        "et l’escalier de survie du bouclier de 0 à T, ou la frontière "
+        "et le profil d’échéance du hedge de 0 à T, ou la frontière "
         "coût–résidu de l’optimiseur dans les paramètres d’affichage.",
         "à gauche chaque bulle situe une option (sarcelle achat, orange vente, "
         "cercle call, losange put). À droite l’escalier part de 100\u202f% et "
         "chute à chaque échéance de vanille face aux observations et au premier rappel.",
-        "couvrir une note exige aussi de caler les échéances du book\u202f: une "
-        "vanille expirée avant T cesse de protéger, créant les marches de "
-        "dissipation visibles dans le Backtester.",
+        "hedger une note exige aussi de caler les échéances du book\u202f: une "
+        "vanille expirée avant T cesse de protéger, créant les paliers "
+        "visibles dans le Backtester.",
     ),
     # --- Backtester ---------------------------------------------------------------
     "backtest_stress_surface_chart": _help(
-        "l’évolution dans le temps de la résistance du book couvert face à la "
-        "note seule sous chocs combinés spot × volatilité (double relief 3D "
-        "animé et courbe de dissipation, contours 2D ou chocs isolés).",
+        "l’évolution dans le temps de la résistance du book hedgé face à la "
+        "note seule sous chocs combinés spot × volatilité (double surface 3D "
+        "animée et courbe d’évolution du hedge, contours 2D ou chocs isolés).",
         "les deux surfaces partagent une échelle verrouillée (rouge = perte, "
         "bleu = gain). ▶ Lecture anime le temps t, les repères pointillés "
         "marquent les expirations de vanilles et les paramètres basculent le "
         "régime de barrière KI.",
-        "le plateau initial à t = 0 se dissipe par paliers dès que les "
+        "le plateau initial à t = 0 s’affaiblit par paliers dès que les "
         "vanilles courtes expirent (Tₘ ≤ t), exposant progressivement le book "
         "comme la note seule.",
     ),
@@ -189,16 +189,16 @@ CHART_HELP: dict[str, str] = {
         "l’échelle logarithmique met en évidence les pertes rares. Les paramètres "
         "d’affichage donnent aussi le nuage P&L selon le spot final et le partage "
         "rappelées contre non rappelées.",
-        "ne jugez jamais une couverture sur son seul écart type. Sur une note "
+        "ne jugez jamais un hedge sur son seul écart type. Sur une note "
         "rappelable, déboucler les vanilles au rappel coupe la queue à 99\u202f%.",
     ),
     "backtest_replay_chart": _help(
-        "une trajectoire de marché rejouée date par date\u202f: en haut le spot "
+        "une trajectoire de marché simulée date par date\u202f: en haut le spot "
         "face aux barrières, en bas la valeur de la note et le P&L des books "
         "non couvert, statique et statique + delta.",
         "le bouton Lecture anime la vie de la note (✓ coupon, ✗ manqué, ◆ KI, "
         "★ rappel) et les pilules au-dessus changent le type de scénario.",
-        "au rappel la note s’éteint mais pas les vanilles statiques. Le book "
+        "au rappel la note prend fin mais pas les vanilles statiques. Le book "
         "rebalancé en delta reste nettement plus proche de zéro.",
     ),
 }

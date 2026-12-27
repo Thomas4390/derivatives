@@ -170,7 +170,7 @@ _MARGIN_KEY = _KEY + "target_margin"
 # not rendered in a run (invalid sheet, capital protected note).
 _MARGIN_STORE = _KEY + "target_margin_value"
 _DEFAULT_MARGIN_PCT = 2.0
-VALUE_VIEW_ANATOMY = "Équation en briques"
+VALUE_VIEW_ANATOMY = "Décomposition"
 VALUE_VIEW_WATERFALL = "Cascade émetteur"
 VALUE_VIEW_BALANCE = "Balance financement"
 VALUE_VIEW_TRAJECTORY = "Trajectoire temporelle"
@@ -645,7 +645,7 @@ def _value_stats(
             Stat(
                 "Coût de réplication",
                 fr_num(rf_pct) + NNBSP + "%",
-                help="Valeur des briques actualisées au taux sans risque, en\u202f% du "
+                help="Valeur des composantes actualisées au taux sans risque, en\u202f% du "
                 "nominal : ce que coûte la note au desk qui la réplique.",
             ),
             Stat(
@@ -806,7 +806,7 @@ def _render_single_anatomy(
             key=_KEY + "value_view",
             label_visibility="collapsed",
             help=(
-                "Équation visuelle en trois briques, cascade émetteur désagrégée, "
+                "Décomposition visuelle en trois composantes, cascade émetteur désagrégée, "
                 "balance sources et emplois, ou trajectoire complète dans le temps "
                 "au spot courant Sₜ."
             ),
@@ -935,7 +935,7 @@ def _render_compare_anatomy(
             label_visibility="collapsed",
             help=(
                 "Courbes de valeur estimée et écart au scénario de référence, "
-                "briques comparées côte à côte à Sₜ, ou trajectoires temporelles "
+                "composantes comparées côte à côte à Sₜ, ou trajectoires temporelles "
                 "superposées."
             ),
         )
@@ -1109,7 +1109,7 @@ def _model_risk_reading(
     text = (
         values
         + (f" Le skew, porté ici par {source}," if source else " Le skew")
-        + f" rend le put bas plus cher qu’une vol plate à la monnaie. L’investisseur "
+        + f" rend le put bas plus cher qu’une vol plate ATM. L’investisseur "
         f"vend {put_desc}, il en porte donc le coût."
     )
     if move != "baisse":
@@ -1237,7 +1237,7 @@ def _product_panel(
                 unsafe_allow_html=True,
             )
             preset_name = st.selectbox(
-                "Préréglage",
+                "Preset",
                 list(ALL_PRESETS),
                 key=_PRESET_KEY,
                 on_change=_load_preset,

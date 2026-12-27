@@ -218,7 +218,7 @@ def _floating_bars(
     layout = viz.base_layout(
         title,
         subtitle,
-        "Brique de la note",
+        "Composante de la note",
         f"Montant ({_PCT_NOMINAL})",
         height=490 if phases else viz.CHART_HEIGHT,
     )
@@ -261,7 +261,7 @@ def waterfall_figure(bricks: dict[str, float], notional: float) -> go.Figure:
         _sign_colors(y[:3]) + [viz.TOTAL_FILL] * 3,
         text,
         f"Valeur modèle {fr_pct(value / 100.0, 2)}, marge {fr_pct(margin / 100.0, 2)}",
-        f"Briques de la note, en {_PCT_NOMINAL}<br>"
+        f"Composantes de la note, en {_PCT_NOMINAL}<br>"
         f"bleu{NNBSP}: ajoute de la valeur, rouge{NNBSP}: en retire",
     )
 
@@ -451,7 +451,7 @@ def issuer_waterfall_table(
     )
     return pd.DataFrame(
         {
-            "Brique": list(table_labels),
+            "Composante": list(table_labels),
             f"Montant ({_PCT_NOMINAL})": values,
         }
     )
@@ -464,7 +464,7 @@ def waterfall_table(bricks: dict[str, float], notional: float) -> pd.DataFrame:
     ]
     return pd.DataFrame(
         {
-            "Brique": labels,
+            "Composante": labels,
             f"Montant ({_PCT_NOMINAL})": _waterfall_values(bricks, notional),
         }
     )
@@ -995,7 +995,7 @@ def waterfall_example(
             "le rappel anticipé, qui rend le nominal plus tôt que le zéro-coupon, "
             f"pèse plus que le {put_name} vendu par l’investisseur."
         )
-    return f"La brique Options vaut {value}{NNBSP}: {why}"
+    return f"La composante Options vaut {value}{NNBSP}: {why}"
 
 
 def _floor_tenth(level: float) -> float:

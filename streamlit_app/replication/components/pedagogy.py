@@ -210,7 +210,7 @@ def render_structure_3d_guide(ts: TermSheet) -> None:
     else:
         cliff = (
             "Plus le temps restant τ se réduit, plus la transition autour de la "
-            "barrière KI se transforme en falaise verticale. C’est cette zone qui "
+            "barrière KI se transforme en discontinuité verticale. C’est cette zone qui "
             "concentre le delta et le gamma extrêmes du desk."
         )
     cols = (
@@ -224,9 +224,9 @@ def render_structure_3d_guide(ts: TermSheet) -> None:
             ),
         ),
         (
-            "Relier relief 3D et courbes de niveau",
+            "Relier surface 3D et courbes de niveau",
             (
-                "Le relief de gauche donne l’intuition géométrique des zones "
+                "La surface de gauche donne l’intuition géométrique des zones "
                 "pentues et la carte de droite permet une lecture chiffrée sans "
                 "perspective. Les deux panneaux partagent exactement la même échelle."
             ),
@@ -239,7 +239,7 @@ def render_structure_3d_guide(ts: TermSheet) -> None:
         "le coupon ou la participation finançable."
     )
     render_pedagogy_card(
-        "Guide de lecture · Relief 3D et compromis de structuration",
+        "Guide de lecture · Surface 3D et compromis de structuration",
         cols,
         takeaway,
     )
@@ -309,7 +309,7 @@ def render_structure_value_guide(ts: TermSheet) -> None:
     if ts.kind == "capital_protected":
         brick_txt = (
             "Le zéro-coupon garantit le plancher de capital et le budget restant "
-            "achète le call à la monnaie. Si un plafond existe, vendre le call "
+            "achète le call ATM. Si un plafond existe, vendre le call "
             "au plafond réduit ce coût et permet d’augmenter la participation."
         )
     elif ts.kind == "reverse_convertible":
@@ -331,7 +331,7 @@ def render_structure_value_guide(ts: TermSheet) -> None:
             "au rappel anticipé (bleu) clarifie les signes"
             f"{NNBSP}: le rappel est positif car le capital est rendu plus tôt, "
             "tandis que les coupons futurs perdus sont déjà retranchés dans la "
-            "brique Coupons."
+            "composante Coupons."
         )
     else:
         brick_txt = (
@@ -339,7 +339,7 @@ def render_structure_value_guide(ts: TermSheet) -> None:
             "anticipé (bleu) clarifie les signes"
             f"{NNBSP}: le rappel est positif car le capital est rendu plus tôt, "
             "tandis que les coupons futurs perdus sont déjà retranchés dans la "
-            "brique Coupons."
+            "composante Coupons."
         )
     cols = (
         ("Lire l’équation Obligation + Options = Note", brick_txt),
@@ -355,7 +355,7 @@ def render_structure_value_guide(ts: TermSheet) -> None:
         (
             "Quatre vues et comparaison de scénarios",
             (
-                "Les boutons au-dessus passent de l’équation en briques à la "
+                "Les boutons au-dessus passent de la décomposition à la "
                 "cascade émetteur, à la balance financement puis à la trajectoire "
                 "dans le temps, ou activent le mode Comparer sur plusieurs "
                 "scénarios. Le spot courant Sₜ se règle depuis la barre latérale "
@@ -378,7 +378,7 @@ def render_structure_value_guide(ts: TermSheet) -> None:
             "financement retenu."
         )
     render_pedagogy_card(
-        "Guide de lecture · Anatomie en briques, cascade et financement",
+        "Guide de lecture · Décomposition, cascade et financement",
         cols,
         takeaway,
     )
@@ -473,7 +473,7 @@ def render_price_surface_guide(ts: TermSheet) -> None:
                 "Au-dessus de S₀, l’écart de modèle reste sensible tant que "
                 "le temps restant τ est long (notamment avec un décrément AR "
                 "qui ramène le forward vers S₀) et ne s’efface vraiment que "
-                "très loin dans la monnaie ou près de l’échéance."
+                "très loin ITM ou près de l’échéance."
             )
         col2 = ("Pourquoi la surface s’aplatit aux extrêmes", flat_txt)
     else:
@@ -493,7 +493,7 @@ def render_price_surface_guide(ts: TermSheet) -> None:
                 flat_txt = (
                     "En barrière européenne (observée uniquement à l’échéance), "
                     "un passage sous la KI en cours de vie ne verrouille pas "
-                    "la perte et le relief reste marqué de part et d’autre de "
+                    "la perte et la surface reste marquée de part et d’autre de "
                     "la barrière. La surface ne s’aplatit qu’aux extrêmes."
                 )
             else:
@@ -517,7 +517,7 @@ def render_price_surface_guide(ts: TermSheet) -> None:
                 "devient pas linéaire"
                 f"{NNBSP}: le put ATM activé à 100{NNBSP}% et les chances de "
                 "rebond vers les coupons ou le rappel maintiennent un écart "
-                "entre modèles. Le relief ne s’efface vraiment que très bas "
+                "entre modèles. La surface ne s’efface vraiment que très bas "
                 "(rebond improbable) ou très au-dessus du rappel anticipé "
                 "(sortie au pair quasi certaine)."
             )
@@ -525,7 +525,7 @@ def render_price_surface_guide(ts: TermSheet) -> None:
 
     definition = (
         f"Rouge{NNBSP}: le modèle B cote au-dessus de A. Bleu{NNBSP}: B cote "
-        "en dessous. Grâce aux tirages communs (CRN), chaque relief mesure la "
+        "en dessous. Grâce aux tirages communs (CRN), chaque surface mesure la "
         "dynamique des modèles et s’efface dès que le payoff devient linéaire "
         "ou certain."
     )
@@ -592,12 +592,12 @@ def render_price_attribution_guide(ts: TermSheet) -> None:
     if ts.kind == "capital_protected":
         cpn_note = (
             "Sur un billet à capital protégé sans coupon, toute la divergence "
-            "vient exclusivement de la brique Options."
+            "vient exclusivement de la composante Options."
         )
         col3 = (
             "Lire le losange net et son IC",
             (
-                "Sans brique Coupons, le losange noir coïncide avec la barre "
+                "Sans composante Coupons, le losange noir coïncide avec la barre "
                 "Options et sa barre horizontale mesure l’intervalle de "
                 f"confiance à 95{NNBSP}% autour de l’écart net."
             ),
@@ -605,8 +605,8 @@ def render_price_attribution_guide(ts: TermSheet) -> None:
     elif ts.kind == "reverse_convertible":
         cpn_note = (
             "Sur un Reverse Convertible à coupons fixes inconditionnels, la "
-            "brique Coupons ne dépend pas du modèle et toute la divergence "
-            "provient du put barrière (brique Options)."
+            "composante Coupons ne dépend pas du modèle et toute la divergence "
+            "provient du put barrière (composante Options)."
         )
         col3 = (
             "Lire le losange net et son IC",
@@ -619,8 +619,8 @@ def render_price_attribution_guide(ts: TermSheet) -> None:
     else:
         cpn_note = (
             "Un changement de dynamique déplace à la fois la valeur du put "
-            "barrière (brique Options) et la probabilité de toucher ou de "
-            "rappeler les coupons (brique Coupons)."
+            "barrière (composante Options) et la probabilité de toucher ou de "
+            "rappeler les coupons (composante Coupons)."
         )
         col3 = (
             "Le piège des compensations cachées",
@@ -650,7 +650,7 @@ def render_price_attribution_guide(ts: TermSheet) -> None:
         "sur chaque jambe prise séparément."
     )
     render_pedagogy_card(
-        "Guide de lecture · Attribution du risque de modèle par brique",
+        "Guide de lecture · Attribution du risque de modèle par composante",
         cols,
         takeaway,
     )
@@ -675,8 +675,8 @@ def render_measure_overview(ts: TermSheet) -> None:
         (
             "Sensibilités locales contre régimes 3D",
             (
-                "Les cinq Greeks en tête résument la pente locale aujourd’hui. Le "
-                "relief 3D animé montre comment ces sensibilités basculent en "
+                "Les cinq Greeks en tête résument la pente locale aujourd’hui. La "
+                "surface 3D animée montre comment ces sensibilités basculent en "
                 f"cours de vie, en particulier {barrier}."
             ),
         ),
@@ -740,7 +740,7 @@ def render_measure_buckets_guide(model: str, ts: TermSheet) -> None:
     )
     cols = (
         ("Ce que voit le modèle", struct_txt),
-        ("Relief 3D, Carte et Choc sur le term sheet", shock_txt),
+        ("Surface 3D, Carte et Choc sur le term sheet", shock_txt),
         (
             "Lien direct avec la couverture",
             (
@@ -767,7 +767,7 @@ def render_measure_vol_surface_guide(model: str) -> None:
     """Pedagogical card below Chart 3 of Mesurer (market implied vol surface)."""
     if model == "GBM":
         model_eye = (
-            "GBM ne lit qu’un seul niveau plat à la monnaie (σ ATM). Il ignore "
+            "GBM ne lit qu’un seul niveau plat ATM (σ ATM). Il ignore "
             "la pente du skew sur les strikes bas et sous-estime la cherté des "
             "puts protecteurs."
         )
