@@ -18,10 +18,6 @@ if str(project_root) not in sys.path:
 if str(app_dir) not in sys.path:
     sys.path.insert(0, str(app_dir))
 
-from streamlit_app.common.cloud_reload import ensure_fresh_modules
-
-ensure_fresh_modules(project_root)
-
 import json
 
 import numpy as np

@@ -52,10 +52,6 @@ if str(PROJECT_ROOT) not in sys.path:
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-from streamlit_app.common.cloud_reload import ensure_fresh_modules
-
-ensure_fresh_modules(PROJECT_ROOT)
-
 import streamlit as st
 from components import glossary
 from components.live_progress import run_multi_model_with_live_progress

@@ -289,17 +289,3 @@ def install_webgl_guard() -> None:
         DeltaGenerator.plotly_chart = _wrap_plotly_for_webgl(  # type: ignore[method-assign]
             DeltaGenerator.plotly_chart
         )
-
-
-def uninstall_webgl_guard() -> None:
-    """Remove any ``_wrap_plotly_for_webgl`` wrapper from Streamlit."""
-    for target in (st, DeltaGenerator):
-        fn = getattr(target, "plotly_chart", None)
-        while (
-            fn is not None
-            and getattr(fn, "_rep_webgl_guard", False)
-            and hasattr(fn, "__wrapped__")
-        ):
-            fn = fn.__wrapped__
-        if fn is not None and getattr(target, "plotly_chart", None) is not fn:
-            target.plotly_chart = fn  # type: ignore[method-assign]
