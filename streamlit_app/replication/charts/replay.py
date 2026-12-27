@@ -148,12 +148,12 @@ def _frame_at(res: Replay, t: float) -> int:
 def replay_title(res: Replay) -> str:
     """Takeaway of the figure: how the note ends on this path."""
     if res.called:
-        return f"Rappelée à {_years(res.stop_time)}{NNBSP}: les vanilles survivent"
+        return f"Rappelée à {_years(res.stop_time)}{NNBSP}: vanilles ouvertes"
     if res.ki_time is not None:
         if res.barrier_monitoring == "maturity":
             return "Barrière KI franchie à l’échéance"
         return f"Barrière KI touchée à {_years(res.ki_time)}"
-    return "La note vit jusqu’à l’échéance"
+    return "La note va jusqu’à l’échéance"
 
 
 def replay_reading(res: Replay) -> str:
@@ -166,7 +166,7 @@ def replay_reading(res: Replay) -> str:
                 f"{_years(res.stop_time)}"
             )
         return (
-            f"{head}{NNBSP}: la note s’éteint, les vanilles du book statique restent "
+            f"{head}{NNBSP}: la note prend fin, les vanilles du book statique restent "
             "ouvertes, le P&L du desk dépend désormais du marché seul. Le book "
             "rebalancé les revend au rappel, son P&L se fige."
         )

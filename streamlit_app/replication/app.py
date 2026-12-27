@@ -94,7 +94,7 @@ state = get_state()
 render_compact_header(
     title="Réplication de notes structurées",
     subtitle="Structurer une note, la pricer, mesurer ses sensibilités, la couvrir "
-    "par des vanilles, puis rejouer le book couvert.",
+    "par des vanilles, puis backtester le book hedgé.",
     badge="Outil pédagogique",
 )
 # Render the stepper and viewpoint controls immediately in place so reruns

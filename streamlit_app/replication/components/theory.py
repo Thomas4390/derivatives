@@ -101,7 +101,7 @@ THEORY: dict[str, TheoryEntry] = {
             "une option qu’il vend finance ces coupons. Pour un reverse convertible à "
             "barrière, l’investisseur est vendeur d’un put down-and-in, et c’est la "
             "prime de ce put qui paie le coupon élevé. Cette décomposition guide "
-            "ensuite le pricing et la couverture, brique par brique."
+            "ensuite le pricing et le hedge, composante par composante."
         ),
         refs=(5,),
         pdf_section="section 3, « Atelier de structuration »",
@@ -210,10 +210,10 @@ THEORY: dict[str, TheoryEntry] = {
             r"\qquad u = \Delta_{\text{note}} - \sum_j q_j \Delta_j"
         ),
         text=(
-            "L’appariement des buckets choisit les quantités $q_j$ d’options "
+            "Le bucket matching choisit les quantités $q_j$ d’options "
             "vanilles pour rapprocher leur vecteur de vega $A^\\top q$ de celui "
             "de la note $t$, tout en pénalisant la taille des positions (terme "
-            "ridge $\\lambda$) et le coût total en demi-fourchette "
+            "ridge $\\lambda$) et le coût total en demi-spread bid-ask "
             "$\\sum_j h_j |q_j|$. Un élagage final garde au plus $N_{\\max}$ "
             "options afin de limiter la complexité du book. Le sous-jacent $u$ "
             "neutralise ensuite exactement le delta résiduel sans modifier les "
@@ -250,7 +250,7 @@ THEORY: dict[str, TheoryEntry] = {
             "dates, il gagne quand la volatilité réalisée $\\hat\\sigma$ reste sous "
             "la volatilité implicite $\\sigma$ encaissée dans la prime, et il perd "
             "dans le cas contraire. Rebalancer plus souvent réduit la dispersion "
-            "de ce P&L, mais chaque transaction coûte une demi-fourchette. Le bon "
+            "de ce P&L, mais chaque transaction coûte un demi-spread bid-ask. Le bon "
             "réglage est donc un compromis entre fréquence et frottements."
         ),
         pdf_section="section 3, « Atelier de couverture »",
@@ -283,8 +283,8 @@ THEORY: dict[str, TheoryEntry] = {
             "Les prix des vanilles ne fixent que la loi de $S_T$ échéance par "
             "échéance. Une note path-dependent dépend de la loi jointe de toute la "
             "trajectoire, que deux modèles calibrés peuvent décrire différemment. "
-            "La matrice de risque de modèle croise le modèle qui construit la "
-            "couverture et le modèle qui rejoue le marché. Une couverture optimale "
+            "La matrice de risque de modèle croise le modèle qui construit le "
+            "hedge et le modèle qui backteste le marché. Un hedge optimal "
             "sous un modèle ne l’est plus nécessairement sous un autre."
         ),
         refs=(5,),

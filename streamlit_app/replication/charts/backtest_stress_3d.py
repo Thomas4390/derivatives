@@ -73,7 +73,7 @@ _JUMP_LABEL, _DVOL_LABEL = "Saut du spot (%)", "Choc de vol (pts)"
 _PNL_NOTE_COL = "Note seule (% nominal)"
 _PNL_HEDGE_COL = "Δ couverture (% nominal)"
 _PNL_NET_COL = "P&L net couvert (% nominal)"
-_TIME_COL, _TAU_COL, _ALIVE_COL = "Instant t (ans)", "Temps restant τ (ans)", "Options vivantes"
+_TIME_COL, _TAU_COL, _ALIVE_COL = "Instant t (ans)", "Temps restant τ (ans)", "Options actives"
 _CAMERA_EYE = {"x": -1.55, "y": -1.75, "z": 1.05}
 _FRAME_MS = 480
 
@@ -218,7 +218,7 @@ def stress_3d_title(grid: StressGrid) -> str:
             f"Aux extrêmes, la pire perte monte à {fr_num(worst_hed, 1)}{NNBSP}% "
             f"(contre {fr_num(worst_unh, 1)}{NNBSP}%)"
         )
-    return "Relief 3D du stress combiné, note seule contre couvert"
+    return "Surface 3D du stress combiné, note seule vs book hedgé"
 
 
 def stress_before_after_3d_figure(
@@ -314,7 +314,7 @@ def dynamic_stress_title(grid: DynamicStressGrid) -> str:
     if worst_all <= 1e-6:
         return "Le book couvert résiste sur toute la durée de vie"
     if grid.expiry_times.size > 0 and worst_all > worst_0 + 0.5:
-        return "Le bouclier initial se dissipe à l’expiration des vanilles"
+        return "Le hedge initial s’affaiblit à l’expiration des vanilles"
     if worst_all > worst_0 + 0.5:
         return "La vulnérabilité au stress s’accentue à l’approche de T"
     return "Résistance au stress combiné au fil du temps"
@@ -326,7 +326,7 @@ def _dyn_subtitle(
     t_s = fr_years(round(float(grid.times[ti]), 2))
     tau_s = fr_years(round(float(grid.taus[ti]), 2))
     alive, tot = int(grid.alive_counts[ti]), int(grid.total_options)
-    opt_word = "option vivante" if alive <= 1 else "options vivantes"
+    opt_word = "option active" if alive <= 1 else "options actives"
     opt_txt = f"{alive}/{tot} {opt_word}" if tot > 0 else "0 option"
     pnl_txt = (
         f"choc actif{NNBSP}: {fr_signed(float(series.note_pnl[ti]), 1)}{NNBSP}% → "
@@ -411,7 +411,7 @@ def dynamic_stress_before_after_3d_figure(
         rows=2, cols=2,
         specs=[[{"type": "scene"}, {"type": "scene"}], [{"type": "xy", "colspan": 2}, None]],
         row_heights=[0.66, 0.34], vertical_spacing=0.10, horizontal_spacing=0.04,
-        subplot_titles=("Avant · Note seule", "Après · Book couvert", "Dissipation du bouclier au choc actif"),
+        subplot_titles=("Avant · Note seule", "Après · Book couvert", "Évolution du hedge au choc actif"),
     )
     colors = viz.surface_coloraxis("P&L net<br>(% nominal)", signed=True, bound=bound, negative_is_warm=True)
     colors_bar = {**colors, "colorbar": {**colors["colorbar"], "x": 1.02, "y": 0.72, "yanchor": "middle", "len": 0.50}}
@@ -484,7 +484,7 @@ def dynamic_stress_before_after_3d_figure(
         showgrid=True, gridcolor=viz.GRID, zeroline=False, showline=True, linecolor=viz.BASELINE, row=2, col=1,
     )
     for ann in fig.layout.annotations or ():
-        if ann.text in ("Avant · Note seule", "Après · Book couvert", "Dissipation du bouclier au choc actif"):
+        if ann.text in ("Avant · Note seule", "Après · Book couvert", "Évolution du hedge au choc actif"):
             ann.update(font={"color": viz.INK, "size": 13, "family": viz.FONT_FAMILY}, yshift=2)
     _attach_player(fig, grid)
     return fig
@@ -557,7 +557,7 @@ def dynamic_stress_example(
             later_min = np.min(grid.net[1:], axis=(1, 2))
             ti_w = 1 + int(np.argmin(later_min))
             aw = int(grid.alive_counts[ti_w])
-            opt_w = "option vivante" if aw <= 1 else "options vivantes"
+            opt_w = "option active" if aw <= 1 else "options actives"
             return (
                 f"Sans choc actif, la pire cellule passe de {fr_signed(w0, 2)}{NNBSP}% "
                 f"à t = 0 à {fr_signed(float(later_min[ti_w - 1]), 2)}{NNBSP}% à "
@@ -575,7 +575,7 @@ def dynamic_stress_example(
         )
     ti_w = 1 + int(np.argmin(series.net_pnl[1:]))
     aw = int(grid.alive_counts[ti_w])
-    opt_w = "option vivante" if aw <= 1 else "options vivantes"
+    opt_w = "option active" if aw <= 1 else "options actives"
     return (
         f"Au choc actif ({shock}){NNBSP}: le net desk couvert passe de "
         f"{fr_signed(p0, 2)}{NNBSP}% à t = 0 (note seule {fr_signed(n0, 2)}{NNBSP}%) "

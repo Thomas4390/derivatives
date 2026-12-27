@@ -141,7 +141,7 @@ def _figure(
 def _note_title(ts: TermSheet) -> str:
     if ts.kind == "capital_protected":
         return "Le plancher tient, la hausse paie à maturité"
-    return "La falaise KI se raidit quand τ tend vers 0"
+    return "La barrière KI se raidit quand τ → 0"
 
 
 def note_surface_figure(surf: NoteSurface, ts: TermSheet) -> go.Figure:
@@ -249,7 +249,7 @@ def note_surface_example(surf: NoteSurface, ts: TermSheet) -> str:
             f"S = {_pct(x[jb])}, {tau}, juste sous la barrière KI de "
             f"{_pct(level)}{NNBSP}: la note vaut {_pct(row[jb], 1)} du nominal, "
             f"contre {_pct(row[ja], 1)} à S = {_pct(x[ja])}, juste au-dessus. "
-            "C’est la falaise."
+            "C’est la discontinuité KI."
         )
     text = f"S = {_pct(x[0])}, {tau}{NNBSP}: la note vaut {_pct(row[0], 1)} du nominal"
     if ts.kind == "capital_protected":
@@ -306,7 +306,7 @@ def vol_surface_example(vs: VolSurface) -> str:
     atm = int(np.argmin(np.abs(strikes - 100.0)))
     return (
         f"K = {_pct(strikes[0])}, T = {fr_years(float(vs.maturities[0]))}{NNBSP}: "
-        f"vol implicite {_pct(iv[0], 1)}, contre {_pct(iv[atm], 1)} à la monnaie, "
+        f"vol implicite {_pct(iv[0], 1)}, contre {_pct(iv[atm], 1)} ATM, "
         "c’est le skew."
     )
 

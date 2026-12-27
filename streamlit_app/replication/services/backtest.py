@@ -376,7 +376,7 @@ def build_hedge(
     return dataclasses.replace(
         hp,
         message=hp.message
-        + f" Ajustée sur la graine {fit_seed}, rejouée sur une autre graine.",
+        + f" Ajustée sur la graine {fit_seed}, backtestée sur une autre graine.",
     )
 
 

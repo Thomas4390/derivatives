@@ -165,8 +165,8 @@ def called_why(split: pd.DataFrame, answer: str, *, notional: float = 100.0) -> 
     s = split.set_index("subset")
     c, n = s.loc["called"], s.loc["not_called"]
     head = (
-        "La note s’éteint au rappel, les vanilles non. Le desk garde une position "
-        "nue jusqu’à leur échéance"
+        "La note prend fin au rappel, les vanilles non. Le desk garde une position "
+        "non hedgée jusqu’à leur échéance"
     )
     if answer == CALLED_OPTIONS[1]:
         head += ", et cette position ajoute du risque."
@@ -216,9 +216,9 @@ def _diagonal_why(matrix: pd.DataFrame, answer: str) -> str:
     world, other = _matrix_pair(matrix)
     if other == world:
         return (
-            f"Un seul modèle choisi{NNBSP}: la couverture {world} rejouée dans son "
-            f"propre monde a un écart type de {fr_num(matrix.loc[world, world], 2)}"
-            f"{NNBSP}% du nominal, sans autre couverture à comparer."
+            f"Un seul modèle choisi{NNBSP}: le hedge {world} backtesté dans son "
+            f"propre marché a un écart type de {fr_num(matrix.loc[world, world], 2)}"
+            f"{NNBSP}% du nominal, sans autre hedge à comparer."
         )
     n = len(matrix.columns)
     wins = sum(matrix.loc[c, c] <= matrix[c].min() + 1e-12 for c in matrix.columns)
@@ -254,8 +254,8 @@ def matrix_why(matrix: pd.DataFrame, answer: str) -> str:
         return _diagonal_why(matrix, answer)
     gbm, heston = matrix.loc["GBM", "Heston"], matrix.loc["Heston", "Heston"]
     head = (
-        "Une couverture calibrée dans un monde rate les dynamiques de l’autre : "
-        "GBM ignore le skew et la vol de vol que Heston rejoue."
+        "Un hedge calibré dans un modèle rate les dynamiques de l’autre : "
+        "GBM ignore le skew et la vol de vol que Heston capture."
     )
     stds = (
         f"écart type {fr_num(gbm, 2)} pour la couverture GBM contre "
@@ -347,7 +347,7 @@ def _book_caption(hedge: HedgeResult) -> None:
     hp = hedge.portfolio
     fit = ", hors échantillon" if hedge.mode == "variance" else ""
     st.caption(
-        f"Book rejoué sous {hedge.model} : note vendue plus couverture "
+        f"Book backtesté sous {hedge.model} : note vendue plus hedge "
         f"({ALL_MODE_LABELS[hedge.mode].lower()}{fit}, {len(hp.instruments)} options), "
         f"{fr_num(BACKTEST_N_PATHS, 0)} trajectoires. P&L actualisé à t = 0, en % "
         "du nominal."
@@ -448,7 +448,7 @@ def _distribution_section(
 ) -> None:
     """Chart 2: unified P&L distribution & 3-book risk + scatter / split views."""
     st.markdown(
-        section_header_html("📊", "Distribution du résultat et risque de queue"),
+        section_header_html("📊", "Distribution du P&L et risque de queue"),
         unsafe_allow_html=True,
     )
     options = (
@@ -592,7 +592,7 @@ def _replay_section(
 ) -> None:
     """Chart 3: one path of the hedged book, animated, with inline scenario pills."""
     st.markdown(
-        section_header_html("🎬", "Vivre la note\u202f: une trajectoire"),
+        section_header_html("🎬", "Simulation d’une trajectoire"),
         unsafe_allow_html=True,
     )
     if ts.kind == "capital_protected":
@@ -608,7 +608,7 @@ def _replay_section(
     with c_sc:
         scenario = str(
             st.radio(
-                "Scénario rejoué",
+                "Scénario simulé",
                 sc_options,
                 horizontal=True,
                 key=_KEY + "replay_scenario",
@@ -639,7 +639,7 @@ def _replay_section(
             f"donne le scénario «\u00a0{scenario}\u00a0» sur cette note."
         )
         return
-    with st.spinner("Rejeu d’une trajectoire…"):
+    with st.spinner("Simulation d’une trajectoire…"):
         res = _replay(hedge_key, ts, hp, model, seed, note_price)
     scale = 100.0 / float(ts.notional)
     plot_chart(
@@ -694,11 +694,11 @@ def render(state: ReplicationState) -> None:
             )
         else:
             panel_note(
-                "La couverture rejouée se règle dans l’onglet «\u00a0Couvrir\u00a0»."
+                "Le hedge backtesté se règle dans l’onglet «\u00a0Couvrir\u00a0»."
             )
         shocks = stress_controls_card(active_model)
     st.markdown(
-        section_header_html("📉", "Rejouer le book couvert"),
+        section_header_html("📉", "Backtester le book hedgé"),
         unsafe_allow_html=True,
     )
     if not isinstance(hedge, HedgeResult):
@@ -724,7 +724,7 @@ def render(state: ReplicationState) -> None:
     hedge_key = fingerprint(ts, model, hp)
     premium = _cached_note_price(state, ts, ts_key, model)
     start = time.perf_counter()
-    with st.spinner(f"Rejeu du book sur {fr_num(BACKTEST_N_PATHS, 0)} trajectoires…"):
+    with st.spinner(f"Backtest du book sur {fr_num(BACKTEST_N_PATHS, 0)} trajectoires…"):
         res, books = _backtest_and_books(hedge_key, ts, hp, model, premium)
     split = backtest.split_by_call(res)
     state.put(

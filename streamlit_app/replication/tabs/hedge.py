@@ -145,7 +145,7 @@ __all__ = [
 
 _KEY = "hedge_"
 MODE_LABELS: dict[str, str] = {
-    "buckets": "Appariement des buckets",
+    "buckets": "Bucket matching",
     "variance": "Variance minimale",
 }
 # The radio of this tab opens on the hand-built hedge. The model-risk matrix of
@@ -241,7 +241,7 @@ def frontier_reading(w0: float, w1: float, cost_now: float, cost_doubled: float)
         return (
             f"{lead}fait baisser le coût de mise en place, {move}. {base} Un coût "
             "qui pèse plus lui fait accepter plus de résidu pour payer moins de "
-            "demi-fourchette."
+            "demi-spread."
         )
     return (
         f"{lead}fait monter le coût de mise en place, {move}. {base} Sous le "
@@ -381,7 +381,7 @@ def _universe(maturity: float) -> tuple[int, int]:
 
 
 _MODE_HELP = (
-    "Appariement des buckets\u202f: moindres carrés bornés sur les buckets de vega de "
+    "Bucket matching\u202f: moindres carrés bornés sur les buckets de vega de "
     "la note, puis le sous-jacent neutralise le delta. Variance minimale\u202f: "
     "régression du payoff de la note sur ceux des vanilles et du sous-jacent, "
     f"sur {fr_num(BACKTEST_N_PATHS, 0)} trajectoires d’une graine dédiée. "
@@ -437,8 +437,8 @@ def _optimiser_sliders(mode: str, ts: TermSheet | None) -> tuple[float, float, i
         format_func=lambda v: fr_trim(v, 2),
         key=_KEY + "cost_weight",
         disabled=mode == "variance",
-        help="Appariement des buckets seulement. Pénalité quadratique sur le "
-        "coût total en demi-fourchette, (Σ h·|q| / "
+        help="Bucket matching seulement. Pénalité quadratique sur le "
+        "coût total en demi-spread bid-ask, (Σ h·|q| / "
         f"({fr_num(HEDGE_COST_VOL_REF, 2)}·‖t‖₁))². À 1, une couverture dont "
         "le coût égale le P&L de la note pour un choc de 3 points de vol pèse "
         "autant que ne pas couvrir.",
@@ -518,10 +518,10 @@ def _universe_note(ts: TermSheet) -> None:
     market = get_market()
     k = 100.0 * np.asarray(market.strikes) / market.spot
     panel_note(
-        f"Univers\u202f: {fr_num(n_ok, 0)} vanilles hors de la monnaie, strikes de "
+        f"Univers\u202f: {fr_num(n_ok, 0)} vanilles OTM, strikes de "
         f"{fr_num(k.min(), 0)} à {fr_num(k.max(), 0)}{NNBSP}%, échéance au plus "
         f"{fr_years(ts.maturity)}. {fr_num(n_out, 0)} cotations exclues "
-        "(demi-fourchette ≥ prix)."
+        "(demi-spread ≥ prix)."
     )
 
 
@@ -576,7 +576,7 @@ def _stats(result: HedgeResult, sens: Sensitivities | None = None) -> None:
             Stat(
                 "Coût de mise en place",
                 f"{fr_num(cost_pct, 3)}{NNBSP}%",
-                "Σ demi-fourchette × |quantité| des options, en\u202f% du nominal.",
+                "Σ demi-spread bid-ask × |quantité| des options, en\u202f% du nominal.",
             ),
             Stat(
                 "Réduction du résidu",
@@ -720,7 +720,7 @@ POSITIONS_WIDTHS_PX: dict[str, int] = {
     "Quantité": 80,
     "Sens": 60,
     "Prix (%)": 70,
-    "Demi-fourchette (%)": 130,
+    "Demi-spread (%)": 130,
     "Coût (%)": 70,
 }
 
@@ -798,7 +798,7 @@ def _profile_section(
         float(hp.underlying_qty),
     )
     st.markdown(
-        section_header_html("📈", "Bilan des Grecs et profil de couverture selon le spot"),
+        section_header_html("📈", "Bilan des Greeks et profil de hedge selon le spot"),
         unsafe_allow_html=True,
     )
     metric = (
@@ -808,12 +808,12 @@ def _profile_section(
             default=GREEK_PROFILE_METRICS[0],
             key=_KEY + "profile_metric",
             help="Métrique tracée en bas selon le spot (Gamma, Delta, Vega ou "
-            "Valeur rebasée). Le bilan des 4 Grecs en S₀ reste affiché en haut.",
+            "Valeur rebasée). Le bilan des 4 Greeks en S₀ reste affiché en haut.",
         )
         or GREEK_PROFILE_METRICS[0]
     )
     sign = note_sign()
-    with st.spinner(f"Bilan des Grecs et profil spot sous {result.model}…"):
+    with st.spinner(f"Bilan des Greeks et profil spot sous {result.model}…"):
         diag = _greeks_diagnostic(hp_key, ts, hp, result.model)
     plot_chart(
         hedge_greeks_profile_figure(diag, ts, metric=metric, sign=sign),
@@ -884,7 +884,7 @@ def _cost_frontier(
 ) -> None:
     """Chart 3: Book architecture & shield survival (secondary: cost-residual frontier)."""
     st.markdown(
-        section_header_html("🗺️", "Architecture du book et survie du bouclier"),
+        section_header_html("🗺️", "Architecture du book et échéances du hedge"),
         unsafe_allow_html=True,
     )
     with st.expander("⚙️ Paramètres d’affichage de l’architecture", expanded=False):
@@ -895,7 +895,7 @@ def _cost_frontier(
                 default=ARCH_VIEWS[0],
                 key=_KEY + "arch_view",
                 label_visibility="collapsed",
-                help="Carte K × T et calendrier de survie par défaut, ou frontière "
+                help="Carte K × T et calendrier d’échéances par défaut, ou frontière "
                 "coût–résidu de l’optimiseur.",
             )
             or ARCH_VIEWS[0]
@@ -922,8 +922,8 @@ def _cost_frontier(
         st.caption(
             "À gauche\u202f: positionnement K × T des options actives (taille "
             "proportionnelle au poids en vega, fond discret du vega de la note "
-            "sous modèles à smile 2D). À droite\u202f: part du bouclier vega "
-            "encore vivante au fil du temps face aux dates clés de la note."
+            "sous modèles à smile 2D). À droite\u202f: part du hedge vega "
+            "encore active au fil du temps face aux dates clés de la note."
         )
         render_frontier_guide(result.mode, view=view)
         return
@@ -1003,7 +1003,7 @@ def _challenge(
             f"{'✓' if c.ok else '✗'} {c.label}\u202f: **{c.value}**" for c in mine
         ]
         if all(c.ok for c in mine):
-            lines.append(":green[**Défi relevé.**] Le Backtester rejoue votre book.")
+            lines.append(":green[**Défi relevé.**] Le Backtester évalue votre book.")
         st.markdown("  \n".join(lines))
         shown = bool(st.session_state.get(_CORRIGE_KEY, False))
         left, right = st.columns(2)
@@ -1013,7 +1013,7 @@ def _challenge(
             type="primary",
             on_click=_switch_mode,
             args=("buckets",),
-            help="Passe en appariement des buckets\u202f: l’optimiseur construit le book "
+            help="Passe en bucket matching\u202f: l’optimiseur construit le book "
             "aux réglages du panneau «\u00a0Couvrir\u00a0».",
             width="stretch",
         )
@@ -1032,7 +1032,7 @@ def _mode_bar(mode: str) -> None:
     """Compact action bar in optimiser modes to switch back to manual build."""
     label = ALL_MODE_LABELS[mode]
     desc = (
-        "L’optimiseur appaire les buckets de vega sous contrainte de coût et de plafond."
+        "L’optimiseur calibre les buckets de vega sous contrainte de coût et de plafond."
         if mode == "buckets"
         else "La régression ajuste les vanilles et le sous-jacent pour minimiser la "
         "variance du P&L."
@@ -1076,7 +1076,7 @@ def _corrige(
     theirs = challenge_checks(result.before, after, best.quantities, best_cost_pct)
     st.dataframe(challenge_table(mine, theirs), hide_index=True, width="stretch")
     lead = (
-        f"Corrigé\u202f: appariement des buckets sous {model}, "
+        f"Corrigé\u202f: bucket matching sous {model}, "
         f"{CHALLENGE_MAX_OPTIONS} options au plus, poids du coût "
         f"{fr_num(CORRIGE_WEIGHTS[i], 2)}, le meilleur des "
         f"{len(CORRIGE_WEIGHTS)} poids essayés."
@@ -1098,14 +1098,14 @@ def _empty_basket_note(hp: HedgePortfolio, manual: ManualInputs) -> None:
         return
     if manual.neutralize_delta:
         st.info(
-            "Panier vide\u202f: aucune option. Le Backtester rejoue la note sans "
-            "couverture en options, avec le seul sous-jacent qui neutralise le delta."
+            "Book vide\u202f: aucune option. Le Backtester teste la note sans "
+            "hedge optionnel, avec le seul sous-jacent qui neutralise le delta."
         )
     elif hp.underlying_qty == 0.0:
-        st.info("Panier vide\u202f: le Backtester rejoue la note sans couverture.")
+        st.info("Book vide\u202f: le Backtester teste la note non hedgée.")
     else:
         st.info(
-            "Panier vide\u202f: aucune option. Le Backtester rejoue la note couverte "
+            "Book vide\u202f: aucune option. Le Backtester teste la note hedgée "
             "par le seul sous-jacent saisi à la main."
         )
 

@@ -800,7 +800,7 @@ def _rc_option_column(
         dip = put_b + (s0 - barrier) * math.exp(-sim.r * sim.T) * n_minus_d2
         label = (
             f"Put européen + digital vendus, barrière {ts.ki_barrier:.0%} "
-            "(brique Options)"
+            "(composante Options)"
         )
     else:
         monitoring = sim.n_steps if spec.ki_every_step else len(spec.obs_steps)
@@ -819,7 +819,7 @@ def _rc_option_column(
                 monitoring,
             )
         )
-        label = f"Put down-and-in vendu, barrière {ts.ki_barrier:.0%} (brique Options)"
+        label = f"Put down-and-in vendu, barrière {ts.ki_barrier:.0%} (composante Options)"
     return label, pv - _zero_coupon(spec, sim), -spec.notional / s0 * dip
 
 

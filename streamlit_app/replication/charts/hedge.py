@@ -109,7 +109,7 @@ POSITIONS_FORMATS: dict[str, str] = {
     "Échéance (années)": "trimmed:2",
     "Quantité": "significant:3",
     "Prix (%)": "fixed:2",
-    "Demi-fourchette (%)": "fixed:3",
+    "Demi-spread (%)": "fixed:3",
     "Coût (%)": "significant:2",
 }
 BUCKET_FORMATS: dict[str, str] = {
@@ -186,7 +186,7 @@ def positions_table(
                 else ("achat" if q > 0 else "vente")
             ),
             "Prix (%)": scale * inst.price,
-            "Demi-fourchette (%)": scale * inst.half_spread,
+            "Demi-spread (%)": scale * inst.half_spread,
             "Coût (%)": scale * inst.half_spread * abs(float(q)),
         }
         for inst, q in zip(hp.instruments, hp.quantities, strict=True)
@@ -203,7 +203,7 @@ def positions_table(
                 "—" if abs(u) <= HEDGE_QTY_ZERO_TOL else ("achat" if u > 0 else "vente")
             ),
             "Prix (%)": scale * spot,
-            "Demi-fourchette (%)": np.nan,
+            "Demi-spread (%)": np.nan,
             "Coût (%)": np.nan,
         }
     )

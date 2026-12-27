@@ -186,7 +186,7 @@ def scenarios_for(ts: TermSheet) -> tuple[GreeksScenario, ...]:
                 short_label="Note active",
                 description=(
                     "Produit européen sans barrière activante ni plafond : les "
-                    "Greeks sont ceux d’un call à la monnaie porté par la participation."
+                    "Greeks sont ceux d’un call ATM porté par la participation."
                 ),
             ),
         )
@@ -215,7 +215,7 @@ def scenarios_for(ts: TermSheet) -> tuple[GreeksScenario, ...]:
                 label="Barrière KI intacte",
                 short_label="KI intacte",
                 description=(
-                    "Put activant (down-and-in) encore intact : la falaise, "
+                    "Put activant (down-and-in) encore intact : la discontinuité, "
                     "le pic de gamma et l’inversion de vega se concentrent sur la barrière."
                 ),
                 ki_hit0=False,
@@ -227,7 +227,7 @@ def scenarios_for(ts: TermSheet) -> tuple[GreeksScenario, ...]:
                 short_label="KI touchée",
                 description=(
                     "Barrière déjà franchie : la note dégénère en put vanille "
-                    "à la monnaie (100 %), la falaise sur la barrière disparaît."
+                    "ATM (100 %), la discontinuité sur la barrière disparaît."
                 ),
                 ki_hit0=True,
                 mask_below_ki=False,
@@ -272,8 +272,8 @@ def scenarios_for(ts: TermSheet) -> tuple[GreeksScenario, ...]:
             label="Barrière KI intacte",
             short_label="KI intacte",
             description=(
-                "Note vivante et barrière KI intacte : double non-linéarité "
-                "entre la falaise KI en bas et le rappel anticipé en haut."
+                "Note active et barrière KI intacte : double non-linéarité "
+                "entre la discontinuité KI en bas et le rappel anticipé en haut."
             ),
             ki_hit0=False,
             mask_below_ki=is_continuous,

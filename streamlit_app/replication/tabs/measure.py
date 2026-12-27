@@ -272,7 +272,7 @@ def _start_gate(ts: TermSheet, model: str) -> None:
             '<div class="rep-pedagogy-title">Prêt à calculer les sensibilités sous '
             f"{model}</div>"
             '<p class="rep-pedagogy-def">'
-            "Le calcul produit les cinq Greeks locaux, le relief 3D animé des "
+            "Le calcul produit les cinq Greeks locaux, la surface 3D animée des "
             "sensibilités, les buckets de vega K × T (transmis à l’onglet Couvrir) "
             "et la surface de volatilité implicite. Le jacobien de calibration "
             "est mis en cache dès le premier lancement."
@@ -338,7 +338,7 @@ def _greeks_section(result: MeasureResult) -> None:
 
 def _spot_greeks_section(result: MeasureResult, ts_key: str) -> None:
     st.markdown(
-        section_header_html("📈", "Relief 3D animé des Greeks"),
+        section_header_html("📈", "Surface 3D animée des Greeks"),
         unsafe_allow_html=True,
     )
     spot_greeks_3d_block(

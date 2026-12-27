@@ -94,9 +94,9 @@ STRATEGIES: dict[str, str] = {
     "risk_reversal": "Risk reversal",
 }
 _STRATEGY_HELP = (
-    "Strikes de la grille cotée. Put\u202f: à la barrière KI. Put spread\u202f: achat à la "
-    "monnaie, vente à la barrière. Straddle\u202f: à la monnaie. Strangle, collar et "
-    "risk reversal\u202f: un pas de grille de part et d’autre de la monnaie. Échéance\u202f: "
+    "Strikes de la grille cotée. Put\u202f: à la barrière KI. Put spread\u202f: achat ATM, "
+    "vente à la barrière. Straddle\u202f: ATM. Strangle, collar et "
+    "risk reversal\u202f: un pas de grille de part et d’autre de l’ATM. Échéance\u202f: "
     "la dernière cotée avant celle de la note. «\u00a0Vente\u00a0» inverse chaque jambe."
 )
 
@@ -411,7 +411,7 @@ def _leg_card(
             strike_options,
             format_func=strike_labels.__getitem__,
             key=keys["strike"],
-            help="Seules les cotations négociables (demi-fourchette < prix mid) "
+            help="Seules les cotations négociables (demi-spread < prix mid) "
             "sont proposées.",
         )
         maturity_idx = c_mat.selectbox(
@@ -567,7 +567,7 @@ def leg_builder(
             on_click=_add,
             args=(True, atm, maturity_options[-1]),
             disabled=full,
-            help="Ajoute un call à la monnaie à l’échéance maximale cotée.",
+            help="Ajoute un call ATM à l’échéance maximale cotée.",
             width="stretch",
         )
         c_put.button(
@@ -576,7 +576,7 @@ def leg_builder(
             on_click=_add,
             args=(False, atm, maturity_options[-1]),
             disabled=full,
-            help="Ajoute un put à la monnaie à l’échéance maximale cotée.",
+            help="Ajoute un put ATM à l’échéance maximale cotée.",
             width="stretch",
         )
         st.markdown('<div class="rep-cfg-divider"></div>', unsafe_allow_html=True)
@@ -587,7 +587,7 @@ def leg_builder(
             "↺ Partir de l’optimiseur",
             key="hedge_seed_from_optimiser",
             on_click=lambda: st.session_state.__setitem__(SEED_KEY, True),
-            help="Charge les options de l’appariement des buckets, aux réglages "
+            help="Charge les options du bucket matching, aux réglages "
             "de l’optimiseur, pour les modifier ensuite.",
             width="stretch",
         )
@@ -596,7 +596,7 @@ def leg_builder(
             key="hedge_clear_legs",
             on_click=_clear_legs,
             disabled=n_legs == 0,
-            help="Retire toutes les options du panier.",
+            help="Retire toutes les options du book.",
             width="stretch",
         )
         out = tuple(
