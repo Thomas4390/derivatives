@@ -45,10 +45,16 @@ logging.getLogger("jax._src.xla_bridge").addFilter(
 )
 
 # --- Path bootstrap -----------------------------------------------------
-APP_DIR = Path(__file__).parent
+APP_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = APP_DIR.parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
-sys.path.insert(0, str(APP_DIR))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from streamlit_app.common.cloud_reload import ensure_fresh_modules
+
+ensure_fresh_modules(PROJECT_ROOT)
 
 import streamlit as st
 from components import glossary
