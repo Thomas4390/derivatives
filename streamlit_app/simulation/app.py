@@ -10,10 +10,16 @@ import sys
 import time
 from pathlib import Path
 
-app_dir = Path(__file__).parent
+app_dir = Path(__file__).resolve().parent
 project_root = app_dir.parent.parent
-sys.path.insert(0, str(project_root))
-sys.path.insert(0, str(app_dir))
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+if str(app_dir) not in sys.path:
+    sys.path.insert(0, str(app_dir))
+
+from streamlit_app.common.cloud_reload import ensure_fresh_modules
+
+ensure_fresh_modules(project_root)
 
 import numpy as np
 import streamlit as st

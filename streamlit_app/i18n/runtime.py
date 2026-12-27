@@ -633,3 +633,17 @@ def deactivate_translation() -> None:
     global _ACTIVE_TRANSLATOR
     _ACTIVE_TRANSLATOR = None
     _LANG_SWITCHED_CTX.set(False)
+
+
+def uninstall_translation() -> None:
+    """Restore original ``streamlit`` and ``DeltaGenerator`` attributes."""
+    global _ACTIVE_TRANSLATOR, _INSTALLED
+    for name, orig in list(_DG_ORIGINALS.items()):
+        setattr(DeltaGenerator, name, orig)
+    for name, orig in list(_ST_ORIGINALS.items()):
+        setattr(st, name, orig)
+    _DG_ORIGINALS.clear()
+    _ST_ORIGINALS.clear()
+    _ACTIVE_TRANSLATOR = None
+    _INSTALLED = False
+    _LANG_SWITCHED_CTX.set(False)
